@@ -4939,32 +4939,6 @@ namespace {
     return name + (name.containsChar(' ') ? " " : "") + octave + ", MIDI " + String(midi_note);
   }
 
-  int shiftedDigitIndex(const KeyPress& key) {
-    if (!key.getModifiers().isShiftDown())
-      return -1;
-
-    switch (key.getTextCharacter()) {
-      case '!': return 0;
-      case '@': return 1;
-      case '#': return 2;
-      case '$': return 3;
-      case '%': return 4;
-      case '^': return 5;
-      case '&': return 6;
-      case '*': return 7;
-      case '(': return 8;
-      case ')': return 9;
-      default: break;
-    }
-
-    const int key_code = key.getKeyCode();
-    if (key_code >= '1' && key_code <= '9')
-      return key_code - '1';
-    if (key_code == '0')
-      return 9;
-    return -1;
-  }
-
   bool isTransposeQuantizeParameter(const String& id) {
     return id.endsWith("transpose_quantize");
   }
@@ -12149,7 +12123,6 @@ String SynthEditor::keyboardHelpText() {
       "  On an FX parameter, open its context menu and choose Automate to use the first free host slot\n"
       "\n"
       "LFO segment (MSEG) editor\n"
-      "  Shift+1 to Shift+0 - Select LFO 1 to 10; use the LFO selector for LFO 11 and 12\n"
       "  LFO mode: Left / Right moves in time; Shift+Left / Right moves the selected point\n"
       "  LFO mode: Comma ( , ) / Period ( . ) selects the previous / next point\n"
       "  Performer: Comma / Period selects complete shapes; A inserts the selected preset\n"
@@ -17232,14 +17205,6 @@ void SynthEditor::stepLfoGrid(int direction) {
                       lfoMsegStatusText());
 }
 
-void SynthEditor::switchLfoFromShortcut(int lfoIndex) {
-  active_lfo_index_ = jlimit(0, vital::kNumLfos - 1, lfoIndex);
-  lfo_cursor_phase_ = 0.0f;
-  selected_lfo_point_phases_.clear();
-  syncLfoEditorState();
-  postLfoAnnouncement("Editing LFO " + String(active_lfo_index_ + 1));
-}
-
 void SynthEditor::clearLfoShape() {
   auto* generator = activeLfoGenerator();
   if (generator == nullptr)
@@ -17331,12 +17296,6 @@ bool SynthEditor::handleLfoMsegShortcut(const KeyPress& key) {
   // take Shift or Command are compared by key code.
   const int code = key.getKeyCode();
   const bool shift_only = shift && !command && !key.getModifiers().isCtrlDown() && !key.getModifiers().isAltDown();
-
-  const int lfo_index = shiftedDigitIndex(key);
-  if (lfo_index >= 0 && lfo_index < vital::kNumLfos) {
-    switchLfoFromShortcut(lfo_index);
-    return true;
-  }
 
   // Command Up and Down bend the segment; I and K choose a named curve.
   if (isCommandChord(key.getModifiers()) && (code == KeyPress::upKey || code == KeyPress::downKey)) {

@@ -1290,7 +1290,6 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     void stepLfoShapePreset(int direction);
     void stepLfoCycleLength(int direction);
     void stepLfoGrid(int direction);
-    void switchLfoFromShortcut(int lfoIndex);
     void clearLfoShape();
     // Reverses the active LFO's shape in time (horizontal) or turns it upside down.
     void flipLfoShape(bool horizontal);
