@@ -5731,6 +5731,18 @@ namespace {
       slider.fromAdjustmentValue = [minimum, span](double percent) { return (percent / 100.0 - minimum) / span; };
       slider.adjustmentStep = [] { return 1.0; };
     }
+    // Phases move one degree and Detune Range a tenth of a semitone, rather
+    // than 1% of their range (3.6 degrees, 0.48 semitones).
+    if (const bool detune_range = parameter_id.endsWith("detune_range");
+        continuous && bridge->getDetails().value_scale == vital::ValueDetails::kLinear &&
+        (detune_range || String(bridge->getDetails().display_units).trim() == "degrees")) {
+      const auto& details = bridge->getDetails();
+      const double minimum = details.min, span = details.max - minimum, scale = details.display_multiply;
+      slider.toAdjustmentValue = [minimum, span, scale](double v) { return (minimum + span * v) * scale; };
+      slider.fromAdjustmentValue = [minimum, span, scale](double v) { return (v / scale - minimum) / span; };
+      const double step = detune_range ? 0.1 : 1.0;
+      slider.adjustmentStep = [step] { return step; };
+    }
     if (bridge != nullptr && isSemitoneFrequencyParameter(parameter_id, bridge->getDetails())) {
       // Keep host automation in its original normalized/semitone space;
       // keys and VoiceOver operate in Hz when the display uses Hz.
