@@ -1548,8 +1548,10 @@ namespace vital {
       ValueDetails::kExponential, false, " Hz", "Reverb Cutoff", nullptr },
     { "reverb_damp", 0x02010f, 0.0, 1.0, 0.0, 0.0, 100.0,
       ValueDetails::kLinear, false, "%", "Damp", nullptr },
+    // The Reverb and Scream models' outputs are both "Output" in their rows,
+    // but the host lists every model's controls at once, so its names say which.
     { "reverb_output", 0x02010f, -24.0, 12.0, 0.0, 0.0, 1.0,
-      ValueDetails::kLinear, false, " dB", "Output", nullptr },
+      ValueDetails::kLinear, false, " dB", "Reverb Output", nullptr, "Output" },
     { "reverb_bass_preserve", 0x02010f, 0.0, 1.0, 0.0, 0.0, 100.0,
       ValueDetails::kLinear, false, "%", "Bass Preserve", nullptr },
     { "scream_amount", 0x02010f, 0.0, 1.0, 0.5, 0.0, 100.0,
@@ -1557,7 +1559,7 @@ namespace vital {
     { "scream_input_gain", 0x02010f, -72.0, 24.0, 0.0, 0.0, 1.0,
       ValueDetails::kLinear, false, " dB", "Input Gain", nullptr },
     { "scream_output_gain", 0x02010f, -24.0, 0.0, -6.0, 0.0, 1.0,
-      ValueDetails::kLinear, false, " dB", "Output", nullptr },
+      ValueDetails::kLinear, false, " dB", "Scream Output", nullptr, "Output" },
     { "scream_autogain", 0x02010f, 0.0, 1.0, 1.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "Autogain", strings::kOffOnNames },
     { "table_frame", 0x020118, 0.0, 256.0, 0.0, 0.0, 1.0,
@@ -2235,7 +2237,8 @@ namespace vital {
         for (int i = 0; i < num_filter_parameters; ++i) {
           ValueDetails details = filter_parameter_list[i];
           details.name = slot_id + "filter_fx_" + details.name;
-          details.local_description = details.display_name;
+          if (details.local_description.empty())
+            details.local_description = details.display_name;
           details.display_name = slot_name + "Filter " + details.display_name;
           details_lookup_[details.name] = details;
         }
@@ -2385,7 +2388,9 @@ namespace vital {
         details.version_added = version;
 
       details.name = id_start + details.name;
-      details.local_description = details.display_name;
+      // A table entry may give a shorter name for inside its group.
+      if (details.local_description.empty())
+        details.local_description = details.display_name;
       details.display_name = name_start + details.display_name;
       details_lookup_[details.name] = details;
       details_list_.push_back(&details_lookup_[details.name]);
