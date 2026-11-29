@@ -22031,6 +22031,26 @@ int SynthEditor::addAccessibleWavetableEditorControls(int oscillator, Component&
   if (creator == nullptr || layers == 0)
     return finish();
 
+  // On, as in Vital, every render scales the table to full level; off, a
+  // harmonic's level is what it plays at, so layers can cancel or stay quiet.
+  {
+    const String title = "Normalize wavetable";
+    auto toggle = std::make_unique<OffscreenToggleButton>();
+    auto* toggle_ptr = toggle.get();
+    toggle_ptr->setButtonText(title);
+    toggle_ptr->setTitle(title);
+    toggle_ptr->setName(title);
+    toggle_ptr->setClickingTogglesState(true);
+    toggle_ptr->setToggleState(creator->fullNormalize(), dontSendNotification);
+    toggle_ptr->onClick = [this, oscillator, toggle_ptr] {
+      if (auto* table = synth_.getWavetableCreator(oscillator)) {
+        table->setFullNormalize(toggle_ptr->getToggleState());
+        finishWavetableEdit(oscillator);
+      }
+    };
+    wavetable_normalize_toggle_[oscillator] = attach(std::move(toggle), 38, 6, true);
+  }
+
   // Layers: Vital's groups, each a source with its modifiers, summed together.
   StringArray layer_names;
   for (int i = 0; i < layers; ++i)
@@ -22510,6 +22530,8 @@ void SynthEditor::syncWavetableEditorRows(int oscillator) {
       overview->setText(text, dontSendNotification);
       overview->setDescription(text);
     }
+    if (auto* normalize = wavetable_normalize_toggle_[oscillator].getComponent())
+      normalize->setToggleState(creator->fullNormalize(), dontSendNotification);
     if (auto* layer = wavetable_layer_combo_[oscillator].getComponent()) {
       // Read before renaming: getSelectedId is 0 once the label differs from its item.
       const int selected = layer->getSelectedId();

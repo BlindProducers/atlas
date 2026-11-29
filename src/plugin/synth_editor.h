@@ -1812,9 +1812,10 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     bool wavetable_browser_cache_valid_ = false;
     bool wavetable_editor_visible_[vital::kNumOscillators] = {};
     // Rows that follow the keyboard editor, frame edits and undo without a
-    // rebuild: the overview and Layer menu, which count the frames, and the
-    // wave source's frame and harmonic sliders.
+    // rebuild: the overview and Layer menu, which count the frames, the
+    // Normalize wavetable switch, and the wave source's frame and harmonic sliders.
     Component::SafePointer<Label> wavetable_overview_label_[vital::kNumOscillators];
+    Component::SafePointer<Button> wavetable_normalize_toggle_[vital::kNumOscillators];
     Component::SafePointer<ComboBox> wavetable_layer_combo_[vital::kNumOscillators];
     Component::SafePointer<Slider> wavetable_frame_slider_[vital::kNumOscillators];
     Component::SafePointer<Slider> wavetable_frame_position_slider_[vital::kNumOscillators];

@@ -396,6 +396,47 @@ namespace {
     expect(reloaded < 1.0e-3, "a reloaded resynthesis plays its last frame as before (off by " +
                                   std::to_string(reloaded) + ")");
   }
+
+  // Issue 16: two layers in opposite phase, one turned down 1%. Normalized,
+  // the small difference is raised to full level; not normalized, it stays quiet.
+  void testNormalizeSwitch() {
+    auto build = [](Table& table, bool normalize) {
+      table.creator.loadDefaultCreator();
+      edit::addLayer(table.creator, 0);
+      table.creator.setFullNormalize(normalize);
+      for (int layer = 0; layer < 2; ++layer) {
+        auto* source = edit::waveSourceOfLayer(&table.creator, layer);
+        while (source->numFrames() > 1)
+          source->remove(source->getKeyframe(source->numFrames() - 1));
+        auto* frame = source->getKeyframe(0)->wave_frame();
+        for (int i = 0; i < vital::WaveFrame::kNumRealComplex; ++i)
+          frame->frequency_domain[i] = 0.0f;
+        frame->frequency_domain[2] = std::polar(vital::WaveFrame::kWaveformSize * 0.5f * (layer == 0 ? 1.0f : 0.99f),
+                                                (layer == 0 ? -0.5f : 0.5f) * vital::kPi);
+        frame->toTimeDomain();
+      }
+      table.creator.render();
+    };
+    auto peak = [](Table& table) {
+      float result = 0.0f;
+      for (float value : frameAt(table, 0))
+        result = std::max(result, std::abs(value));
+      return result;
+    };
+
+    Table normalized;
+    build(normalized, true);
+    expect(peak(normalized) > 0.9f, "a normalized table raises what is left of cancelled layers to full level");
+
+    Table exact;
+    build(exact, false);
+    expect(peak(exact) < 0.01f, "without normalizing, layers 1% apart stay quiet (peak " +
+                                    std::to_string(peak(exact)) + ")");
+
+    Table loaded;
+    loaded.creator.jsonToState(exact.creator.stateToJson());
+    expect(!loaded.creator.fullNormalize() && peak(loaded) < 0.01f, "a reloaded table stays unnormalized");
+  }
 }
 
 int main() {
@@ -406,6 +447,7 @@ int main() {
   testLayersAndLines();
   testShortAudioImports();
   testResynthesisCycles();
+  testNormalizeSwitch();
   std::cout << "Wavetable edit failures: " << failures << '\n';
   return failures == 0 ? 0 : 1;
 }

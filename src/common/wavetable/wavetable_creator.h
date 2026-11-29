@@ -87,6 +87,10 @@ class WavetableCreator {
 
     vital::Wavetable* getWavetable() { return wavetable_; }
 
+    // Whether render() scales the table so its loudest frame peaks at full scale.
+    bool fullNormalize() const { return full_normalize_; }
+    void setFullNormalize(bool normalize) { full_normalize_ = normalize; }
+
   protected:
     void initFromSplicedAudioFile(const float* audio_buffer, int num_samples, int sample_rate,
                                   FileSource::FadeStyle fade_style);
