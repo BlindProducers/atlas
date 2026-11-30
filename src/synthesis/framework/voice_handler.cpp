@@ -38,13 +38,17 @@ namespace vital {
       return value & kNoteMask;
     }
 
-    // One channel per oscillator slot, above the MIDI channels.
-    constexpr int kFirstAtlasInternalArpChannel = 16;
-    constexpr int kNumAtlasInternalArpChannels = 8;
+    // One channel per oscillator slot, above the MIDI channels (voice_channels).
+    constexpr int kFirstAtlasInternalArpChannel = voice_channels::kFirstArp;
+    constexpr int kNumAtlasInternalArpChannels = voice_channels::kNumArp;
 
     force_inline bool isAtlasInternalArpChannel(int channel) {
-      return channel >= kFirstAtlasInternalArpChannel &&
-             channel < kFirstAtlasInternalArpChannel + kNumAtlasInternalArpChannels;
+      return voice_channels::isArp(channel);
+    }
+
+    // An arpeggiator's or a fretboard string's channel.
+    force_inline bool isAtlasInternalChannel(int channel) {
+      return voice_channels::isInternal(channel);
     }
 
     // Voices are counted and replaced within the group of the note's
@@ -52,12 +56,12 @@ namespace vital {
     // or every key played from outside.
     force_inline bool inVoiceGroup(Voice* voice, int channel) {
       const int voice_channel = voice->state().channel;
-      return isAtlasInternalArpChannel(channel) ? voice_channel == channel :
-                                                  !isAtlasInternalArpChannel(voice_channel);
+      return isAtlasInternalChannel(channel) ? voice_channel == channel :
+                                               !isAtlasInternalChannel(voice_channel);
     }
 
     force_inline int getControlChannel(int channel) {
-      return isAtlasInternalArpChannel(channel) ? 0 : channel;
+      return isAtlasInternalChannel(channel) ? 0 : channel;
     }
 
     force_inline int voiceCompareNewestFirst(Voice* left, Voice* right) {
@@ -176,7 +180,9 @@ namespace vital {
           else if (voice->state().event == kVoiceOff)
             lift_.trigger(mask, voice->state().lift, offset);
 
-          if (!legato_ || voice->last_key_state() != Voice::kHeld || voice->state().event != kVoiceOn)
+          // A fretboard string is always legato: a note into a held one is a hammer-on or pull-off.
+          const bool legato = legato_ || voice_channels::isString(voice->state().channel);
+          if (!legato || voice->last_key_state() != Voice::kHeld || voice->state().event != kVoiceOn)
             retrigger_.trigger(mask, voice->state().event, offset);
 
           voice->completeVoiceEvent();
@@ -555,7 +561,10 @@ namespace vital {
     // current release value instead of summing a new oscillator with a 50 ms
     // Kill tail. Retrig mode keeps the independent outgoing tail behavior.
     const bool allow_release_overlap = voice_override_ == kKill && !legato_;
-    const bool below_limit = getNumActiveVoices(channel) < polyphony() || allow_release_overlap;
+    // A fretboard string sounds one note at a time: a new one takes over its voice.
+    const bool string_channel = voice_channels::isString(channel);
+    const bool below_limit = string_channel ? getNumActiveVoices(channel) < 1
+                                            : getNumActiveVoices(channel) < polyphony() || allow_release_overlap;
     auto grabSpareVoice = [this] {
       Voice* spare = grabFreeParallelVoice();
       return spare != nullptr ? spare : grabFreeVoice();
@@ -569,7 +578,7 @@ namespace vital {
     // its own slot's sounding notes while another slot's tails ring.
     static constexpr Voice::KeyState kStealOrder[] = { Voice::kReleased, Voice::kSustained, Voice::kHeld,
                                                        Voice::kTriggering };
-    if (!below_limit || !isAtlasInternalArpChannel(channel)) {
+    if (!below_limit || !isAtlasInternalChannel(channel)) {
       for (Voice::KeyState key_state : kStealOrder) {
         if (voice == nullptr)
           voice = grabVoiceOfType(key_state, channel);
@@ -644,11 +653,25 @@ namespace vital {
     return nullptr;
   }
 
+  Voice* VoiceHandler::grabRingingVoice(int note, int channel) {
+    for (auto iter = active_voices_.begin(); iter != active_voices_.end(); ++iter) {
+      Voice* voice = *iter;
+      const Voice::KeyState key_state = voice->key_state();
+      if (voice->state().event != kVoiceKill && voice->state().midi_note == note &&
+          voice->state().channel == channel &&
+          (key_state == Voice::kSustained || key_state == Voice::kReleased)) {
+        active_voices_.erase(iter);
+        return voice;
+      }
+    }
+    return nullptr;
+  }
+
   Voice* VoiceHandler::grabArpVoiceOfType(Voice::KeyState key_state) {
     for (auto iter = active_voices_.begin(); iter != active_voices_.end(); ++iter) {
       Voice* voice = *iter;
       const bool fading_out = voice->state().event == kVoiceKill;
-      if (!fading_out && voice->key_state() == key_state && isAtlasInternalArpChannel(voice->state().channel)) {
+      if (!fading_out && voice->key_state() == key_state && isAtlasInternalChannel(voice->state().channel)) {
         active_voices_.erase(iter);
         return voice;
       }
@@ -745,16 +768,23 @@ namespace vital {
   }
 
   void VoiceHandler::noteOn(int note, mono_float velocity, int sample, int channel) {
-    VITAL_ASSERT(channel >= 0 && (channel < kNumMidiChannels || isAtlasInternalArpChannel(channel)));
+    VITAL_ASSERT(channel >= 0 && (channel < kNumMidiChannels || isAtlasInternalChannel(channel)));
 
-    const bool internal_arp = isAtlasInternalArpChannel(channel);
+    const bool internal_arp = isAtlasInternalChannel(channel);
     const int control_channel = getControlChannel(channel);
     // An arpeggiator's notes follow the voice count like keys do, each
     // oscillator slot's (one channel) on their own. With one voice and
     // Legato, a note played into a held one continues it.
     const bool note_held = internal_arp ? hasHeldVoice(channel) : pressed_notes_.size() != 0;
-    const bool legato_transition = legato_ && polyphony_ == 1 && note_held;
-    Voice* voice = grabVoice(legato_transition, channel);
+    const bool string_channel = voice_channels::isString(channel);
+    const bool legato_transition = string_channel ? note_held : legato_ && polyphony_ == 1 && note_held;
+    // Restrike: the note's ringing voice plays it again. Its sources keep
+    // their state (it was not dead), so a String strikes the vibrating string.
+    Voice* voice = nullptr;
+    if (!legato_transition && restrikesRepeatedNotes(channel))
+      voice = grabRingingVoice(note, channel);
+    if (voice == nullptr)
+      voice = grabVoice(legato_transition, channel);
     if (voice == nullptr)
       return;
 
@@ -781,8 +811,12 @@ namespace vital {
     total_notes_++;
     const int arp_notes_pressed = legato_transition ? 2 : 1;
     const int note_pressed = internal_arp ? arp_notes_pressed : pressed_notes_.size();
-    if (legato_transition)
+    if (legato_transition) {
       voice->retarget(note, tuned_note, last_note, note_pressed, total_notes_, sample, channel);
+      // A hammer-on or pull-off on a fretboard string is as hard as its finger.
+      if (string_channel)
+        voice->setVelocity(velocity);
+    }
     else
       voice->activate(note, tuned_note, velocity, last_note, note_pressed, total_notes_, sample, channel);
     voice->setLocalPitchBend(pitch_wheel_values_[control_channel]);
@@ -796,15 +830,15 @@ namespace vital {
     // outgoing voice fades independently. Schedule that fade at the MIDI
     // event's exact sample rather than at the start of the host block.
     if (voice_override_ == kKill && !legato_transition) {
-      Voice* sacrifice = getVoiceToKill(polyphony_, channel);
+      Voice* sacrifice = getVoiceToKill(string_channel ? 1 : polyphony_, channel);
       if (sacrifice)
         sacrifice->kill(sample);
     }
   }
 
   void VoiceHandler::noteOff(int note, mono_float lift, int sample, int channel) {
-    if (isAtlasInternalArpChannel(channel)) {
-      // Each arpeggiator note-off ends one note-on. Releasing a voice that is
+    if (isAtlasInternalChannel(channel)) {
+      // Each arpeggiator or string note-off ends one note-on. Releasing a voice that is
       // already ringing out would restart its release from where it is, so
       // repeated notes of one pitch kept every older tail alive and filled
       // the voice pool.
@@ -936,6 +970,9 @@ namespace vital {
     int num_voices[1 + kNumAtlasInternalArpChannels] = {};
     for (Voice* voice : active_voices_) {
       const int channel = voice->state().channel;
+      // A fretboard string keeps its one voice whatever the polyphony.
+      if (voice_channels::isString(channel))
+        continue;
       num_voices[isAtlasInternalArpChannel(channel) ? 1 + channel - kFirstAtlasInternalArpChannel : 0]++;
     }
     for (int group = 0; group <= kNumAtlasInternalArpChannels; ++group) {

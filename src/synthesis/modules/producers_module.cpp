@@ -121,6 +121,14 @@ namespace vital {
 
     SynthModule::init();
 
+    for (int i = 0; i < kNumOscillators; ++i) {
+      const control_map& string_controls = slots_[i]->typeControls(source_types::kString);
+      const auto found = string_controls.find(source_types::slotPrefix(i) + "string_fretboard");
+      slot_fretboard_[i] = found != string_controls.end() ? found->second : nullptr;
+      const auto repeat = string_controls.find(source_types::slotPrefix(i) + "string_repeat");
+      slot_string_repeat_[i] = repeat != string_controls.end() ? repeat->second : nullptr;
+    }
+
     // Every slot can modulate every other slot: position k reads the k-th other slot.
     for (int i = 0; i < kNumOscillators; ++i) {
       for (int position = 0; position < SourceSlotModule::kNumModulatorPositions; ++position) {
@@ -159,18 +167,43 @@ namespace vital {
     return false;
   }
 
+  bool ProducersModule::slotPlaysFretboard(int slot) const {
+    return slot_fretboard_[slot] != nullptr && slot_fretboard_[slot]->value() >= 0.5f &&
+           slots_[slot]->activeType() == source_types::kString;
+  }
+
+  bool ProducersModule::restrikesRepeatedNotes(int channel) const {
+    // A fretboard string already plays one note at a time.
+    if (voice_channels::isString(channel))
+      return false;
+    // An arpeggiator's channel plays its own slot; the keys every slot that no
+    // arpeggiator or fretboard plays.
+    const int arp_slot = voice_channels::slotFor(channel);
+    for (int i = 0; i < kNumOscillators; ++i) {
+      const bool played = arp_slot >= 0 ? i == arp_slot : !sourceHasActiveArp(i) && !slotPlaysFretboard(i);
+      if (played && slot_string_repeat_[i] != nullptr && slot_string_repeat_[i]->value() >= 0.5f &&
+          slots_[i]->activeType() == source_types::kString && slots_[i]->isOn())
+        return true;
+    }
+    return false;
+  }
+
   poly_float ProducersModule::getSourcePlaybackMask(int destination, poly_float zone_mask) const {
     poly_float channel = input(kChannel)->at(0);
-    poly_mask internal_arp_mask = poly_float::equal(channel, kFirstArpDestinationChannel);
-    for (int i = 1; i < kNumArpDestinations; ++i)
-      internal_arp_mask |= poly_float::equal(channel, kFirstArpDestinationChannel + i);
+    // Arpeggiator and fretboard string channels: every channel from the first
+    // arpeggiator's up.
+    const poly_mask internal_mask = poly_float::greaterThanOrEqual(channel, kFirstArpDestinationChannel);
     // An arpeggiator note plays only the slot its channel names, also while it
     // rings out after the arpeggiator stops. It used to take on every slot
     // then, each of a step's voices at once.
     poly_mask plays = poly_float::equal(channel, kFirstArpDestinationChannel + destination);
-    // Keyboard notes play the slot unless an arpeggiator plays it.
-    if (!sourceHasActiveArp(destination))
-      plays |= poly_float::notEqual(zone_mask, 0.0f) & ~internal_arp_mask;
+    // So does a note on one of the slot's fretboard strings.
+    const float first_string = static_cast<float>(voice_channels::stringChannel(destination, 0));
+    plays |= poly_float::greaterThanOrEqual(channel, first_string) &
+             poly_float::lessThan(channel, first_string + voice_channels::kMaxFretboardStrings);
+    // Keyboard notes play the slot unless an arpeggiator or its fretboard plays it.
+    if (!sourceHasActiveArp(destination) && !slotPlaysFretboard(destination))
+      plays |= poly_float::notEqual(zone_mask, 0.0f) & ~internal_mask;
     // Combine masks, never 1.0f & mask sums: MSVC's /fp:fast (19.44) compiles
     // x + (1.0f & (a == b)) as x - (a == b), which is NaN wherever a == b.
     return poly_float(1.0f) & plays;
@@ -180,12 +213,11 @@ namespace vital {
                                           const unsigned* dependencies) const {
     constexpr unsigned kAllSlots = (1u << kNumOscillators) - 1;
     poly_float channel = input(kChannel)->at(0);
-    poly_mask internal_arp_mask = poly_float::equal(channel, kFirstArpDestinationChannel);
-    for (int i = 1; i < kNumArpDestinations; ++i)
-      internal_arp_mask |= poly_float::equal(channel, kFirstArpDestinationChannel + i);
+    // Arpeggiator and fretboard string channels: every channel from the first arpeggiator's up.
+    const poly_mask internal_mask = poly_float::greaterThanOrEqual(channel, kFirstArpDestinationChannel);
     // Keyboard notes (or a lane last used by one) keep every slot running, as
     // a zone or a glide can bring any of them in.
-    if ((~internal_arp_mask).anyMask())
+    if ((~internal_mask).anyMask())
       return kAllSlots;
 
     unsigned needed = 0;

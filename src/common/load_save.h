@@ -93,6 +93,7 @@ class LoadSave {
     // Multi-sample instruments (osc_N_multisample); slots without one are cleared.
     static void loadSlotInstruments(SynthBase* synth, const json& settings);
     static void loadSlotSpeech(SynthBase* synth, const json& settings);
+    static void loadSlotStringBodies(SynthBase* synth, const json& settings);
     // Rewrites a preset saved with fixed Sample/Granular/Spectral/Noise sources
     // into oscillator slots 5-8. Safe to call on presets already migrated.
     static void migrateFixedSourcesToSlots(json& settings, json& modulations);
@@ -218,6 +219,8 @@ class LoadSave {
     static File getUserLfoDirectory();
     static File getUserFxDirectory();
     static File getUserIrDirectory();
+    static File getStringBodyLoadDirectory();
+    static void saveStringBodyLoadDirectory(const File& directory);
     static File getDownloadsDirectory();
     static int scanDownloadsForPresets();
     static void getAllFilesOfTypeInDirectories(Array<File>& files, const String& extensions,

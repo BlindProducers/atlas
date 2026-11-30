@@ -407,6 +407,10 @@ json LoadSave::stateToJson(SynthBase* synth, const CriticalSection& critical_sec
       if (!text.empty())
         settings_data[prefix + "speech_text"] = text;
     }
+
+    // A String slot's body impulse response, embedded as an .atpir would hold it.
+    if (type_value == vital::source_types::kString && synth->hasStringBody(slot))
+      settings_data[prefix + "string_body"] = synth->stringBodyToJson(slot);
   }
 
   json convolution_irs = json::object();
@@ -640,6 +644,11 @@ void LoadSave::loadSlotSpeech(SynthBase* synth, const json& settings) {
     speech->setText(slot, text != settings.end() && text->is_string() ? text->get<std::string>() : std::string());
   }
   speech->refresh();
+}
+
+void LoadSave::loadSlotStringBodies(SynthBase* synth, const json& settings) {
+  for (int slot = 0; slot < vital::kNumOscillators; ++slot)
+    synth->stringBodyFromJson(slot, objectFieldOrEmpty(settings, (vital::source_types::slotPrefix(slot) + "string_body").c_str()));
 }
 
 void LoadSave::migrateFixedSourcesToSlots(json& settings, json& modulations) {
@@ -1879,6 +1888,7 @@ bool LoadSave::jsonToState(SynthBase* synth, std::map<std::string, String>& save
   loadSlotSamples(synth, settings);
   loadSlotInstruments(synth, settings);
   loadSlotSpeech(synth, settings);
+  loadSlotStringBodies(synth, settings);
   loadConvolutionIrs(synth, objectFieldOrEmpty(settings, "convolution_irs"));
   loadWavetables(synth, wavetables);
   loadFilterTables(synth, objectFieldOrEmpty(settings, "filter_tables"));
@@ -3024,6 +3034,26 @@ File LoadSave::getUserFxDirectory() {
 
 File LoadSave::getUserIrDirectory() {
   return defaultBankKindDirectory(atlas::library::Kind::kImpulseResponses);
+}
+
+File LoadSave::getStringBodyLoadDirectory() {
+  const json data = getConfigJson();
+  const auto found = data.find("string_body_load_directory");
+  if (found != data.end() && found->is_string()) {
+    const String path(found->get<std::string>());
+    if (File::isAbsolutePath(path) && File(path).isDirectory())
+      return File(path);
+  }
+  return getUserIrDirectory();
+}
+
+void LoadSave::saveStringBodyLoadDirectory(const File& directory) {
+  json data = getConfigJson();
+  const auto path = directory.getFullPathName().toStdString();
+  if (data["string_body_load_directory"] != path) {
+    data["string_body_load_directory"] = path;
+    saveJsonToConfig(data);
+  }
 }
 
 File LoadSave::getDownloadsDirectory() {

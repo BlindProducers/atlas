@@ -74,6 +74,10 @@ their sources.
 - NVDA's controller interface by NV Access (LGPL 2.1,
   https://github.com/nvaccess/nvda): the interface definition Atlas builds its
   NVDA speech client from on Windows (third_party/nvda_controller).
+- The Synthesis ToolKit in C++ (STK) by Perry R. Cook and Gary P. Scavone (the
+  STK licence, MIT style, https://github.com/thestk/stk): the bow's friction
+  curve and its range of bow speeds in the String oscillator type
+  (src/synthesis/effects/string, README.atlas.md there).
 - nlohmann json (MIT), moodycamel concurrentqueue (simplified BSD) and KISS FFT
   (BSD-3), as submodules under third_party.
 - Signalsmith Stretch (MIT, Copyright (c) 2022 Geraint Luff / Signalsmith
@@ -139,7 +143,7 @@ modelled from measurements of it, not from its code
 (src/synthesis/filters/README.atlas.md).
 
 The Erosion, Trance gate, Resonator, Dimension Expander mode 2, Reverb filter,
-Analogue effects, Spectral Balance, Suppressor, Spectral Compressor, Filter Table ("Wavetable" filter model) and oscillator slot code are
+Analogue effects, Spectral Balance, Suppressor, Spectral Compressor, Filter Table ("Wavetable" filter model), the String oscillator (but for the STK's bow table above) and oscillator slot code are
 Atlas's own, under the GPL v3. Product and company names mentioned in the
 documentation are trademarks of their owners and are used only to describe
 what a model is inspired by.

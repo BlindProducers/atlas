@@ -296,6 +296,11 @@ target_sources(Atlas PRIVATE
   src/synthesis/producers/openb3_source.cpp
   src/synthesis/modules/openb3_module.cpp
   src/synthesis/modules/scanner_vibrato_module.cpp
+  # The String oscillator: Karplus-Strong and bowed loops whose tuning and
+  # decay come from double-precision recurrences.
+  src/synthesis/effects/string/string_voice.cpp
+  src/synthesis/producers/string_source.cpp
+  src/synthesis/modules/string_module.cpp
   # Saturator, Overdrive, Dynamic Tube and Multiband Dynamics (Alessio Scala's JSFX).
   ${ATLAS_DRIVE_DYNAMICS_SOURCES}
   src/synthesis/modules/drive_dynamics_modules.cpp
@@ -338,6 +343,10 @@ set_source_files_properties(${ATLAS_OPENWURLI_SOURCES} src/synthesis/producers/o
   COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/fp:precise>;$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off;-fno-fast-math>")
 set_source_files_properties(${ATLAS_OPENB3_SOURCES} src/synthesis/producers/openb3_source.cpp
   src/synthesis/modules/openb3_module.cpp src/synthesis/modules/scanner_vibrato_module.cpp PROPERTIES
+  COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/fp:precise>;$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off;-fno-fast-math>")
+# A string's loop runs a recurrence for seconds, so it rounds alike on arm64 and x64.
+set_source_files_properties(src/synthesis/effects/string/string_voice.cpp src/synthesis/producers/string_source.cpp
+  src/synthesis/modules/string_module.cpp PROPERTIES
   COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/fp:precise>;$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off;-fno-fast-math>")
 set_source_files_properties(${ATLAS_ZL_COMPRESSOR_SOURCES} ${ATLAS_MAIM_SOURCES}
   ${ATLAS_DRIVE_DYNAMICS_SOURCES} src/synthesis/modules/drive_dynamics_modules.cpp ${ATLAS_BODE_SOURCES}
@@ -1041,6 +1050,24 @@ if(ATLAS_BUILD_TIMING_TESTS)
     Atlas juce::juce_audio_utils juce::juce_dsp juce::juce_gui_extra juce::juce_recommended_config_flags)
   foreach(openwurli_test oscillator pitch envelope parameters voicing amp editor self)
     add_test(NAME atlas_openwurli_${openwurli_test} COMMAND AtlasOpenWurliTests --${openwurli_test})
+  endforeach()
+
+  juce_add_console_app(AtlasStringTests PRODUCT_NAME "Atlas String Tests")
+  juce_generate_juce_header(AtlasStringTests)
+  target_sources(AtlasStringTests PRIVATE tests/string_tests.cpp)
+  target_include_directories(AtlasStringTests PRIVATE
+    src/common src/common/multisample src/common/wavetable src/plugin src/interface/look_and_feel
+    src/synthesis/framework src/synthesis/modules src/synthesis/effects
+    src/synthesis/filters src/synthesis/producers src/synthesis/synth_engine
+    src/synthesis/lookups src/synthesis/modulators src/synthesis/utilities third_party)
+  target_compile_definitions(AtlasStringTests PRIVATE
+    VITAL_ACCESSIBLE_UI=1 HEADLESS=0 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_DSP_USE_SHARED_FFTW=0
+    JUCE_MODAL_LOOPS_PERMITTED=1)
+  target_link_libraries(AtlasStringTests PRIVATE
+    Atlas juce::juce_audio_utils juce::juce_dsp juce::juce_gui_extra juce::juce_recommended_config_flags)
+  foreach(string_test tuning decay excitations strings body oscillator envelope parameters fretboard legato
+                      fretboard-engine editor custom restrike)
+    add_test(NAME atlas_string_${string_test} COMMAND AtlasStringTests --${string_test})
   endforeach()
 
   # Optional oracle: the original OpenWurli (Rust) renders the reference. It is

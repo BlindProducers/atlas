@@ -20,6 +20,8 @@
 #include "multisample_slot.h"
 #include "speech_manager.h"
 #include "speech_slot.h"
+#include "string_slot.h"
+#include "convolution_reverb_module.h"
 #include "source_types.h"
 #include "source_slot_module.h"
 
@@ -250,6 +252,13 @@ SynthBase::SynthBase() : expired_(false) {
       controls.destination[arp] = findControl("arp_" + std::to_string(arp + 1) + "_destination_osc_" +
                                               std::to_string(slot + 1));
   }
+  for (int slot = 0; slot < vital::kNumOscillators; ++slot) {
+    const std::string prefix = vital::source_types::slotPrefix(slot);
+    fretboard_controls_[static_cast<size_t>(slot)] = { findControl(prefix + "type"),
+                                                       findControl(prefix + "string_fretboard"),
+                                                       findControl(prefix + "string_hammer_reach"),
+                                                       findControl(prefix + "string_decay") };
+  }
   const std::string compression_suffix = "spectral_compressor_compression";
   for (const auto& control : controls_) {
     const auto& name = control.first;
@@ -292,9 +301,75 @@ bool SynthBase::arpeggiatorPlaysSlot(int arp, int slot) const {
   return valueOr(arp_slot_controls_[slot].on, 1.0f) >= 0.5f && arpeggiatorSendsToSlot(arp, slot);
 }
 
+int SynthBase::slotFretboard(int slot) const {
+  const FretboardControls& controls = fretboard_controls_[static_cast<size_t>(slot)];
+  if (controls.fretboard == nullptr || valueOr(arp_slot_controls_[slot].on, 1.0f) < 0.5f ||
+      static_cast<int>(valueOr(controls.type, 0.0f) + 0.5f) != vital::source_types::kString)
+    return 0;
+  for (int arp = 0; arp < vital::kNumArpeggiators; ++arp) {
+    if (arpeggiatorSendsToSlot(arp, slot))
+      return 0;
+  }
+  return std::clamp(static_cast<int>(controls.fretboard->value() + 0.5f), 0, atlas::fretboard::kNumTunings - 1);
+}
+
+bool SynthBase::routeFretboards(const MidiBuffer& midi_messages, int start_sample, int end_sample) {
+  bool any = false;
+  const double rate = std::max(1, engine_->getSampleRate());
+  for (int slot = 0; slot < vital::kNumOscillators; ++slot) {
+    atlas::fretboard::Assigner& assigner = fretboards_[static_cast<size_t>(slot)];
+    int sample = 0;
+    auto emit = [this, slot, &sample](int note, float velocity, int string, bool on) {
+      const int channel = vital::voice_channels::stringChannel(slot, string);
+      // A legato note carries no velocity of its own; 0 would read as a note-off.
+      if (on)
+        addScheduledMidiEvent(MidiMessage::noteOn(1, note, std::max(velocity, 1.5f / 127.0f)), sample, channel);
+      else
+        addScheduledMidiEvent(MidiMessage::noteOff(1, note, velocity), sample, channel);
+    };
+
+    const int tuning = slotFretboard(slot);
+    if (tuning != assigner.tuning()) {
+      // A new instrument, or the fretboard leaving: its strings stop.
+      assigner.allNotesOff(emit);
+      assigner.setTuning(tuning);
+    }
+    if (tuning == 0)
+      continue;
+    any = true;
+    const vital::Value* reach = fretboard_controls_[static_cast<size_t>(slot)].reach;
+    assigner.setReach(static_cast<int>(valueOr(reach, 5.0f) + 0.5f));
+    // Decay is stored as log2 seconds; it tells the fretboard how loud a string still rings.
+    assigner.setDecay(std::exp2(valueOr(fretboard_controls_[static_cast<size_t>(slot)].decay, 1.584963f)));
+
+    for (const MidiMessageMetadata metadata : midi_messages) {
+      if (metadata.samplePosition < start_sample || metadata.samplePosition >= end_sample)
+        continue;
+      const MidiMessage message = metadata.getMessage();
+      sample = metadata.samplePosition - start_sample;
+      const double seconds = static_cast<double>(fretboard_clock_ + sample) / rate;
+      if (message.isNoteOn() && noteInSlotZone(slot, message))
+        assigner.noteOn(message.getNoteNumber(), message.getFloatVelocity(), seconds, emit);
+      else if (message.isNoteOff())
+        assigner.noteOff(message.getNoteNumber(), seconds, emit);
+      else if (message.isSustainPedalOn())
+        assigner.setSustain(true, seconds, emit);
+      else if (message.isSustainPedalOff())
+        assigner.setSustain(false, seconds, emit);
+      else if (message.isAllNotesOff() || message.isAllSoundOff())
+        assigner.allNotesOff(emit);
+    }
+  }
+  fretboard_clock_ += end_sample - start_sample;
+  return any;
+}
+
 bool SynthBase::keyboardPlaysSomeSlot() const {
   for (int slot = 0; slot < kNumArpDestinations; ++slot) {
     if (valueOr(arp_slot_controls_[slot].on, 1.0f) < 0.5f)
+      continue;
+    // A fretboard plays its slot instead of the keys.
+    if (slotFretboard(slot) > 0)
       continue;
     bool arpeggiated = false;
     for (int arp = 0; arp < vital::kNumArpeggiators; ++arp)
@@ -309,6 +384,10 @@ bool SynthBase::shouldSendToArpeggiator(int arp, int slot, const MidiMessage& me
   if (!isPositiveAndBelow(slot, kNumArpDestinations) || !message.isNoteOnOrOff() || !arpeggiatorPlaysSlot(arp, slot))
     return false;
 
+  return noteInSlotZone(slot, message);
+}
+
+bool SynthBase::noteInSlotZone(int slot, const MidiMessage& message) const {
   const ArpSlotControls& controls = arp_slot_controls_[slot];
   const float key_start = valueOr(controls.key_start, 0.0f);
   const float key_end = valueOr(controls.key_end, 127.0f);
@@ -635,6 +714,97 @@ void SynthBase::resetSpeechControl(const std::string& name) {
   setValueNotifyHost(name, 0.0f);
   endChangeGesture(name);
   queueGuiControlUpdate(name, 0.0f);
+}
+
+bool SynthBase::loadStringBodyFile(int slot, const File& file) {
+  if (slot < 0 || slot >= vital::kNumOscillators || !file.existsAsFile())
+    return false;
+  std::shared_ptr<vital::ConvolutionReverbModule::IrData> ir;
+  if (file.hasFileExtension(vital::kIrExtension.c_str())) {
+    try {
+      ir = vital::ConvolutionReverbModule::irFromJson(json::parse(file.loadFileAsString().toStdString()));
+    }
+    catch (const json::exception&) {
+      return false;
+    }
+    if (ir != nullptr && ir->name.empty())
+      ir->name = file.getFileNameWithoutExtension().toStdString();
+  }
+  else {
+    ir = vital::ConvolutionReverbModule::irFromAudioFile(file);
+  }
+  if (ir == nullptr || ir->length() <= 0)
+    return false;
+  const std::vector<float> trimmed = atlas::string_synth::trimBody(ir->left.data(),
+                                                                   ir->stereo() ? ir->right.data() : nullptr,
+                                                                   ir->length(), ir->sample_rate);
+  return setStringBody(slot, trimmed, ir->sample_rate, ir->name);
+}
+
+bool SynthBase::setStringBody(int slot, const std::vector<float>& samples, double sample_rate,
+                              const std::string& name) {
+  if (slot < 0 || slot >= vital::kNumOscillators)
+    return false;
+  std::shared_ptr<const atlas::string_synth::Body> body = atlas::string_synth::prepareBody(samples, sample_rate, name);
+  if (body == nullptr)
+    return false;
+  auto source = std::make_shared<StringBodySource>();
+  source->name = name;
+  source->sample_rate = sample_rate;
+  source->samples = samples;
+
+  vital::StringSlot* target = engine_->getStringSlot(slot);
+  // Free the bodies it drops outside the lock.
+  std::shared_ptr<const atlas::string_synth::Body> previous = target->body();
+  std::shared_ptr<const atlas::string_synth::Body> retired = target->retired();
+  {
+    ScopedLock lock(getCriticalSection());
+    target->setBody(std::move(body));
+  }
+  string_bodies_[static_cast<size_t>(slot)] = std::move(source);
+  string_body_revision_.fetch_add(1, std::memory_order_acq_rel);
+  return true;
+}
+
+void SynthBase::clearStringBody(int slot) {
+  if (slot < 0 || slot >= vital::kNumOscillators || string_bodies_[static_cast<size_t>(slot)] == nullptr)
+    return;
+  vital::StringSlot* target = engine_->getStringSlot(slot);
+  std::shared_ptr<const atlas::string_synth::Body> previous = target->body();
+  std::shared_ptr<const atlas::string_synth::Body> retired = target->retired();
+  {
+    ScopedLock lock(getCriticalSection());
+    target->setBody(nullptr);
+  }
+  string_bodies_[static_cast<size_t>(slot)].reset();
+  string_body_revision_.fetch_add(1, std::memory_order_acq_rel);
+}
+
+bool SynthBase::hasStringBody(int slot) const {
+  return slot >= 0 && slot < vital::kNumOscillators && string_bodies_[static_cast<size_t>(slot)] != nullptr;
+}
+
+std::string SynthBase::stringBodyName(int slot) const {
+  return hasStringBody(slot) ? string_bodies_[static_cast<size_t>(slot)]->name : std::string();
+}
+
+json SynthBase::stringBodyToJson(int slot) const {
+  if (!hasStringBody(slot))
+    return json();
+  const StringBodySource& source = *string_bodies_[static_cast<size_t>(slot)];
+  vital::ConvolutionReverbModule::IrData ir;
+  ir.name = source.name;
+  ir.sample_rate = static_cast<int>(std::lround(source.sample_rate));
+  ir.left = source.samples;
+  return vital::ConvolutionReverbModule::irToJson(ir);
+}
+
+void SynthBase::stringBodyFromJson(int slot, const json& data) {
+  std::shared_ptr<vital::ConvolutionReverbModule::IrData> ir;
+  if (data.is_object() && !data.empty())
+    ir = vital::ConvolutionReverbModule::irFromJson(data);
+  if (ir == nullptr || !setStringBody(slot, ir->left, ir->sample_rate, ir->name))
+    clearStringBody(slot);
 }
 
 void SynthBase::valueChangedInternal(const std::string& name, vital::mono_float value) {
@@ -1600,7 +1770,7 @@ int SynthBase::scheduledMidiEventPriority(const ScheduledMidiEvent& event) {
   // Vital). Reordering them would turn a same-sample note-on/note-off pair
   // into off-then-on and leave the note stuck, or move a sustain-pedal change
   // across a note-off. Arpeggiator events still sort around them.
-  if (event.engine_channel < 0)
+  if (event.engine_channel < 0 || vital::voice_channels::isString(event.engine_channel))
     return 3;
   if (note_off)
     return 1;
@@ -1634,6 +1804,10 @@ void SynthBase::buildScheduledMidiEvents(MidiBuffer& midi_messages, int start_sa
   scheduled_midi_event_count_ = 0;
   scheduled_midi_sequence_ = 0;
   clearMidiSchedulingBuffers();
+  // Notes a fretboard places on its strings; with no slot left to the keys,
+  // the keys' own note-ons start no voice.
+  const bool fretboards = routeFretboards(midi_messages, start_sample, end_sample);
+  const bool keys_play = !fretboards || keyboardPlaysSomeSlot();
 
   bool arpeggiator_enabled = false;
   for (const auto& controls : arpeggiator_controls_)
@@ -1666,7 +1840,8 @@ void SynthBase::buildScheduledMidiEvents(MidiBuffer& midi_messages, int start_sa
     }
     for (const MidiMessageMetadata message : midi_messages) {
       const int midi_sample = message.samplePosition;
-      if (midi_sample >= start_sample && midi_sample < end_sample)
+      if (midi_sample >= start_sample && midi_sample < end_sample &&
+          (keys_play || !message.getMessage().isNoteOn()))
         addScheduledMidiEvent(message.getMessage(), midi_sample - start_sample);
     }
   }

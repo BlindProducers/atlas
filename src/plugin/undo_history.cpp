@@ -753,6 +753,8 @@ String UndoHistory::describe(const Step& step) const {
         return "Oscillator " + slot + " speech text";
       if (endsWith(key, "_sample_slices"))
         return "Oscillator " + slot + " slices";
+      if (endsWith(key, "_string_body"))
+        return "Oscillator " + slot + " string body";
       if (endsWith(key, "_sample"))
         return "Oscillator " + slot + " sample";
     }
