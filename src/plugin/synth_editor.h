@@ -1127,6 +1127,24 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     String speechStatusDescription(int oscillator);
     // The Braids synthesis mode a slot has selected, 0 to 47.
     int braidsModel(int oscillator) const;
+    // The String slot's excitation (atlas::string_synth::Excitation).
+    int stringExcitation(int oscillator) const;
+    // The String slot's fretboard tuning (atlas::fretboard::kTunings), 0 for Off.
+    int stringFretboard(int oscillator) const;
+    // A String slot's choice or switch by its suffix ("string_clock"), rounded.
+    int stringChoice(int oscillator, const char* suffix) const;
+    // The String slot's Body group: load, browse, step through and remove the
+    // body impulse response, then the rows `appendRows` adds (Body mix).
+    void addStringBodyGroup(int oscillator, Component& parent, int& y, int x, int width,
+                            int& focus_order, const String& section_name,
+                            const GroupRowAppender& appendRows = {});
+    String stringBodyTitle(int oscillator) const;
+    void chooseStringBodyFile(int oscillator);
+    void loadStringBodyFile(int oscillator, const File& file);
+    void showStringBodyBrowserMenu(int oscillator, Component& target);
+    void loadShiftedStringBody(int oscillator, int direction);
+    // Keeps the Browse body buttons on the slots' bodies (a preset or undo changed them).
+    void refreshStringBodyControls();
     // A section row with every callback wired (modulation, MIDI learn, value entry, automation).
     std::unique_ptr<AccessibleParameterRow> createConfiguredSectionRow(AudioProcessorParameter& parameter,
                                                                        const String& sectionName);
@@ -1640,6 +1658,14 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
       uint64_t revision = UINT64_MAX;
     };
     std::map<String, IrControls> ir_controls_;
+    // Each String slot's Browse body button, renamed when a body loads, and
+    // the file each slot's Previous and Next step from.
+    struct StringBodyControls {
+      Component::SafePointer<Component> browse;
+      uint32_t revision = 0;
+    };
+    std::map<int, StringBodyControls> string_body_controls_;
+    std::array<File, vital::kNumOscillators> string_body_files_;
     struct FilterTableControls {
       Component::SafePointer<Component> group, current;
     };

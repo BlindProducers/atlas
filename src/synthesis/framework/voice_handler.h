@@ -27,6 +27,28 @@
 
 namespace vital {
 
+  // Atlas's internal voice channels, above the 16 MIDI channels: one per
+  // oscillator slot for its arpeggiators, then one per string of each String
+  // slot's fretboard. A channel's voices are counted and replaced on their own,
+  // and play only the slot the channel names.
+  namespace voice_channels {
+    constexpr int kFirstArp = 16;
+    constexpr int kNumArp = 8;
+    constexpr int kMaxFretboardStrings = 8;
+    constexpr int kFirstString = kFirstArp + kNumArp;
+    constexpr int kNumString = kNumArp * kMaxFretboardStrings;
+
+    constexpr bool isArp(int channel) { return channel >= kFirstArp && channel < kFirstArp + kNumArp; }
+    constexpr bool isString(int channel) { return channel >= kFirstString && channel < kFirstString + kNumString; }
+    constexpr bool isInternal(int channel) { return isArp(channel) || isString(channel); }
+    constexpr int stringChannel(int slot, int string) { return kFirstString + slot * kMaxFretboardStrings + string; }
+    // The slot an internal channel plays, or -1 for the keys' channels.
+    constexpr int slotFor(int channel) {
+      return isArp(channel) ? channel - kFirstArp :
+             isString(channel) ? (channel - kFirstString) / kMaxFretboardStrings : -1;
+    }
+  } // namespace voice_channels
+
   struct VoiceState {
     VoiceState() : event(kInvalid), midi_note(0), tuned_note(0.0f), last_note(0.0f), velocity(0.0f),
                    lift(0.0f), local_pitch_bend(0.0f), note_pressed(0), note_count(0),
@@ -120,6 +142,9 @@ namespace vital {
         state_.sostenuto_pressed = false;
         setKeyState(kTriggering);
       }
+
+      // A fretboard string's hammer-on carries its own velocity into the voice.
+      force_inline void setVelocity(mono_float velocity) { state_.velocity = velocity; }
 
       force_inline void setKeyState(KeyState key_state) {
         last_key_state_ = key_state_;
@@ -458,6 +483,9 @@ namespace vital {
 
     protected:
       virtual bool shouldAccumulate(Output* output);
+      // A key played again while its note still rings takes over that note's
+      // voice rather than sounding beside it (a String slot's Restrike).
+      virtual bool restrikesRepeatedNotes(int channel) const { return false; }
       const CircularQueue<Voice*>& activeVoices() const { return active_voices_; }
 
     private:
@@ -468,6 +496,9 @@ namespace vital {
       Voice* grabFreeVoice();
       Voice* grabFreeParallelVoice();
       Voice* grabVoiceOfType(Voice::KeyState key_state, int channel);
+      // The group's voice still ringing `note` after its key was let go
+      // (sustained or released), or null.
+      Voice* grabRingingVoice(int note, int channel);
       // From any arpeggiator channel.
       Voice* grabArpVoiceOfType(Voice::KeyState key_state);
       Voice* getVoiceToKill(int max_voices, int channel);

@@ -37,6 +37,7 @@ namespace vital {
   class PeakMeter;
   class MultiSampleSlot;
   class SpeechSlot;
+  class StringSlot;
   struct MultiSampleMidiState;
   class Sample;
   class SourceSlotModule;
@@ -119,6 +120,7 @@ namespace vital {
       MultiSampleSlot* getMultiSample(int index);
       ReorderableEffectChain* getMainEffectChain() { return effect_chain_; }
       SpeechSlot* getSpeechSlot(int index);
+      StringSlot* getStringSlot(int index);
       // Every Speech slot's next note sings its first syllable.
       void rewindSpeech();
       // Before each block while the host plays: where the block starts in

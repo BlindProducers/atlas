@@ -19,6 +19,7 @@
 #include "JuceHeader.h"
 #include "concurrentqueue/concurrentqueue.h"
 #include "atlas_arpeggiator.h"
+#include "fretboard.h"
 #include "line_generator.h"
 #include "synth_constants.h"
 #include "synth_types.h"
@@ -148,6 +149,21 @@ class SynthBase : public MidiManager::Listener {
     void setSampleSlicesFromJson(int slot, const json& slices);
     // The undo block a slot's slices are recorded under.
     static std::string sampleSlicesUndoBlock(int slot);
+
+    // The String oscillator's body: an impulse response each slot's plucked,
+    // picked and struck strings are excited through. Message thread. A preset
+    // stores it as the trimmed mono audio (osc_N_string_body).
+    bool loadStringBodyFile(int slot, const File& file);
+    // `samples` at `sample_rate`; false (and the body unchanged) when silent.
+    bool setStringBody(int slot, const std::vector<float>& samples, double sample_rate, const std::string& name);
+    void clearStringBody(int slot);
+    bool hasStringBody(int slot) const;
+    std::string stringBodyName(int slot) const;
+    json stringBodyToJson(int slot) const;
+    // Restores what stringBodyToJson wrote; an empty or invalid value clears the body.
+    void stringBodyFromJson(int slot, const json& data);
+    // Changes whenever any slot's body does, for the editor.
+    uint32_t stringBodyRevision() const { return string_body_revision_.load(std::memory_order_acquire); }
     // An effect slot's type ("fx_slot_3_type", "bus_1_fx_slot_3_type").
     static bool isEffectSlotTypeControl(const std::string& name);
     LineGenerator* getLfoSource(int index);
@@ -309,6 +325,14 @@ class SynthBase : public MidiManager::Listener {
     File multisample_container_;
     File multisample_library_;
     std::unique_ptr<vital::speech::Manager> speech_manager_;
+    // Each slot's String body as a preset stores it: trimmed mono audio.
+    struct StringBodySource {
+      std::string name;
+      double sample_rate = 0.0;
+      std::vector<float> samples;
+    };
+    std::array<std::shared_ptr<const StringBodySource>, vital::kNumOscillators> string_bodies_;
+    std::atomic<uint32_t> string_body_revision_ { 0 };
     std::unique_ptr<MidiManager> midi_manager_;
     std::unique_ptr<MidiKeyboardState> keyboard_state_;
     std::array<std::array<AtlasArpeggiator, 8>, vital::kNumArpeggiators> arpeggiators_;
@@ -336,6 +360,7 @@ class SynthBase : public MidiManager::Listener {
     // Whether some slot that sounds is left to the keyboard by every arp.
     bool keyboardPlaysSomeSlot() const;
     bool shouldSendToArpeggiator(int arp, int slot, const MidiMessage& message) const;
+    bool noteInSlotZone(int slot, const MidiMessage& message) const;
     AtlasArpeggiator::Settings slotArpeggiatorSettings(int arp, int slot, const AtlasArpeggiator::Settings& settings) const;
     MidiSchedulingBuffers midi_scheduling_buffers_;
     std::array<ScheduledMidiEvent, kMaxScheduledMidiEvents> scheduled_midi_events_;
@@ -343,6 +368,24 @@ class SynthBase : public MidiManager::Listener {
     uint32_t scheduled_midi_sequence_ = 0;
     uint64_t scheduled_midi_overflow_count_ = 0;
     bool arpeggiators_were_enabled_ = false;
+    // Each String slot's fretboard: places the keys' notes on its strings,
+    // sent to the engine on the slot's string channels. Audio thread.
+    struct FretboardControls {
+      vital::Value* type = nullptr;
+      vital::Value* fretboard = nullptr;
+      vital::Value* reach = nullptr;
+      vital::Value* decay = nullptr;
+    };
+    std::array<FretboardControls, vital::kNumOscillators> fretboard_controls_ {};
+    std::array<atlas::fretboard::Assigner, vital::kNumOscillators> fretboards_ {};
+    // Samples processed, the fretboards' clock for telling chords from legato.
+    int64_t fretboard_clock_ = 0;
+    // The tuning a slot's fretboard plays, or 0: on, String, a fretboard
+    // chosen and no arpeggiator playing the slot.
+    int slotFretboard(int slot) const;
+    // Feeds this block's notes to every playing fretboard and schedules what
+    // its strings play. Whether any slot plays a fretboard.
+    bool routeFretboards(const MidiBuffer& midi_messages, int start_sample, int end_sample);
     // The host's loop in quarter notes, for the Speech slots to follow the
     // song across it; the end is not after the start when it does not loop.
     double song_loop_start_ = 0.0;

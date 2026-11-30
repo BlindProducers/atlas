@@ -29,6 +29,7 @@
 namespace vital {
   class MultiSampleSlot;
   class SpeechSlot;
+  class StringSlot;
   class OscillatorModule;
   class Sample;
   class Wavetable;
@@ -60,7 +61,7 @@ namespace vital {
         kRaw,
         kLevelled,
         // 1 per voice while a Multi-sample instrument, an OpenWurli reed, an
-        // OpenB3 key or a Speech syllable still sounds (holds the voice open).
+        // OpenB3 key, a Speech syllable or a String still sounds (holds the voice open).
         kHold,
         kNumOutputs
       };
@@ -80,6 +81,7 @@ namespace vital {
       bool prepareActiveType();
       int requestedType() const;
       int activeType() const { return state_->active_type; }
+      bool isOn() const { return on_ != nullptr && on_->value() >= 0.5f; }
       // A Multi-sample type in Instrument envelope mode, OpenWurli in Reed
       // mode, OpenB3 in Organ mode or Speech in Voice mode: its own
       // envelopes shape it, not Env 1.
@@ -92,6 +94,7 @@ namespace vital {
       Sample* getSample() { return sample_.get(); }
       MultiSampleSlot* getMultiSample() { return multisample_.get(); }
       SpeechSlot* getSpeech() { return speech_.get(); }
+      StringSlot* getString() { return string_.get(); }
       Output* getPhaseOutput() const { return playhead_->output(); }
       // The slot's audio as an audio-rate modulation source (osc_N_output).
       Output* getModulationOutput() const { return modulation_output_->output(); }
@@ -128,7 +131,8 @@ namespace vital {
       static SynthModule* createTypeModuleFor(int slot, int type, std::shared_ptr<Wavetable> wavetable,
                                               std::shared_ptr<Sample> sample, const Output* beats_per_second,
                                               std::shared_ptr<MultiSampleSlot> multisample = nullptr,
-                                              std::shared_ptr<SpeechSlot> speech = nullptr);
+                                              std::shared_ptr<SpeechSlot> speech = nullptr,
+                                              std::shared_ptr<StringSlot> string = nullptr);
       SynthModule* createTypeModule(int type) const;
       void connectTypeModule(SynthModule* module, int type);
       void destroyActiveModule();
@@ -142,6 +146,7 @@ namespace vital {
       std::shared_ptr<Sample> sample_;
       std::shared_ptr<MultiSampleSlot> multisample_;
       std::shared_ptr<SpeechSlot> speech_;
+      std::shared_ptr<StringSlot> string_;
       // Owns the playhead output so it can serve as a modulation source: the
       // engine enables and queries a source's owner when a route connects.
       class PlayheadOutput : public Processor {
@@ -172,6 +177,7 @@ namespace vital {
       Value* wurli_amp_env_ = nullptr;
       Value* b3_amp_env_ = nullptr;
       Value* speech_amp_env_ = nullptr;
+      Value* string_amp_env_ = nullptr;
       Value* secondary_distortion_type_ = nullptr;
       // The output buffers are shared by every voice copy, so the "clear once
       // after switching off" flag must be shared too: the copy that last wrote

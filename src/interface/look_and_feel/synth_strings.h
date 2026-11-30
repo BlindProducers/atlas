@@ -259,6 +259,63 @@ namespace strings {
     "OpenWurli",
     "OpenB3",
     "Speech",
+    "String",
+  };
+
+  // The String oscillator's excitations, in atlas::string_synth::Excitation order.
+  const std::string kStringExcitationNames[] = {
+    "Pluck",
+    "Pick",
+    "Hammer",
+    "Bow",
+    "Custom",
+  };
+
+  // The String oscillator's Custom mode, in the order of the enums in
+  // src/synthesis/effects/string/string_voice.h (presets store the positions).
+  const std::string kStringImpulseShapeNames[] = {
+    "Half sine",
+    "Raised cosine",
+    "Gaussian",
+    "Triangle",
+    "Ramp up",
+    "Ramp down",
+    "Rectangle",
+    "Exponential",
+    "Dirac",
+    "Sinc",
+    "Noise",
+  };
+
+  const std::string kStringImpulseWidthModeNames[] = {
+    "Milliseconds",
+    "Period",
+  };
+
+  const std::string kStringImpulsePolarityNames[] = {
+    "Unipolar",
+    "Bipolar",
+  };
+
+  const std::string kStringImpulseRepeatModeNames[] = {
+    "Note ratio",
+    "Hertz",
+  };
+
+  const std::string kStringClockPolarityNames[] = {
+    "Random",
+    "Positive",
+  };
+
+  // What a String slot does with a key played again while its note still rings.
+  const std::string kStringRepeatNames[] = {
+    "New string",
+    "Restrike",
+  };
+
+  const std::string kStringAmpEnvNames[] = {
+    "String",
+    "Envelope 1",
   };
 
   // The Speech oscillator's espeak-ng languages and voice variants, in the
