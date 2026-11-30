@@ -50,6 +50,9 @@ namespace vital {
       void noteOn(int note, mono_float velocity, int sample, int channel) override;
       void noteOff(int note, mono_float lift, int sample, int channel) override;
       bool shouldAccumulate(Output* output) override;
+      bool restrikesRepeatedNotes(int channel) const override {
+        return producers_ != nullptr && producers_->restrikesRepeatedNotes(channel);
+      }
       void correctToTime(double seconds) override;
       void advanceFreeClocks(int num_samples);
       void disableUnnecessaryModSources();

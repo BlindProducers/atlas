@@ -28,6 +28,7 @@
 #include "multisample_midi_state.h"
 #include "multisample_slot.h"
 #include "speech_slot.h"
+#include "string_slot.h"
 #include "source_slot_module.h"
 #include "peak_meter.h"
 #include "operators.h"
@@ -813,6 +814,10 @@ namespace vital {
 
   SpeechSlot* SoundEngine::getSpeechSlot(int index) {
     return voice_handler_->getSourceSlot(index)->getSpeech();
+  }
+
+  StringSlot* SoundEngine::getStringSlot(int index) {
+    return voice_handler_->getSourceSlot(index)->getString();
   }
 
   void SoundEngine::rewindSpeech() {

@@ -29,6 +29,8 @@
 #include "spectral_module.h"
 #include "speech_module.h"
 #include "speech_slot.h"
+#include "string_module.h"
+#include "string_slot.h"
 #include "synth_constants.h"
 #include "wavetable.h"
 
@@ -47,7 +49,7 @@ namespace vital {
       SynthModule(kNumInputs, kNumOutputs), slot_(slot), prefix_(source_types::slotPrefix(slot)),
       beats_per_second_(beats_per_second), wavetable_(std::make_shared<Wavetable>(kNumOscillatorWaveFrames)),
       sample_(std::make_shared<Sample>(slot)), multisample_(std::make_shared<MultiSampleSlot>()),
-      speech_(std::make_shared<SpeechSlot>()),
+      speech_(std::make_shared<SpeechSlot>()), string_(std::make_shared<StringSlot>()),
       playhead_(std::make_shared<PlayheadOutput>()), modulation_output_(std::make_shared<ModulationOutput>()),
       was_on_(std::make_shared<bool>(true)), state_(std::make_shared<ActiveState>()),
       type_controls_(std::make_shared<std::array<TypeControls, source_types::kNumTypes>>()) {
@@ -89,8 +91,12 @@ namespace vital {
                                                      std::shared_ptr<Sample> sample,
                                                      const Output* beats_per_second,
                                                      std::shared_ptr<MultiSampleSlot> multisample,
-                                                     std::shared_ptr<SpeechSlot> speech) {
+                                                     std::shared_ptr<SpeechSlot> speech,
+                                                     std::shared_ptr<StringSlot> string) {
     switch (type) {
+      case source_types::kString:
+        return new StringModule(source_types::groupPrefix(slot, type), std::move(string),
+                                source_types::slotPrefix(slot));
       case source_types::kSpeech:
         return new SpeechModule(source_types::groupPrefix(slot, type), std::move(speech),
                                 source_types::slotPrefix(slot));
@@ -122,7 +128,7 @@ namespace vital {
   }
 
   SynthModule* SourceSlotModule::createTypeModule(int type) const {
-    return createTypeModuleFor(slot_, type, wavetable_, sample_, beats_per_second_, multisample_, speech_);
+    return createTypeModuleFor(slot_, type, wavetable_, sample_, beats_per_second_, multisample_, speech_, string_);
   }
 
   void SourceSlotModule::init() {
@@ -140,6 +146,7 @@ namespace vital {
     wurli_amp_env_ = find_control("wurli_amp_env");
     b3_amp_env_ = find_control("b3_amp_env");
     speech_amp_env_ = find_control("speech_amp_env");
+    string_amp_env_ = find_control("string_amp_env");
     SynthModule::init();
   }
 
@@ -274,6 +281,19 @@ namespace vital {
         state_->modulation_target = speech;
         break;
       }
+      case source_types::kString: {
+        auto* string = static_cast<StringModule*>(module);
+        string->useInput(input(kReset), StringModule::kReset);
+        string->useInput(input(kRetrigger), StringModule::kRetrigger);
+        string->useInput(input(kVoiceEvent), StringModule::kVoiceEvent);
+        string->useInput(input(kMidi), StringModule::kMidi);
+        string->useInput(input(kVelocity), StringModule::kVelocity);
+        string->useOutput(output(kRaw), StringModule::kRaw);
+        string->useOutput(output(kLevelled), StringModule::kLevelled);
+        string->useOutput(output(kHold), StringModule::kHold);
+        state_->modulation_target = string;
+        break;
+      }
       case source_types::kOpenWurli: {
         auto* wurli = static_cast<OpenWurliModule*>(module);
         wurli->useInput(input(kReset), OpenWurliModule::kReset);
@@ -403,6 +423,8 @@ namespace vital {
       return b3_amp_env_ != nullptr && b3_amp_env_->value() < 0.5f;
     if (state_->active_type == source_types::kSpeech)
       return speech_amp_env_ != nullptr && speech_amp_env_->value() < 0.5f;
+    if (state_->active_type == source_types::kString)
+      return string_amp_env_ != nullptr && string_amp_env_->value() < 0.5f;
     return false;
   }
 
@@ -451,9 +473,10 @@ namespace vital {
       output(kHold)->clearBuffer();
       playhead_->output()->buffer[0] = 0.0f;
     }
-    // Only a sounding Multi-sample, OpenWurli, OpenB3 or Speech type holds the voice open.
+    // Only a sounding Multi-sample, OpenWurli, OpenB3, Speech or String type holds the voice open.
     if (!on || (state.active_type != source_types::kMultiSample && state.active_type != source_types::kOpenWurli &&
-                state.active_type != source_types::kOpenB3 && state.active_type != source_types::kSpeech)) {
+                state.active_type != source_types::kOpenB3 && state.active_type != source_types::kSpeech &&
+                state.active_type != source_types::kString)) {
       Output* hold = output(kHold);
       if (poly_float::notEqual(hold->buffer[0], 0.0f).anyMask())
         hold->clearBuffer();

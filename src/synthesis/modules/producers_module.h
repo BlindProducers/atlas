@@ -122,6 +122,8 @@ namespace vital {
 
       // An arpeggiator plays slot `destination`, so keyboard notes do not.
       bool sourceHasActiveArp(int destination) const;
+      // A note on `channel` plays a String slot set to restrike its repeated notes.
+      bool restrikesRepeatedNotes(int channel) const;
 
     protected:
       // Per-block start/end zone gain used to crossfade a producer in or out of its zone.
@@ -133,6 +135,8 @@ namespace vital {
       bool isFilter1On() { return filter1_on_ == nullptr || filter1_on_->value() > 0.5f; }
       bool isFilter2On() { return filter2_on_ == nullptr || filter2_on_->value() > 0.5f; }
       bool arpDestinationOn(int arp, int destination) const;
+      // A String slot playing its fretboard: its strings' channels play it, the keys do not.
+      bool slotPlaysFretboard(int slot) const;
       poly_float getSourcePlaybackMask(int destination, poly_float zone_mask) const;
       poly_float getZoneMask(Value* key_start, Value* key_end, Value* velocity_start, Value* velocity_end);
       void plugPitchClamp(cr::ZonePitchClamp* clamp, Value* key_start, Value* key_end);
@@ -162,6 +166,8 @@ namespace vital {
       SourceSlotModule* slots_[kNumOscillators];
       Value* slot_destinations_[kNumOscillators];
       Value* slot_solo_[kNumOscillators];
+      Value* slot_fretboard_[kNumOscillators] {};
+      Value* slot_string_repeat_[kNumOscillators] {};
       Value* arp_on_[kNumArpeggiators];
       Value* arp_destinations_[kNumArpeggiators][kNumOscillators];
       Value* slot_key_zone_start_[kNumOscillators];

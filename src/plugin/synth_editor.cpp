@@ -44,6 +44,8 @@
 #include "sample_source.h"
 #include "source_types.h"
 #include "braids_engine.h"
+#include "string/string_voice.h"
+#include "fretboard.h"
 #include "random_lfo.h"
 #include "synth_lfo.h"
 #include "synth_oscillator.h"
@@ -2294,7 +2296,10 @@ namespace {
              suffix.endsWith("spectral_morph_type") || suffix == "random_phase_mode" ||
              suffix == "granular_mode" || suffix == "granular_timing_mode" || suffix == "granular_size_mode" ||
              suffix == "granular_midi_density" || suffix == "sample_stretch_mode" || suffix == "sample_mode" ||
-             suffix == "sample_slice_by" || suffix == "sample_slice_stretch_mode";
+             suffix == "sample_slice_by" || suffix == "sample_slice_stretch_mode" ||
+             suffix == "string_excitation" || suffix == "string_fretboard" ||
+             suffix == "string_impulse_width_mode" || suffix == "string_impulse_repeat_mode" ||
+             suffix == "string_clock" || suffix == "string_repeat";
     }
     const String filter_suffix = filterSuffixForParameter(id);
     if (filter_suffix == "model" || filter_suffix == "style")
@@ -2833,6 +2838,25 @@ namespace {
       for (int i = 0; i < static_cast<int>(speech_order.size()); ++i) {
         if (suffix == speech_order[i])
           return 5770 + i;
+      }
+    }
+
+    // String: what plays the string and how, the string itself, then what
+    // shapes the note; the body mix sits with the body buttons.
+    if (id.startsWith("string_")) {
+      const String suffix = id.fromFirstOccurrenceOf("string_", false, false);
+      static const std::array<const char*, 47> string_order = {{
+        "excitation", "fretboard", "hammer_reach", "repeat", "restrike_damping", "position", "brightness", "velocity_brightness", "pressure", "bow_speed", "noise", "decay", "damping",
+        "stiffness", "detune", "release", "amp_env", "body_mix", "transpose", "tune",
+        "impulse_shape", "impulse_polarity", "impulse_width_mode", "impulse_width", "impulse_width_period",
+        "impulse_skew", "impulse_repeat_mode", "impulse_ratio", "impulse_rate", "impulse_attack", "impulse_decay",
+        "impulse_sustain", "impulse_release",
+        "clock", "clock_level", "clock_density", "clock_jitter", "clock_variation", "clock_polarity", "clock_grain",
+        "clock_tone", "clock_position", "clock_body", "clock_attack", "clock_decay", "clock_sustain", "clock_release"
+      }};
+      for (int i = 0; i < static_cast<int>(string_order.size()); ++i) {
+        if (suffix == string_order[i])
+          return 5790 + i;
       }
     }
 
@@ -4199,6 +4223,159 @@ namespace {
       if (suffix == "transpose")
         return "Transpose the reed in semitones. The nearest of the 64 keys, from A1 to C7, gives the timbre.";
       if (suffix == "tune") return "Fine tune the reed in cents.";
+    }
+
+    if (legacy_id.startsWith("string_")) {
+      const String suffix = legacy_id.fromFirstOccurrenceOf("string_", false, false);
+      if (suffix == "excitation")
+        return "Choose what sets the string moving. Pluck is a finger, soft and round. Pick is a plectrum, "
+               "sharp and bright. Hammer strikes it with a felt hammer, as a piano does. Bow drives it for as "
+               "long as the key is down, as a violin bow does. Custom strikes it with an impulse you shape, "
+               "repeating it while its envelope is up, and can add clock noise to keep the string going.";
+      if (suffix == "amp_env")
+        return "Choose what shapes each note. String lets the string ring and decay on its own, damped by "
+               "Release damping when the key is released, and keeps the voice open while it sounds. "
+               "Envelope 1 shapes the string with Envelope 1 instead.";
+      if (suffix == "decay")
+        return "Set how long the string rings: the seconds its fundamental takes to fall 60 dB, the same on "
+               "every note.";
+      if (suffix == "damping")
+        return "Set how much faster the upper partials die than the fundamental. 0% lets every partial ring "
+               "alike, a bright, metallic string; higher values mellow the tone as it rings, as nylon and "
+               "gut strings do. On high notes with a long decay the string keeps some of its brightness.";
+      if (suffix == "brightness")
+        return "Set how bright the pluck, pick or hammer is, from soft and dark at 0% to sharp and bright at "
+               "100%. It follows the note, so every note has the same tone.";
+      if (suffix == "velocity_brightness")
+        return "Set how much brighter a harder note is. 0% gives every velocity the same tone.";
+      if (suffix == "position")
+        return "Set where the string is plucked, struck or bowed, as a share of its length from the bridge. "
+               "Near the bridge sounds thin and nasal, near the middle round and hollow.";
+      if (suffix == "stiffness")
+        return "Make the string stiff, which tunes its upper partials sharp, as on a piano or a steel string. "
+               "High values sound bell-like.";
+      if (suffix == "detune")
+        return "Add a second string this many cents sharp, for the beating and chorus of a doubled course of "
+               "strings, spread across the stereo field. 0 cents plays one string. Not used by the bow.";
+      if (suffix == "noise")
+        return "Set the noise in the excitation: the grain of a pluck, the scrape of a pick, the felt of a "
+               "hammer, or the rosin of a bow.";
+      if (suffix == "pressure")
+        return "Set how hard the bow presses on the string. Light pressure gives a breathy, airy tone, heavy "
+               "pressure a gritty, scratchy one.";
+      if (suffix == "bow_speed")
+        return "Slow strokes sound round and soft. Faster strokes draw out upper harmonics and bridge resonance. "
+               "Route expression or aftertouch here to shape a held note.";
+      if (suffix == "release")
+        return "Set how hard a released key damps the string. 0% lets it ring on, as a harp; 100% stops it "
+               "almost at once.";
+      if (suffix == "body_mix")
+        return "With a body loaded, blend how the string is excited: 0% directly, 100% through the body's "
+               "impulse response. Used by Pluck, Pick, Hammer and Custom, where the note's first impulse and, "
+               "with Clock through body on, each clock impulse play the body.";
+      if (suffix == "fretboard")
+        return "Play the notes on the strings of an instrument in a tuning. Each note goes on a string that can "
+               "play it, near where the hand is; notes struck together become a chord across the strings, and a "
+               "string plays one note at a time. A note played into a held note on the same string, within Hammer-on "
+               "reach, is a hammer-on going up or a pull-off going down: the string keeps ringing and the new note "
+               "sounds without a new pluck. Releasing it with the lower finger still down pulls off back to that "
+               "note. Off plays every key as a string of its own.";
+      if (suffix == "repeat")
+        return "Choose what a key played again does while its note still rings, held by the sustain pedal or "
+               "in its release. New string sounds a second string beside the ringing one, so repeated notes "
+               "stack. Restrike strikes the ringing string again on its own voice, as a real string is "
+               "plucked or struck again while it vibrates. Restrike also restarts the other slots' notes on "
+               "that key.";
+      if (suffix == "restrike_damping")
+        return "Set how much a note striking its string while it still sounds damps the ringing first, with "
+               "Repeated notes on Restrike or on a fretboard. The finger, pick or hammer touches the vibrating "
+               "string before it lets go, taking some of its level and more of its highs: longest for Pluck, "
+               "shortest for Pick. 0% adds the new strike to the full ringing; 100% leaves a quarter of it, "
+               "dulled. The bow ignores it.";
+      if (suffix == "hammer_reach")
+        return "Set how many frets a hammer-on or pull-off can span. A wider legato step is plucked on another "
+               "string. 0 frets plucks every note.";
+      if (suffix == "impulse_shape")
+        return "Choose the shape of the impulse that strikes the string in Custom. Half sine and Raised cosine "
+               "are round, like a fingertip; Gaussian is the smoothest; Triangle and the ramps are sharper at one "
+               "end; Rectangle is a flat push; Exponential snaps on and dies away; Dirac is a single sample, the "
+               "brightest click; Sinc rings around its peak; Noise is a burst of noise. Noise blends a noise "
+               "burst into any shape, and Brightness and Position shape it after.";
+      if (suffix == "impulse_width_mode")
+        return "Choose how the impulse's width is set. Milliseconds keeps the same width on every note. Period "
+               "sets it as a share of the note's period, so every note has the same tone.";
+      if (suffix == "impulse_width")
+        return "Set how long the impulse lasts, from 0.02 to 20 milliseconds. Short impulses are bright and "
+               "clicky, long ones round and soft.";
+      if (suffix == "impulse_width_period")
+        return "Set how long the impulse lasts as a share of the note's period, from 1% to 100%.";
+      if (suffix == "impulse_skew")
+        return "Move the impulse's peak earlier or later within its width. Low values rise quickly and fall "
+               "slowly, like a pick; high values rise slowly and let go quickly. 50% leaves the shape as it is. "
+               "Dirac and Noise do not use it.";
+      if (suffix == "impulse_polarity")
+        return "Choose Unipolar to play the shape once, pushing the string one way, or Bipolar to play the "
+               "shape and then its negative within the same width, pushing it out and back.";
+      if (suffix == "impulse_repeat_mode")
+        return "Choose how fast the impulse repeats while its envelope is up: Note ratio follows the note's "
+               "pitch, Hertz stays at a fixed rate. With the impulse envelope's attack, decay and sustain all "
+               "at zero, the impulse plays once and does not repeat.";
+      if (suffix == "impulse_ratio")
+        return "Set how often the impulse repeats against the note's frequency, from one eighth to 8 times. 1x "
+               "drives the fundamental and sounds bowed; 2x and other whole numbers bring out those partials; "
+               "other ratios beat against the string.";
+      if (suffix == "impulse_rate")
+        return "Set how often the impulse repeats, from 0.5 to 2048 times a second, whatever the note. Slow "
+               "rates re-strike the string like a tremolo; fast ones buzz against it.";
+      if (suffix == "impulse_attack")
+        return "Set how long the impulse takes to rise to full level. Above zero the first impulse is silent "
+               "and the repeats swell in.";
+      if (suffix == "impulse_decay")
+        return "Set how long the impulse takes to fall from full level to its sustain level after the attack.";
+      if (suffix == "impulse_sustain")
+        return "Set the level the impulse repeats at while the key is held. A held note settles near the level "
+               "of a single impulse whatever the decay, and this sets it from there.";
+      if (suffix == "impulse_release")
+        return "Set how long the impulse keeps repeating, fading out, after the key is released.";
+      if (suffix == "clock")
+        return "Add clock noise: a stream of single-sample impulses, at a steady rate or at random, that keeps "
+               "the string going for as long as its envelope is up, like rain, crackle or a ticking clock "
+               "on the string.";
+      if (suffix == "clock_level")
+        return "Set how loud the clock noise drives the string, against the impulse.";
+      if (suffix == "clock_density")
+        return "Set how many clock impulses play each second, from 0.5 to 20000. Low densities tick, high "
+               "ones hiss.";
+      if (suffix == "clock_jitter")
+        return "Set how irregular the clock is. 0% ticks at a steady rate; 100% places every impulse at random, "
+               "like crackle or rain.";
+      if (suffix == "clock_variation")
+        return "Set how much the clock impulses' levels vary at random. 0% plays every impulse alike.";
+      if (suffix == "clock_polarity")
+        return "Choose Random to give each clock impulse either sign, or Positive to push the string always "
+               "the same way, a harder, clickier sound.";
+      if (suffix == "clock_grain")
+        return "Soften each clock impulse, from a single sample at 0 milliseconds to a 1 millisecond tap.";
+      if (suffix == "clock_tone")
+        return "Set the centre of the band-pass the clock noise passes through, from 100 to 12000 hertz: low "
+               "values thud, high values tick.";
+      if (suffix == "clock_position")
+        return "Set where the clock impulses strike the string, as Position does for the impulse. Near the "
+               "bridge sounds thin, near the middle hollow.";
+      if (suffix == "clock_body")
+        return "Play the loaded body with each clock impulse, blended by Body mix. Up to eight bodies sound at "
+               "once; a new impulse takes over the oldest, so dense clock noise plays only the start of a long "
+               "body.";
+      if (suffix == "clock_attack")
+        return "Set how long the clock noise takes to rise to full level.";
+      if (suffix == "clock_decay")
+        return "Set how long the clock noise takes to fall from full level to its sustain level.";
+      if (suffix == "clock_sustain")
+        return "Set the clock noise's level while the key is held.";
+      if (suffix == "clock_release")
+        return "Set how long the clock noise goes on, fading out, after the key is released.";
+      if (suffix == "transpose") return "Transpose the string in semitones.";
+      if (suffix == "tune") return "Fine tune the string in cents.";
     }
 
     if (id.startsWith("filter_") || id.startsWith("filter_fx_") || id.contains("_filter_fx_")) {
@@ -9021,6 +9198,42 @@ bool SynthEditor::shouldShowParameterInSection(const String& sectionName, AudioP
     const int type = sourceSlotType(osc - 1);
     // Each type shows only its own parameters; slot-level controls always show.
     const int owner = vital::source_types::typeForParameterSuffix(suffix.toStdString());
+    if (owner == vital::source_types::kString && type == vital::source_types::kString) {
+      // The bow has its pressure; the plucked, picked and struck strings
+      // their tone, second string and body.
+      const int excitation = stringExcitation(osc - 1);
+      const bool bow = excitation == atlas::string_synth::kBow;
+      // Custom's impulse and clock noise show only in Custom, each choice
+      // showing the rows it picks.
+      if (suffix.startsWith("string_impulse_") || suffix.startsWith("string_clock")) {
+        if (excitation != atlas::string_synth::kCustom)
+          return false;
+        if (suffix == "string_impulse_width")
+          return stringChoice(osc - 1, "string_impulse_width_mode") == atlas::string_synth::kWidthMilliseconds;
+        if (suffix == "string_impulse_width_period")
+          return stringChoice(osc - 1, "string_impulse_width_mode") == atlas::string_synth::kWidthPeriod;
+        if (suffix == "string_impulse_ratio")
+          return stringChoice(osc - 1, "string_impulse_repeat_mode") == atlas::string_synth::kRepeatRatio;
+        if (suffix == "string_impulse_rate")
+          return stringChoice(osc - 1, "string_impulse_repeat_mode") == atlas::string_synth::kRepeatHertz;
+        if (suffix.startsWith("string_clock_"))
+          return stringChoice(osc - 1, "string_clock") > 0;
+        return true;
+      }
+      if (suffix == "string_pressure" || suffix == "string_bow_speed")
+        return bow;
+      if (suffix == "string_hammer_reach")
+        return stringFretboard(osc - 1) > 0;
+      // A fretboard string plays one note at a time already.
+      if (suffix == "string_repeat")
+        return stringFretboard(osc - 1) == 0;
+      if (suffix == "string_restrike_damping")
+        return !bow && (stringFretboard(osc - 1) > 0 || stringChoice(osc - 1, "string_repeat") > 0);
+      if (suffix == "string_brightness" || suffix == "string_velocity_brightness" || suffix == "string_detune" ||
+          suffix == "string_body_mix")
+        return !bow;
+      return true;
+    }
     if (owner >= 0) {
       if (!vital::source_types::shareModule(owner, type))
         return false;
@@ -9490,6 +9703,46 @@ void SynthEditor::addOscillatorSectionContent(int oscillator, const String& sect
                              add_rows_to(dynamic_cast<AccessibleSectionHeader*>(&group),
                                          rows_in(OscillatorRowGroup::kType), inner_y, inner_width);
                            });
+  }
+  else if (slot_type == vital::source_types::kString) {
+    // The body mix sits in the Body group with the body's buttons; Custom's
+    // impulse and clock noise have groups of their own.
+    std::vector<AudioProcessorParameter*> string_rows, body_rows, impulse_rows, clock_rows;
+    for (auto* parameter : rows_in(OscillatorRowGroup::kType)) {
+      auto* bridge = dynamic_cast<ValueBridge*>(parameter);
+      const String id = bridge != nullptr ? bridge->getParameterId() : String();
+      if (id.endsWith("_string_body_mix"))
+        body_rows.push_back(parameter);
+      else if (id.contains("_string_impulse_"))
+        impulse_rows.push_back(parameter);
+      else if (id.contains("_string_clock"))
+        clock_rows.push_back(parameter);
+      else
+        string_rows.push_back(parameter);
+    }
+    groups[OscillatorRowGroup::kType] = string_rows;
+    add_group(OscillatorRowGroup::kType, "String controls", "string controls",
+              "Excitation and string settings of " + section_name);
+    auto add_custom_group = [&](const std::vector<AudioProcessorParameter*>& rows, const String& title,
+                                const String& key, const String& description) {
+      if (rows.empty())
+        return;
+      auto* group = open_group(title, key, description, parent, accessible_parent, y, x, width);
+      int inner_y = group->headerHeight() + 8;
+      add_rows_to(group, rows, inner_y, width);
+      close_group(group, inner_y, y, x, width);
+    };
+    add_custom_group(impulse_rows, "Impulse", "string impulse",
+                     "The custom impulse and its envelope of " + section_name);
+    add_custom_group(clock_rows, "Clock noise", "string clock noise",
+                     "The clock noise and its envelope of " + section_name);
+    if (stringExcitation(oscillator) != atlas::string_synth::kBow) {
+      addStringBodyGroup(oscillator, parent, y, x, width, focus_order, section_name,
+                         [&](Component& group, int& inner_y, int inner_width) {
+                           add_rows_to(dynamic_cast<AccessibleSectionHeader*>(&group), body_rows, inner_y,
+                                       inner_width);
+                         });
+    }
   }
   else {
     add_group(OscillatorRowGroup::kType, type_name + " controls", type_name.toLowerCase() + " controls",
@@ -10063,6 +10316,17 @@ int SynthEditor::oscillatorModeKey(int oscillator) const {
     return type * 64 + value("sample_mode", 1) + (value("sample_slice_by", 1) << 1) +
            (value("sample_stretch_mode", 2) << 2) + (value("sample_slice_stretch_mode", 2) << 4);
   }
+  if (type == vital::source_types::kString) {
+    // Every choice that picks String rows: the excitation, the fretboard,
+    // Repeated notes and Custom's width mode, repeat mode and clock noise.
+    // Below -1, which no other type returns, so the bits have room.
+    const int bits = stringExcitation(oscillator) + (stringFretboard(oscillator) > 0 ? 8 : 0) +
+                     (stringChoice(oscillator, "string_impulse_width_mode") > 0 ? 16 : 0) +
+                     (stringChoice(oscillator, "string_impulse_repeat_mode") > 0 ? 32 : 0) +
+                     (stringChoice(oscillator, "string_clock") > 0 ? 64 : 0) +
+                     (stringChoice(oscillator, "string_repeat") > 0 ? 128 : 0);
+    return -1000 - bits;
+  }
   if (!isAnalogOscillator(oscillator))
     return type * 64 - 1;
   return type * 64 + roundToInt(engineValueFor(parameterBridge("osc_" + String(oscillator + 1) + "_analog_waveform")));
@@ -10147,6 +10411,24 @@ bool SynthEditor::isSampleRowRelevant(int oscillator, const String& suffix) cons
   if (suffix == "stretch_length") return stretch_mode == vital::SampleSource::kStretchFixed;
   if (suffix == "formants") return stretch_mode != vital::SampleSource::kStretchOff;
   return true;
+}
+
+int SynthEditor::stringExcitation(int oscillator) const {
+  if (!isPositiveAndBelow(oscillator, vital::kNumOscillators))
+    return 0;
+  return jlimit(0, atlas::string_synth::kNumExcitations - 1, roundToInt(sourceSlotValue(oscillator, "string_excitation")));
+}
+
+int SynthEditor::stringChoice(int oscillator, const char* suffix) const {
+  if (!isPositiveAndBelow(oscillator, vital::kNumOscillators))
+    return 0;
+  return roundToInt(sourceSlotValue(oscillator, suffix));
+}
+
+int SynthEditor::stringFretboard(int oscillator) const {
+  if (!isPositiveAndBelow(oscillator, vital::kNumOscillators))
+    return 0;
+  return jlimit(0, atlas::fretboard::kNumTunings - 1, roundToInt(sourceSlotValue(oscillator, "string_fretboard")));
 }
 
 int SynthEditor::sourceSlotType(int oscillator) const {
@@ -24362,6 +24644,170 @@ void SynthEditor::addSpeechControlsGroup(int oscillator, Component& parent, int&
   y += group_y + 10;
 }
 
+String SynthEditor::stringBodyTitle(int oscillator) const {
+  const std::string name = synth_.stringBodyName(oscillator);
+  return "Browse body impulse responses, current: " + (synth_.hasStringBody(oscillator)
+                                                         ? String::fromUTF8(name.empty() ? "unnamed" : name.c_str())
+                                                         : String("none"));
+}
+
+void SynthEditor::addStringBodyGroup(int oscillator, Component& parent, int& y, int x, int width,
+                                     int& focus_order, const String& section_name,
+                                     const GroupRowAppender& append_rows) {
+  auto group = makeSectionHeader("Body", groupRank("Oscillators"), false, section_name + " string body");
+  auto* group_ptr = group.get();
+  group_ptr->setDescription("The impulse response that plucks, picks and hammer strikes of " + section_name +
+                            " pass through before they reach the string, as a body the string sits on");
+  group_ptr->setExplicitFocusOrder(focus_order++);
+  parent.addAndMakeVisible(group_ptr);
+  if (auto* accessible_parent = dynamic_cast<AccessibleSectionHeader*>(&parent))
+    accessible_parent->addAccessibleChild(group_ptr);
+  row_focus_order_.push_back(group_ptr);
+  section_headers_.push_back(std::move(group));
+
+  int group_y = group_ptr->headerHeight() + 8;
+  auto add_button = [&](const String& title, const String& description, std::function<void()> action) {
+    auto button = std::make_unique<OffscreenTextButton>(title);
+    auto* button_ptr = button.get();
+    button_ptr->setTitle(title);
+    button_ptr->setDescription(description);
+    button_ptr->setHelpText("Press Enter to " + description.toLowerCase());
+    button_ptr->setWantsKeyboardFocus(true);
+    button_ptr->onClick = std::move(action);
+    button_ptr->setExplicitFocusOrder(focus_order++);
+    button_ptr->setBounds(10, group_y, jmax(580, width - 20), 38);
+    group_ptr->addAndMakeVisible(button_ptr);
+    group_ptr->addAccessibleChild(button_ptr);
+    row_focus_order_.push_back(button_ptr);
+    section_headers_.push_back(std::move(button));
+    group_y += 44;
+    return button_ptr;
+  };
+
+  add_button("Load body impulse response file",
+             "Load a body impulse response from an audio or " + String(vital::kIrExtension) + " file",
+             [this, oscillator] { chooseStringBodyFile(oscillator); });
+  auto* browse = add_button(stringBodyTitle(oscillator),
+                            "Choose a body impulse response from the Impulse Responses folders",
+                            [this, oscillator, group_ptr] { showStringBodyBrowserMenu(oscillator, *group_ptr); });
+  add_button("Previous body impulse response", "Load the previous impulse response from the folders",
+             [this, oscillator] { loadShiftedStringBody(oscillator, -1); });
+  add_button("Next body impulse response", "Load the next impulse response from the folders",
+             [this, oscillator] { loadShiftedStringBody(oscillator, 1); });
+  add_button("Remove body", "Remove the body so the string is excited directly",
+             [this, oscillator] {
+               if (!synth_.hasStringBody(oscillator)) {
+                 postPluginAnnouncement("No body loaded", AccessibilityHandler::AnnouncementPriority::medium);
+                 return;
+               }
+               synth_.clearStringBody(oscillator);
+               synth_.markStateChanged();
+               postPluginAnnouncement("Body removed", AccessibilityHandler::AnnouncementPriority::high);
+             });
+  string_body_controls_[oscillator] = { browse, synth_.stringBodyRevision() };
+  if (!ir_browser_cache_valid_)
+    refreshIrBrowserCache();
+
+  if (append_rows)
+    append_rows(*group_ptr, group_y, width);
+  group_ptr->setBounds(x, y, width, group_y + 2);
+  y += group_y + 10;
+}
+
+void SynthEditor::chooseStringBodyFile(int oscillator) {
+  ir_chooser_ = std::make_unique<FileChooser>("Load body impulse response",
+                                              LoadSave::getStringBodyLoadDirectory(), vital::kIrExtensionsList);
+  launchFileChooser(*ir_chooser_, FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
+                    [this, oscillator](const FileChooser& chooser) {
+    const File file = chooser.getResult();
+    if (file.existsAsFile())
+      loadStringBodyFile(oscillator, file);
+    ir_chooser_.reset();
+  });
+}
+
+void SynthEditor::loadStringBodyFile(int oscillator, const File& file) {
+  if (!isPositiveAndBelow(oscillator, vital::kNumOscillators))
+    return;
+  string_body_files_[static_cast<size_t>(oscillator)] = file;
+  if (!synth_.loadStringBodyFile(oscillator, file)) {
+    postPluginAnnouncement("Unable to load " + file.getFileNameWithoutExtension() +
+                               " as a body. The previous body is unchanged.",
+                           AccessibilityHandler::AnnouncementPriority::high);
+    return;
+  }
+  LoadSave::saveStringBodyLoadDirectory(file.getParentDirectory());
+  synth_.markStateChanged();
+  postPluginAnnouncement("Loaded body " + String::fromUTF8(synth_.stringBodyName(oscillator).c_str()),
+                         AccessibilityHandler::AnnouncementPriority::high);
+}
+
+void SynthEditor::showStringBodyBrowserMenu(int oscillator, Component& target) {
+  if (!ir_browser_cache_valid_) {
+    refreshIrBrowserCache();
+    postPluginAnnouncement("Scanning impulse response folders. Try again in a moment.",
+                           AccessibilityHandler::AnnouncementPriority::medium);
+    return;
+  }
+  auto choices = std::make_shared<std::vector<File>>();
+  PopupMenu menu = createFileBrowserMenu(LoadSave::getIrDirectories(), String(LoadSave::kIrFolderName),
+                                         cached_ir_browser_files_, choices);
+  menu.addSeparator();
+  menu.addItem(kBrowserRescanMenuId, "Rescan impulse response folders");
+  showAccessibleMenuAsync(menu, PopupMenu::Options().withTargetComponent(&target),
+                          [safe_this = Component::SafePointer<SynthEditor>(this), choices, oscillator](int result) {
+    if (!safe_this) return;
+    if (result == kBrowserRescanMenuId) {
+      safe_this->cached_ir_browser_files_.clear();
+      safe_this->ir_browser_cache_valid_ = false;
+      safe_this->refreshIrBrowserCache();
+      postPluginAnnouncement("Rescanning impulse response folders",
+                             AccessibilityHandler::AnnouncementPriority::medium);
+      return;
+    }
+    if (isPositiveAndBelow(result - 1, static_cast<int>(choices->size())))
+      safe_this->loadStringBodyFile(oscillator, (*choices)[static_cast<size_t>(result - 1)]);
+  });
+}
+
+void SynthEditor::loadShiftedStringBody(int oscillator, int direction) {
+  if (!isPositiveAndBelow(oscillator, vital::kNumOscillators))
+    return;
+  if (!ir_browser_cache_valid_) {
+    refreshIrBrowserCache();
+    postPluginAnnouncement("Scanning impulse response folders. Try again in a moment.",
+                           AccessibilityHandler::AnnouncementPriority::medium);
+    return;
+  }
+  const File file = shiftedBrowserFile(cached_ir_browser_files_, string_body_files_[static_cast<size_t>(oscillator)],
+                                       direction);
+  if (file != File()) {
+    loadStringBodyFile(oscillator, file);
+    return;
+  }
+  postPluginAnnouncement("No impulse response file found. Add files to the Impulse Responses folders.",
+                         AccessibilityHandler::AnnouncementPriority::high);
+}
+
+void SynthEditor::refreshStringBodyControls() {
+  const uint32_t revision = synth_.stringBodyRevision();
+  for (auto it = string_body_controls_.begin(); it != string_body_controls_.end();) {
+    auto& controls = it->second;
+    if (controls.browse == nullptr) {
+      it = string_body_controls_.erase(it);
+      continue;
+    }
+    if (controls.revision != revision) {
+      controls.revision = revision;
+      const String title = stringBodyTitle(it->first);
+      controls.browse->setTitle(title);
+      if (auto* button = dynamic_cast<Button*>(controls.browse.getComponent()))
+        button->setButtonText(title);
+    }
+    ++it;
+  }
+}
+
 void SynthEditor::commitSpeechText(int oscillator, const String& text) {
   auto* manager = synth_.getSpeechManager();
   if (manager == nullptr || !isPositiveAndBelow(oscillator, vital::kNumOscillators))
@@ -26525,6 +26971,7 @@ void SynthEditor::timerCallback() {
   refreshConvolutionIrLoads();
   refreshMultiSampleStatus();
   refreshSpeechStatus();
+  refreshStringBodyControls();
   finishCommunityPreviewIfEnded();
   if (cpu_meter_ != nullptr && cpu_meter_->isShowing())
     cpu_meter_->refresh();

@@ -18,6 +18,8 @@
 #include "source_types.h"
 #include "braids_engine.h"
 #include "speech_voices.h"
+#include "string/string_voice.h"
+#include "fretboard.h"
 
 #include "compressor.h"
 #include "distortion.h"
@@ -2088,6 +2090,141 @@ namespace vital {
       ValueDetails::kExponential, false, " Hz", "Speech Vibrato Rate", nullptr },
   };
 
+  // String oscillator type (an extended Karplus-Strong string and a bowed
+  // waveguide, src/synthesis/effects/string): registered once per slot as
+  // osc_N_string_*. The body impulse response is slot state, not a parameter.
+  const ValueDetails ValueDetailsLookup::string_slot_parameter_list[] = {
+    // Pluck, Pick, Hammer, Bow or Custom; read when a note starts.
+    { "string_excitation", 0x000000, 0.0, atlas::string_synth::kNumExcitations - 1, 0.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "String Excitation", strings::kStringExcitationNames },
+    // String: the string rings out and a note-off damps it, holding the voice
+    // open while it sounds. Envelope 1: the slot follows Env 1.
+    { "string_amp_env", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "String Amplitude Envelope", strings::kStringAmpEnvNames },
+    // Seconds for the fundamental to fall 60 dB, stored as log2 seconds: 0.05 to 30, 3 by default.
+    { "string_decay", 0x000000, -4.321928, 4.906891, 1.584963, 0.0, 1.0,
+      ValueDetails::kExponential, false, " secs", "String Decay", nullptr },
+    // How much faster the upper partials die: at 100% they fall 512 times faster.
+    { "string_damping", 0x000000, 0.0, 1.0, 0.5, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Damping", nullptr },
+    // The excitation's low-pass, from the fundamental (0%) to six octaves above it.
+    { "string_brightness", 0x000000, 0.0, 1.0, 0.6, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Brightness", nullptr },
+    { "string_velocity_brightness", 0x000000, 0.0, 1.0, 0.5, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Velocity Brightness", nullptr },
+    // Where the string is plucked, struck or bowed, as a share of its length from the bridge.
+    { "string_position", 0x000000, 0.02, 0.5, 0.18, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Position", nullptr },
+    { "string_stiffness", 0x000000, 0.0, 1.0, 0.0, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Stiffness", nullptr },
+    // A second string this many cents sharp; 0 plays one string.
+    { "string_detune", 0x000000, 0.0, 50.0, 0.0, 0.0, 1.0,
+      ValueDetails::kLinear, false, " cents", "String Detune", nullptr },
+    // The excitation's noise: the pluck's grain, the pick's scrape, the
+    // hammer's felt, the bow's rosin.
+    { "string_noise", 0x000000, 0.0, 1.0, 0.5, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Noise", nullptr },
+    { "string_pressure", 0x000000, 0.0, 1.0, 0.5, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Bow Pressure", nullptr },
+    // How hard a note-off damps the string: 0% lets it ring on.
+    { "string_release", 0x000000, 0.0, 1.0, 0.5, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Release Damping", nullptr },
+    // With a body loaded: 0% excites the string directly, 100% through the body.
+    { "string_body_mix", 0x000000, 0.0, 1.0, 1.0, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Body Mix", nullptr },
+    // Off plays every key as its own string. An instrument and tuning places
+    // the notes on its strings: legato notes within reach on one string are
+    // hammer-ons and pull-offs, notes struck together a chord across strings.
+    { "string_fretboard", 0x000000, 0.0, atlas::fretboard::kNumTunings - 1, 0.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "String Fretboard", atlas::fretboard::tuningNames() },
+    // How many frets a hammer-on or pull-off may span; 0 plucks every note.
+    { "string_hammer_reach", 0x000000, 0.0, 12.0, 5.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, " frets", "String Hammer-on Reach", nullptr },
+    { "string_transpose", 0x000000, -48.0, 48.0, 0.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "String Transpose", nullptr },
+    { "string_tune", 0x000000, -1.0, 1.0, 0.0, 0.0, 100.0,
+      ValueDetails::kLinear, false, "", "String Tune", nullptr },
+    { "string_bow_speed", 0x000000, 0.0, 1.0, 0.5, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Bow Speed", nullptr },
+
+    // Custom: an impulse of the user's shape strikes the string, repeating
+    // while its envelope is up. Read when a note starts, but for the repeat
+    // and the envelope.
+    { "string_impulse_shape", 0x000000, 0.0, atlas::string_synth::kNumImpulseShapes - 1, 0.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "String Impulse Shape", strings::kStringImpulseShapeNames },
+    { "string_impulse_width_mode", 0x000000, 0.0, atlas::string_synth::kNumImpulseWidthModes - 1, 0.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "String Impulse Width Mode", strings::kStringImpulseWidthModeNames },
+    // Milliseconds as log2: 0.02 to 20, 1.5 by default.
+    { "string_impulse_width", 0x000000, -5.643856, 4.321928, 0.584963, 0.0, 1.0,
+      ValueDetails::kExponential, false, " ms", "String Impulse Width", nullptr },
+    // A share of the note's period: 1% to 100%.
+    { "string_impulse_width_period", 0x000000, 0.01, 1.0, 0.25, 0.0, 100.0,
+      ValueDetails::kLinear, false, "% of period", "String Impulse Period Width", nullptr },
+    { "string_impulse_skew", 0x000000, 0.0, 1.0, 0.5, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Impulse Skew", nullptr },
+    { "string_impulse_polarity", 0x000000, 0.0, atlas::string_synth::kNumImpulsePolarities - 1, 0.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "String Impulse Polarity", strings::kStringImpulsePolarityNames },
+    { "string_impulse_repeat_mode", 0x000000, 0.0, atlas::string_synth::kNumImpulseRepeatModes - 1, 0.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "String Impulse Repeat Mode", strings::kStringImpulseRepeatModeNames },
+    // Times the note's frequency as log2: 1/8 to 8.
+    { "string_impulse_ratio", 0x000000, -3.0, 3.0, 0.0, 0.0, 1.0,
+      ValueDetails::kExponential, false, "x", "String Impulse Repeat Ratio", nullptr },
+    // Hertz as log2: 0.5 to 2048.
+    { "string_impulse_rate", 0x000000, -1.0, 11.0, 3.0, 0.0, 1.0,
+      ValueDetails::kExponential, false, " Hz", "String Impulse Repeat Rate", nullptr },
+    // The impulse's envelope, as the envelopes' times (0 to 32 seconds). All
+    // at zero, the impulse plays once.
+    { "string_impulse_attack", 0x000000, 0.0, 2.37842, 0.0, 0.0, 1.0,
+      ValueDetails::kQuartic, false, " secs", "String Impulse Attack", nullptr },
+    { "string_impulse_decay", 0x000000, 0.0, 2.37842, 0.0, 0.0, 1.0,
+      ValueDetails::kQuartic, false, " secs", "String Impulse Decay", nullptr },
+    { "string_impulse_sustain", 0x000000, 0.0, 1.0, 0.0, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Impulse Sustain", nullptr },
+    { "string_impulse_release", 0x000000, 0.0, 2.37842, 0.0, 0.0, 1.0,
+      ValueDetails::kQuartic, false, " secs", "String Impulse Release", nullptr },
+    // Custom: clock noise, a stream of single-sample impulses that keeps the
+    // string going while the key is held.
+    { "string_clock", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "String Clock Noise", strings::kOffOnNames },
+    { "string_clock_level", 0x000000, 0.0, 1.0, 0.5, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Clock Level", nullptr },
+    // Impulses a second as log2: 0.5 to 20000, 50 by default.
+    { "string_clock_density", 0x000000, -1.0, 14.287712, 5.643856, 0.0, 1.0,
+      ValueDetails::kExponential, false, " Hz", "String Clock Density", nullptr },
+    { "string_clock_jitter", 0x000000, 0.0, 1.0, 0.3, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Clock Jitter", nullptr },
+    { "string_clock_variation", 0x000000, 0.0, 1.0, 0.25, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Clock Level Variation", nullptr },
+    { "string_clock_polarity", 0x000000, 0.0, atlas::string_synth::kNumClockPolarities - 1, 0.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "String Clock Polarity", strings::kStringClockPolarityNames },
+    { "string_clock_grain", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
+      ValueDetails::kLinear, false, " ms", "String Clock Grain", nullptr },
+    // The band-pass centre as log2 Hz: 100 to 12000, 3000 by default.
+    { "string_clock_tone", 0x000000, 6.643856, 13.550747, 11.550747, 0.0, 1.0,
+      ValueDetails::kExponential, false, " Hz", "String Clock Tone", nullptr },
+    { "string_clock_position", 0x000000, 0.02, 0.5, 0.1, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Clock Position", nullptr },
+    { "string_clock_body", 0x000000, 0.0, 1.0, 1.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "String Clock Through Body", strings::kOffOnNames },
+    { "string_clock_attack", 0x000000, 0.0, 2.37842, 0.0, 0.0, 1.0,
+      ValueDetails::kQuartic, false, " secs", "String Clock Attack", nullptr },
+    { "string_clock_decay", 0x000000, 0.0, 2.37842, 0.0, 0.0, 1.0,
+      ValueDetails::kQuartic, false, " secs", "String Clock Decay", nullptr },
+    { "string_clock_sustain", 0x000000, 0.0, 1.0, 1.0, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Clock Sustain", nullptr },
+    { "string_clock_release", 0x000000, 0.0, 2.37842, 0.5476, 0.0, 1.0,
+      ValueDetails::kQuartic, false, " secs", "String Clock Release", nullptr },
+    // A key played again while its note still rings (held by the pedal or
+    // in its release): New string sounds a second string beside it, Restrike
+    // strikes the ringing string again on its own voice.
+    { "string_repeat", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "String Repeated Notes", strings::kStringRepeatNames },
+    // With Restrike or a fretboard: how much a note striking its still
+    // sounding string damps and dulls the ringing first.
+    { "string_restrike_damping", 0x000000, 0.0, 1.0, 0.5, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "String Restrike Damping", nullptr },
+  };
+
   const ValueDetails ValueDetailsLookup::mod_parameter_list[] = {
     { "amount", 0x000000, -1.0, 1.0, 0.0, 0.0, 1.0,
       ValueDetails::kLinear, false, "", "Amount", nullptr },
@@ -2333,6 +2470,12 @@ namespace vital {
     for (int osc = 0; osc < kNumOscillators; ++osc) {
       addParameterGroup(speech_slot_parameter_list, num_speech_parameters, osc, kOscIdPrefix,
                         kOscNamePrefix, kSpeechVersion);
+    }
+    static constexpr int kStringVersion = 0x020132;
+    const int num_string_parameters = sizeof(string_slot_parameter_list) / sizeof(ValueDetails);
+    for (int osc = 0; osc < kNumOscillators; ++osc) {
+      addParameterGroup(string_slot_parameter_list, num_string_parameters, osc, kOscIdPrefix,
+                        kOscNamePrefix, kStringVersion);
     }
 
     int num_filter_parameters = sizeof(filter_parameter_list) / sizeof(ValueDetails);

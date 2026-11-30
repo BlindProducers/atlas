@@ -51,7 +51,7 @@ namespace {
   };
 
   enum SourceType { kWavetable, kAnalog, kSample, kGranular, kSpectral, kNoise, kMultiSample, kBraids,
-                    kOpenWurli, kOpenB3, kSpeech };
+                    kOpenWurli, kOpenB3, kSpeech, kString };
 
   enum FilterModel { kAnalogFilter, kDirty, kLadder, kDigital, kDiode, kFormant, kComb, kPhase,
                      kReverbFilter, kScreamFilter, kRingModFilter, kSampleHoldFilter, kFilterTable,
@@ -107,6 +107,8 @@ namespace {
       { "braids", "Braids oscillator, 4-note chords", 4, sourceType(1, kBraids) },
       { "openwurli", "OpenWurli oscillator, 4-note chords", 4, sourceType(1, kOpenWurli) },
       { "openb3", "OpenB3 oscillator, 4-note chords", 4, sourceType(1, kOpenB3) },
+      { "string", "String oscillator, two strings, 4-note chords", 4,
+        sourceType(1, kString) + Settings { { "osc_1_string_detune", 4 } } },
       { "filters-classic", "analog and ladder filters, 4 unison voices, 8-note chords", 8,
         filter(1, kAnalogFilter) + filter(2, kLadder) + Settings { { "osc_1_unison_voices", 4 } } },
       { "filters-digital", "digital and formant filters, 4 unison voices, 8-note chords", 8,
