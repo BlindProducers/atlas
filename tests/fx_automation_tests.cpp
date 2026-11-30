@@ -215,6 +215,8 @@ int main() {
 
   int proxy_count = 0;
   std::set<int> vst3_parameter_hashes;
+  // The host lists every parameter at once, so two with one name can't be told apart.
+  std::map<String, String> host_names;
   for (auto* parameter : synth.getParameters()) {
     const auto* hosted_parameter = dynamic_cast<const HostedAudioProcessorParameter*>(parameter);
     if (hosted_parameter == nullptr)
@@ -222,6 +224,13 @@ int main() {
     const int vst3_hash = hosted_parameter->getParameterID().hashCode() & 0x7fffffff;
     if (!vst3_parameter_hashes.insert(vst3_hash).second)
       return fail("two host parameter IDs collide in VST3");
+    const auto* named_bridge = dynamic_cast<const ValueBridge*>(parameter);
+    const String engine_id = named_bridge != nullptr ? named_bridge->getParameterId()
+                                                     : hosted_parameter->getParameterID();
+    const String name = parameter->getName(128);
+    if (const auto [named, added] = host_names.emplace(name, engine_id); !added)
+      return fail("host parameters " + named->second.toStdString() + " and " + engine_id.toStdString() +
+                  " are both named " + name.toStdString());
 
     if (dynamic_cast<FxAutomationParameter*>(parameter) != nullptr) {
       if (original_vst3_hashes.count(vst3_hash) != 0)
