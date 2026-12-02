@@ -44,6 +44,7 @@ namespace vital {
       kOpenB3,
       kSpeech,
       kString,
+      kPhaseDistortion,
       kNumTypes
     };
 
@@ -52,7 +53,7 @@ namespace vital {
       // Parameter group inside the slot: "" shares the slot's wavetable
       // parameters (osc_N_wave_frame ...), "sample" owns osc_N_sample_*,
       // "braids" owns osc_N_braids_*, "wurli" owns osc_N_wurli_*, "b3" owns
-      // osc_N_b3_*, "speech" owns osc_N_speech_*, "string" owns osc_N_string_*.
+      // osc_N_b3_*, "speech" owns osc_N_speech_*, "string" owns osc_N_string_*, "pd" owns osc_N_pd_*.
       const char* group;
       bool uses_wavetable;
       bool uses_sample;
@@ -77,6 +78,7 @@ namespace vital {
       { "openb3", "b3", false, false, true, false, false, true },
       { "speech", "speech", false, false, true, false, true, true },
       { "string", "string", false, false, true, false, false, true },
+      { "phase_distortion", "pd", false, false, true, false, true, true },
     };
 
     inline constexpr const Description& describe(int type) {

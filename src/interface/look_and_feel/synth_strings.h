@@ -260,6 +260,45 @@ namespace strings {
     "OpenB3",
     "Speech",
     "String",
+    "Phase Distortion",
+  };
+
+  // The Phase Distortion oscillator's waves, in PhaseDistortionSource::Wave
+  // order (presets store the positions).
+  const std::string kPhaseDistortionWaveNames[] = {
+    "Saw",
+    "Square",
+    "Pulse",
+    "Double Sine",
+    "Saw Pulse",
+    "Resonant Saw",
+    "Resonant Triangle",
+    "Resonant Trapezoid",
+  };
+
+  // A line's second wave: Off, then the waves.
+  const std::string kPhaseDistortionSecondWaveNames[] = {
+    "Off",
+    "Saw",
+    "Square",
+    "Pulse",
+    "Double Sine",
+    "Saw Pulse",
+    "Resonant Saw",
+    "Resonant Triangle",
+    "Resonant Trapezoid",
+  };
+
+  const std::string kPhaseDistortionLineNames[] = {
+    "Line 1",
+    "Line 1 Doubled",
+    "Both Lines",
+  };
+
+  const std::string kPhaseDistortionModulationNames[] = {
+    "Off",
+    "Ring",
+    "Noise",
   };
 
   // The String oscillator's excitations, in atlas::string_synth::Excitation order.

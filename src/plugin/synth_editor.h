@@ -1127,6 +1127,8 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     String speechStatusDescription(int oscillator);
     // The Braids synthesis mode a slot has selected, 0 to 47.
     int braidsModel(int oscillator) const;
+    // The Phase Distortion slot's Lines (PhaseDistortionSource::Lines).
+    int phaseDistortionLines(int oscillator) const;
     // The String slot's excitation (atlas::string_synth::Excitation).
     int stringExcitation(int oscillator) const;
     // The String slot's fretboard tuning (atlas::fretboard::kTunings), 0 for Off.
