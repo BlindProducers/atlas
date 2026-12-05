@@ -114,7 +114,6 @@ namespace vital {
       static const ValueDetails b3_slot_parameter_list[];
       static const ValueDetails speech_slot_parameter_list[];
       static const ValueDetails string_slot_parameter_list[];
-      static const ValueDetails phase_distortion_slot_parameter_list[];
       static const ValueDetails mod_parameter_list[];
 
     private:

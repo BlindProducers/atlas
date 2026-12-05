@@ -15,8 +15,6 @@
 #include <malloc/malloc.h>
 #endif
 #include "noise_source.h"
-#include "phase_distortion_source.h"
-#include "synth_strings.h"
 #include "analog_waveforms.h"
 #include "wavetable_creator.h"
 #include "synth_oscillator.h"
@@ -2357,279 +2355,8 @@ namespace {
     }
     for (const Check& check : checks)
       expect(check.passed, check.name);
-
-    // Phase Distortion against Braids and the Wavetable on the same eight
-    // notes. Prints only.
-    {
-      auto eight_notes = [&](int type, const std::function<void(SynthPlugin&)>& extra) {
-        return renderMs([&](SynthPlugin& plugin) {
-          slot_on(0, type)(plugin);
-          set(plugin, "polyphony", 16.0f);
-          if (extra)
-            extra(plugin);
-        }, seconds, 8);
-      };
-      const double silence = renderMs([](SynthPlugin& plugin) { set(plugin, "polyphony", 16.0f); }, seconds, 8);
-      struct Case { const char* name; int type; std::function<void(SynthPlugin&)> extra; };
-      auto lfo_on = [](SynthPlugin& plugin, std::initializer_list<const char*> destinations) {
-        set(plugin, "lfo_1_frequency", 2.0f);
-        for (const char* destination : destinations) {
-          plugin.connectModulation("lfo_1", destination);
-          const int connection = plugin.getConnectionIndex("lfo_1", destination);
-          expect(connection >= 0, std::string("modulation to ") + destination + " connects");
-          if (connection >= 0)
-            set(plugin, "modulation_" + std::to_string(connection + 1) + "_amount", 0.4f);
-        }
-      };
-      auto pd_both_lines = [](SynthPlugin& plugin) {
-        set(plugin, "osc_1_pd_lines", float(vital::PhaseDistortionSource::kBothLines));
-        set(plugin, "osc_1_pd_modulation", float(vital::PhaseDistortionSource::kRing));
-        set(plugin, "osc_1_pd_line_1_wave", float(vital::PhaseDistortionSource::kDoubleSine));
-        set(plugin, "osc_1_pd_line_1_second_wave", float(vital::PhaseDistortionSource::kSaw + 1));
-        set(plugin, "osc_1_pd_line_2_wave", float(vital::PhaseDistortionSource::kResonantSaw));
-        set(plugin, "osc_1_pd_line_2_second_wave", float(vital::PhaseDistortionSource::kSquare + 1));
-      };
-      const Case cases[] = {
-        { "Wavetable", vital::source_types::kWavetable, {} },
-        { "the same, LFO on frame and spectral morph", vital::source_types::kWavetable, [&](SynthPlugin& plugin) {
-            lfo_on(plugin, { "osc_1_wave_frame", "osc_1_spectral_morph_amount" });
-          } },
-        { "Macro (Braids)", vital::source_types::kBraids, {} },
-        { "Phase Distortion, Line 1, Saw", vital::source_types::kPhaseDistortion, {} },
-        { "Phase Distortion, both lines, Double Sine and Resonant Saw, second waves, Ring",
-          vital::source_types::kPhaseDistortion, pd_both_lines },
-        // The same with Brightness moving, which reshapes every wave every block.
-        { "the same, LFO on both brightnesses", vital::source_types::kPhaseDistortion, [&](SynthPlugin& plugin) {
-            pd_both_lines(plugin);
-            lfo_on(plugin, { "osc_1_pd_line_1_brightness", "osc_1_pd_line_2_brightness" });
-          } },
-      };
-      std::cout << "eight notes, none playing: " << silence << " ms per " << seconds << " s\n";
-      for (const Case& test : cases) {
-        const double ms = eight_notes(test.type, test.extra);
-        const double per_voice = (ms - silence) / 8.0 / seconds;
-        std::cout << "eight notes, " << test.name << ": " << std::setprecision(1) << ms << " ms, "
-                  << std::setprecision(2) << per_voice << " ms per voice per second of audio ("
-                  << std::setprecision(3) << per_voice / 10.0 << "% of a core)\n";
-      }
-    }
     if (failures == 0)
       std::cout << "Atlas source slot CPU tests passed\n";
-    return failures == 0 ? 0 : 1;
-  }
-}
-
-
-// Phase Distortion: a sine at 0% brightness, no aliasing to speak of up to C8,
-// no DC, and every wave as loud as a sine at 0% and as the Wavetable type's saw
-// at full brightness.
-namespace {
-  using PdSource = vital::PhaseDistortionSource;
-  constexpr int kPdFftOrder = 15;
-  constexpr int kPdFftSize = 1 << kPdFftOrder;
-  // Aliasing at or below this, against the whole signal, from 20 Hz to 20 kHz.
-  constexpr double kPdMaxAliasDb = -60.0;
-
-  struct Spectrum {
-    std::vector<double> power;
-    double dc = 0.0;
-    double rms = 0.0;
-  };
-
-  double noteFrequency(int note) { return 440.0 * std::pow(2.0, (note - 69) / 12.0); }
-
-  // The left channel's power spectrum from a quarter second in, under a
-  // four-term Blackman-Harris window (side lobes below -92 dB).
-  Spectrum spectrumOf(const std::vector<float>& stereo) {
-    const int from = kSampleRate / 4;
-    std::vector<float> data(size_t(kPdFftSize) * 2, 0.0f);
-    double window_sum = 0.0, dc = 0.0, square = 0.0;
-    for (int i = 0; i < kPdFftSize; ++i) {
-      const double x = 2.0 * M_PI * i / kPdFftSize;
-      const double window = 0.35875 - 0.48829 * std::cos(x) + 0.14128 * std::cos(2.0 * x) - 0.01168 * std::cos(3.0 * x);
-      const double sample = stereo[size_t(from + i) * 2];
-      data[size_t(i)] = float(sample * window);
-      window_sum += window;
-      dc += sample * window;
-      square += sample * sample;
-    }
-    juce::dsp::FFT fft(kPdFftOrder);
-    fft.performFrequencyOnlyForwardTransform(data.data());
-    Spectrum result;
-    result.power.resize(kPdFftSize / 2);
-    for (int k = 0; k < kPdFftSize / 2; ++k)
-      result.power[size_t(k)] = double(data[size_t(k)]) * data[size_t(k)];
-    result.dc = dc / window_sum;
-    result.rms = std::sqrt(square / kPdFftSize);
-    return result;
-  }
-
-  // Power away from the harmonics of `frequency`, against all of it, in dB,
-  // from 20 Hz to `top` Hz.
-  double inharmonicDb(const Spectrum& spectrum, double frequency, double top, bool harmonics_above_first = true) {
-    const double bin_hz = double(kSampleRate) / kPdFftSize;
-    constexpr int kGuard = 6;
-    double inharmonic = 0.0, total = 0.0;
-    for (int k = int(20.0 / bin_hz); k < int(top / bin_hz); ++k) {
-      const double hz = k * bin_hz;
-      const double harmonic = std::round(hz / frequency);
-      const bool near = harmonic >= 1.0 && (harmonics_above_first || harmonic == 1.0) &&
-                        std::abs(hz - harmonic * frequency) <= kGuard * bin_hz;
-      total += spectrum.power[size_t(k)];
-      if (!near)
-        inharmonic += spectrum.power[size_t(k)];
-    }
-    return 10.0 * std::log10(std::max(inharmonic, 1.0e-30) / std::max(total, 1.0e-30));
-  }
-
-  // ITU-R BS.1770 K-weighting at 48 kHz, then RMS in dB, from a quarter second in.
-  double loudnessDb(const std::vector<float>& stereo) {
-    const double shelf_b[3] = { 1.53512485958697, -2.69169618940638, 1.19839281085285 };
-    const double shelf_a[3] = { 1.0, -1.69065929318241, 0.73248077421585 };
-    const double high_pass_b[3] = { 1.0, -2.0, 1.0 };
-    const double high_pass_a[3] = { 1.0, -1.99004745483398, 0.99007225036621 };
-    double s1 = 0.0, s2 = 0.0, h1 = 0.0, h2 = 0.0, sum = 0.0;
-    const int samples = int(stereo.size() / 2);
-    int counted = 0;
-    for (int i = 0; i < samples; ++i) {
-      const double x = stereo[size_t(i) * 2];
-      const double shelf = shelf_b[0] * x + s1;
-      s1 = shelf_b[1] * x - shelf_a[1] * shelf + s2;
-      s2 = shelf_b[2] * x - shelf_a[2] * shelf;
-      const double y = high_pass_b[0] * shelf + h1;
-      h1 = high_pass_b[1] * shelf - high_pass_a[1] * y + h2;
-      h2 = high_pass_b[2] * shelf - high_pass_a[2] * y;
-      if (i >= kSampleRate / 4) {
-        sum += y * y;
-        ++counted;
-      }
-    }
-    return 10.0 * std::log10(sum / std::max(1, counted));
-  }
-
-  void preparePhaseDistortion(SynthPlugin& plugin) {
-    preparePlugin(plugin);
-    setType(plugin, 0, vital::source_types::kPhaseDistortion);
-    set(plugin, "osc_1_on", 1.0f);
-    set(plugin, "env_1_attack", 0.0f);
-  }
-
-  void setLine1(SynthPlugin& plugin, int wave, float brightness) {
-    set(plugin, "osc_1_pd_line_1_wave", float(wave));
-    set(plugin, "osc_1_pd_line_1_brightness", brightness);
-  }
-
-  std::string waveName(int wave) { return strings::kPhaseDistortionWaveNames[wave]; }
-
-  int phaseDistortion() {
-    const int render_samples = kSampleRate / 4 + kPdFftSize;
-    SynthPlugin plugin;
-    preparePhaseDistortion(plugin);
-
-    // 0% brightness is a sine on the waves that bend the phase.
-    for (int wave : { PdSource::kSaw, PdSource::kSquare, PdSource::kPulse, PdSource::kDoubleSine, PdSource::kSawPulse }) {
-      setLine1(plugin, wave, 0.0f);
-      const int note = 48;
-      const Spectrum spectrum = spectrumOf(renderNote(plugin, render_samples, note));
-      const double distortion = inharmonicDb(spectrum, noteFrequency(note), 20000.0, false);
-      expect(distortion < -80.0, waveName(wave) + " at 0% is a sine (" + std::to_string(distortion) + " dB)");
-    }
-
-    // Aliasing at half and full brightness, C2 to C8, and DC at three settings.
-    for (int wave = 0; wave < PdSource::kNumWaves; ++wave) {
-      double wave_worst = -200.0;
-      int worst_note = 0;
-      float worst_brightness = 0.0f;
-      for (float brightness : { 0.5f, 1.0f }) {
-        for (int note = 36; note <= 108; note += 6) {
-          setLine1(plugin, wave, brightness);
-          const Spectrum spectrum = spectrumOf(renderNote(plugin, render_samples, note));
-          const double alias = inharmonicDb(spectrum, noteFrequency(note), 20000.0);
-          if (alias > wave_worst) {
-            wave_worst = alias;
-            worst_note = note;
-            worst_brightness = brightness;
-          }
-        }
-      }
-      std::cout << std::fixed << std::setprecision(1) << waveName(wave) << ": worst aliasing " << wave_worst
-                << " dB at MIDI note " << worst_note << ", " << int(worst_brightness * 100) << "%\n";
-      expect(wave_worst <= kPdMaxAliasDb, waveName(wave) + " keeps aliasing below " +
-             std::to_string(kPdMaxAliasDb) + " dB up to C8 (" + std::to_string(wave_worst) + " dB at note " +
-             std::to_string(worst_note) + ")");
-
-      for (float brightness : { 0.0f, 0.5f, 1.0f }) {
-        for (int note : { 36, 72 }) {
-          setLine1(plugin, wave, brightness);
-          const Spectrum spectrum = spectrumOf(renderNote(plugin, render_samples, note));
-          const double ratio = std::abs(spectrum.dc) / std::max(spectrum.rms, 1.0e-9);
-          expect(ratio < 1.0e-3, waveName(wave) + " at " + std::to_string(int(brightness * 100)) + "% on note " +
-                 std::to_string(note) + " leaves no DC (" + std::to_string(ratio) + " of its RMS)");
-        }
-      }
-    }
-
-    // Ring modulation of two lines at the same pitch, and a second wave.
-    set(plugin, "osc_1_pd_lines", float(PdSource::kBothLines));
-    set(plugin, "osc_1_pd_modulation", float(PdSource::kRing));
-    set(plugin, "osc_1_pd_line_2_detune", 0.0f);
-    set(plugin, "osc_1_pd_line_1_second_wave", float(PdSource::kResonantSaw + 1));
-    setLine1(plugin, PdSource::kPulse, 1.0f);
-    {
-      const Spectrum spectrum = spectrumOf(renderNote(plugin, render_samples, 48));
-      const double ratio = std::abs(spectrum.dc) / std::max(spectrum.rms, 1.0e-9);
-      expect(ratio < 1.0e-3, "ring modulation and a second wave leave no DC (" + std::to_string(ratio) + ")");
-      // The second wave alternates with the first: a tone an octave down.
-      const double half = noteFrequency(48) * 0.5;
-      const double bin_hz = double(kSampleRate) / kPdFftSize;
-      const double sub = spectrum.power[size_t(std::lround(half / bin_hz))];
-      const double fundamental = spectrum.power[size_t(std::lround(2.0 * half / bin_hz))];
-      expect(sub > 1.0e-4 * fundamental, "a second wave adds the octave below");
-    }
-    set(plugin, "osc_1_pd_lines", float(PdSource::kLine1));
-    set(plugin, "osc_1_pd_modulation", float(PdSource::kModulationOff));
-    // Alternating waves meet without a step where their cycles join.
-    set(plugin, "osc_1_pd_line_1_second_wave", float(PdSource::kPulse + 1));
-    setLine1(plugin, PdSource::kSaw, 1.0f);
-    {
-      const int note = 96;
-      const Spectrum spectrum = spectrumOf(renderNote(plugin, render_samples, note));
-      const double alias = inharmonicDb(spectrum, noteFrequency(note) * 0.5, 20000.0);
-      expect(alias <= kPdMaxAliasDb, "alternating Saw and Pulse keep aliasing below " + std::to_string(kPdMaxAliasDb) +
-             " dB at C7 (" + std::to_string(alias) + " dB)");
-    }
-    set(plugin, "osc_1_pd_line_1_second_wave", 0.0f);
-
-    // At 0% every wave is as loud as Saw at 0% (a sine), and at full
-    // brightness as the Wavetable saw.
-    setLine1(plugin, PdSource::kSaw, 0.0f);
-    const double sine = loudnessDb(renderNote(plugin, render_samples, 60));
-    for (int wave = 1; wave < PdSource::kNumWaves; ++wave) {
-      setLine1(plugin, wave, 0.0f);
-      const double difference = loudnessDb(renderNote(plugin, render_samples, 60)) - sine;
-      expect(std::abs(difference) <= 1.0, waveName(wave) + " at 0% is within 1 dB of a sine (" +
-             std::to_string(difference) + " dB)");
-    }
-    SynthPlugin wavetable;
-    preparePlugin(wavetable);
-    set(wavetable, "osc_1_on", 1.0f);
-    set(wavetable, "env_1_attack", 0.0f);
-    const double reference = loudnessDb(renderNote(wavetable, render_samples, 60));
-    for (int wave = 0; wave < PdSource::kNumWaves; ++wave) {
-      setLine1(plugin, wave, 1.0f);
-      const auto audio = renderNote(plugin, render_samples, 60);
-      const double difference = loudnessDb(audio) - reference;
-      float peak = 0.0f;
-      for (size_t i = size_t(kSampleRate / 4) * 2; i < audio.size(); i += 2)
-        peak = std::max(peak, std::abs(audio[i]));
-      std::cout << std::fixed << std::setprecision(2) << waveName(wave) << ": " << difference
-                << " dB against the Wavetable saw, peak " << peak << "\n";
-      expect(std::abs(difference) <= 1.0, waveName(wave) + " at full brightness is within 1 dB of the Wavetable saw (" +
-             std::to_string(difference) + " dB)");
-    }
-
-    if (failures == 0)
-      std::cout << "Atlas Phase Distortion tests passed\n";
     return failures == 0 ? 0 : 1;
   }
 }
@@ -2762,8 +2489,6 @@ int main(int argc, char** argv) {
     return compare(juce::File(argv[2]));
   if (argc > 2 && juce::String(argv[1]) == "--write-presets")
     return writePresets(juce::File(juce::String(argv[2])));
-  if (argc > 1 && juce::String(argv[1]) == "--phase-distortion")
-    return phaseDistortion();
   if (argc > 1 && juce::String(argv[1]) == "--cpu")
     return cpu();
   if (argc > 1 && juce::String(argv[1]) == "--spectral-cpu")
@@ -2773,7 +2498,7 @@ int main(int argc, char** argv) {
   if (argc > 1 && juce::String(argv[1]) == "--behaviour")
     return behaviour();
   if (argc > 1) {
-    std::cerr << "usage: AtlasSourceSlotTests [--behaviour | --phase-distortion | --cpu | --spectral-cpu | --stretch-cpu | --smooth-interpolation | --write-presets <dir> | --capture <dir> | --compare <dir>]\n";
+    std::cerr << "usage: AtlasSourceSlotTests [--behaviour | --cpu | --spectral-cpu | --stretch-cpu | --smooth-interpolation | --write-presets <dir> | --capture <dir> | --compare <dir>]\n";
     return 2;
   }
   return behaviour();

@@ -24,7 +24,6 @@
 #include "openb3_module.h"
 #include "openwurli_module.h"
 #include "oscillator_module.h"
-#include "phase_distortion_module.h"
 #include "sample_module.h"
 #include "sample_source.h"
 #include "spectral_module.h"
@@ -115,8 +114,6 @@ namespace vital {
                                   source_types::slotPrefix(slot));
       case source_types::kBraids:
         return new BraidsModule(source_types::groupPrefix(slot, type), source_types::slotPrefix(slot));
-      case source_types::kPhaseDistortion:
-        return new PhaseDistortionModule(source_types::groupPrefix(slot, type), source_types::slotPrefix(slot));
       case source_types::kOpenWurli:
         return new OpenWurliModule(source_types::groupPrefix(slot, type), source_types::slotPrefix(slot));
       case source_types::kOpenB3:
@@ -270,15 +267,6 @@ namespace vital {
         braids->useOutput(output(kRaw), BraidsModule::kRaw);
         braids->useOutput(output(kLevelled), BraidsModule::kLevelled);
         state_->modulation_target = braids;
-        break;
-      }
-      case source_types::kPhaseDistortion: {
-        auto* phase_distortion = static_cast<PhaseDistortionModule*>(module);
-        phase_distortion->useInput(input(kReset), PhaseDistortionModule::kReset);
-        phase_distortion->useInput(input(kMidi), PhaseDistortionModule::kMidi);
-        phase_distortion->useOutput(output(kRaw), PhaseDistortionModule::kRaw);
-        phase_distortion->useOutput(output(kLevelled), PhaseDistortionModule::kLevelled);
-        state_->modulation_target = phase_distortion;
         break;
       }
       case source_types::kSpeech: {

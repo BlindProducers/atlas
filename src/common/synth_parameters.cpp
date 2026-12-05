@@ -17,7 +17,6 @@
 #include "synth_parameters.h"
 #include "source_types.h"
 #include "braids_engine.h"
-#include "phase_distortion_source.h"
 #include "speech_voices.h"
 #include "string/string_voice.h"
 #include "fretboard.h"
@@ -2093,50 +2092,6 @@ namespace vital {
       ValueDetails::kExponential, false, " Hz", "Speech Vibrato Rate", nullptr },
   };
 
-  // Phase Distortion oscillator type (after Casio's CZ synthesizers,
-  // src/synthesis/producers/phase_distortion_source.h): registered once per
-  // slot as osc_N_pd_*. Line 2's rows apply as Lines says: with Line 1
-  // Doubled it copies line 1 and reads only its Transpose and Detune.
-  const ValueDetails ValueDetailsLookup::phase_distortion_slot_parameter_list[] = {
-    { "pd_lines", 0x000000, 0.0, PhaseDistortionSource::kNumLines - 1, 0.0, 0.0, 1.0,
-      ValueDetails::kIndexed, false, "", "Phase Distortion Lines", strings::kPhaseDistortionLineNames,
-      "Lines" },
-    { "pd_modulation", 0x000000, 0.0, PhaseDistortionSource::kNumLineModulations - 1, 0.0, 0.0, 1.0,
-      ValueDetails::kIndexed, false, "", "Phase Distortion Line Modulation",
-      strings::kPhaseDistortionModulationNames, "Line Modulation" },
-    { "pd_line_1_wave", 0x000000, 0.0, PhaseDistortionSource::kNumWaves - 1, 0.0, 0.0, 1.0,
-      ValueDetails::kIndexed, false, "", "Phase Distortion Line 1 Wave", strings::kPhaseDistortionWaveNames,
-      "Line 1 Wave" },
-    { "pd_line_1_second_wave", 0x000000, 0.0, PhaseDistortionSource::kNumWaves, 0.0, 0.0, 1.0,
-      ValueDetails::kIndexed, false, "", "Phase Distortion Line 1 Second Wave",
-      strings::kPhaseDistortionSecondWaveNames, "Line 1 Second Wave" },
-    { "pd_line_1_brightness", 0x000000, 0.0, 1.0, 0.5, 0.0, 100.0,
-      ValueDetails::kLinear, false, "%", "Phase Distortion Line 1 Brightness", nullptr, "Line 1 Brightness" },
-    { "pd_line_1_level", 0x000000, 0.0, 1.0, 1.0, 0.0, 100.0,
-      ValueDetails::kLinear, false, "%", "Phase Distortion Line 1 Level", nullptr, "Line 1 Level" },
-    { "pd_line_2_wave", 0x000000, 0.0, PhaseDistortionSource::kNumWaves - 1, 0.0, 0.0, 1.0,
-      ValueDetails::kIndexed, false, "", "Phase Distortion Line 2 Wave", strings::kPhaseDistortionWaveNames,
-      "Line 2 Wave" },
-    { "pd_line_2_second_wave", 0x000000, 0.0, PhaseDistortionSource::kNumWaves, 0.0, 0.0, 1.0,
-      ValueDetails::kIndexed, false, "", "Phase Distortion Line 2 Second Wave",
-      strings::kPhaseDistortionSecondWaveNames, "Line 2 Second Wave" },
-    { "pd_line_2_brightness", 0x000000, 0.0, 1.0, 0.5, 0.0, 100.0,
-      ValueDetails::kLinear, false, "%", "Phase Distortion Line 2 Brightness", nullptr, "Line 2 Brightness" },
-    { "pd_line_2_level", 0x000000, 0.0, 1.0, 1.0, 0.0, 100.0,
-      ValueDetails::kLinear, false, "%", "Phase Distortion Line 2 Level", nullptr, "Line 2 Level" },
-    { "pd_line_2_transpose", 0x000000, -48.0, 48.0, 0.0, 0.0, 1.0,
-      ValueDetails::kIndexed, false, "", "Phase Distortion Line 2 Transpose", nullptr, "Line 2 Transpose" },
-    { "pd_line_2_detune", 0x000000, -100.0, 100.0, 7.0, 0.0, 1.0,
-      ValueDetails::kLinear, false, " cents", "Phase Distortion Line 2 Detune", nullptr, "Line 2 Detune" },
-    { "pd_transpose", 0x000000, -48.0, 48.0, 0.0, 0.0, 1.0,
-      ValueDetails::kIndexed, false, "", "Phase Distortion Transpose", nullptr },
-    { "pd_tune", 0x000000, -1.0, 1.0, 0.0, 0.0, 100.0,
-      ValueDetails::kLinear, false, "", "Phase Distortion Tune", nullptr },
-    // Off by default: every note from silence starts its cycle at zero.
-    { "pd_random_phase", 0x000000, 0.0, 1.0, 0.0, 0.0, 100.0,
-      ValueDetails::kLinear, false, "%", "Phase Distortion Phase Randomization", nullptr },
-  };
-
   // String oscillator type (an extended Karplus-Strong string and a bowed
   // waveguide, src/synthesis/effects/string): registered once per slot as
   // osc_N_string_*. The body impulse response is slot state, not a parameter.
@@ -2524,12 +2479,6 @@ namespace vital {
     for (int osc = 0; osc < kNumOscillators; ++osc) {
       addParameterGroup(string_slot_parameter_list, num_string_parameters, osc, kOscIdPrefix,
                         kOscNamePrefix, kStringVersion);
-    }
-    static constexpr int kPhaseDistortionVersion = 0x02013a;
-    const int num_phase_distortion_parameters = sizeof(phase_distortion_slot_parameter_list) / sizeof(ValueDetails);
-    for (int osc = 0; osc < kNumOscillators; ++osc) {
-      addParameterGroup(phase_distortion_slot_parameter_list, num_phase_distortion_parameters, osc, kOscIdPrefix,
-                        kOscNamePrefix, kPhaseDistortionVersion);
     }
 
     int num_filter_parameters = sizeof(filter_parameter_list) / sizeof(ValueDetails);

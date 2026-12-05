@@ -44,7 +44,6 @@
 #include "sample_source.h"
 #include "source_types.h"
 #include "braids_engine.h"
-#include "phase_distortion_source.h"
 #include "string/string_voice.h"
 #include "fretboard.h"
 #include "random_lfo.h"
@@ -806,8 +805,8 @@ namespace {
         return OscillatorRowGroup::kScaleLock;
       if (rest == "transpose" || rest == "tune" || rest == "keytrack" || rest == "root_key")
         return OscillatorRowGroup::kPitch;
-      // Braids and Phase Distortion random phase sit with pitch, as the Wavetable's does.
-      if (suffix == "braids_random_phase" || suffix == "pd_random_phase")
+      // Braids random phase sits with pitch, as the Wavetable's does.
+      if (suffix == "braids_random_phase")
         return OscillatorRowGroup::kPitch;
       if (suffix == "braids_timbre" || suffix == "braids_color")
         return OscillatorRowGroup::kTypeMode;
@@ -2300,7 +2299,7 @@ namespace {
              suffix == "sample_slice_by" || suffix == "sample_slice_stretch_mode" ||
              suffix == "string_excitation" || suffix == "string_fretboard" ||
              suffix == "string_impulse_width_mode" || suffix == "string_impulse_repeat_mode" ||
-             suffix == "string_clock" || suffix == "string_repeat" || suffix == "pd_lines";
+             suffix == "string_clock" || suffix == "string_repeat";
     }
     const String filter_suffix = filterSuffixForParameter(id);
     if (filter_suffix == "model" || filter_suffix == "style")
@@ -2858,20 +2857,6 @@ namespace {
       for (int i = 0; i < static_cast<int>(string_order.size()); ++i) {
         if (suffix == string_order[i])
           return 5790 + i;
-      }
-    }
-
-    // Phase Distortion: the lines, then each line's rows, then pitch.
-    if (id.startsWith("pd_")) {
-      const String suffix = id.fromFirstOccurrenceOf("pd_", false, false);
-      static const std::array<const char*, 15> phase_distortion_order = {{
-        "lines", "modulation", "line_1_wave", "line_1_second_wave", "line_1_brightness", "line_1_level",
-        "line_2_wave", "line_2_second_wave", "line_2_brightness", "line_2_level", "line_2_transpose",
-        "line_2_detune", "transpose", "tune", "random_phase"
-      }};
-      for (int i = 0; i < static_cast<int>(phase_distortion_order.size()); ++i) {
-        if (suffix == phase_distortion_order[i])
-          return 5840 + i;
       }
     }
 
@@ -4097,10 +4082,6 @@ namespace {
       if (suffix == "start") return "Set the start of the sample region used by the granular oscillator.";
       if (suffix == "end") return "Set the end of the sample region used by the granular oscillator.";
     }
-
-    // Phase Distortion rows have no help text: their names say what they do.
-    if (legacy_id.startsWith("pd_"))
-      return {};
 
     if (legacy_id.startsWith("braids_")) {
       const String suffix = legacy_id.fromFirstOccurrenceOf("braids_", false, false);
@@ -8558,9 +8539,6 @@ std::unique_ptr<AccessibleParameterRow> SynthEditor::buildAccessibleParameterRow
   const String legacy_id = legacySourceId(parameter_id);
   if (parameter_id == "volume")
     return std::make_unique<AccessibleParameterRow>(parameter, "Global Gain");
-  // Phase Distortion rows read their short names: "Line 2 Brightness".
-  if (legacy_id.startsWith("pd_"))
-    return std::make_unique<AccessibleParameterRow>(parameter, bridge->getDetails().local_description);
   const String suffix = filterSuffixForParameter(parameter_id);
   if (arpeggiatorForId(parameter_id) > 0) {
     String title = arpeggiatorControlTitle(parameter_id);
@@ -9242,18 +9220,6 @@ bool SynthEditor::shouldShowParameterInSection(const String& sectionName, AudioP
         return !bow;
       return true;
     }
-    if (owner == vital::source_types::kPhaseDistortion && type == vital::source_types::kPhaseDistortion) {
-      // Line modulation and line 2 play with Both lines; Line 1 doubled
-      // copies line 1 and reads only line 2's Transpose and Detune.
-      const int lines = phaseDistortionLines(osc - 1);
-      if (suffix == "pd_modulation")
-        return lines == vital::PhaseDistortionSource::kBothLines;
-      if (suffix == "pd_line_2_transpose" || suffix == "pd_line_2_detune")
-        return lines != vital::PhaseDistortionSource::kLine1;
-      if (suffix.startsWith("pd_line_2_"))
-        return lines == vital::PhaseDistortionSource::kBothLines;
-      return true;
-    }
     if (owner >= 0) {
       if (!vital::source_types::shareModule(owner, type))
         return false;
@@ -9763,34 +9729,6 @@ void SynthEditor::addOscillatorSectionContent(int oscillator, const String& sect
                                        inner_width);
                          });
     }
-  }
-  else if (slot_type == vital::source_types::kPhaseDistortion) {
-    // Lines and Line modulation, then a group for each line inside.
-    std::vector<AudioProcessorParameter*> common_rows, line_rows[2];
-    for (auto* parameter : rows_in(OscillatorRowGroup::kType)) {
-      auto* bridge = dynamic_cast<ValueBridge*>(parameter);
-      const String id = bridge != nullptr ? bridge->getParameterId() : String();
-      if (id.contains("_pd_line_1_"))
-        line_rows[0].push_back(parameter);
-      else if (id.contains("_pd_line_2_"))
-        line_rows[1].push_back(parameter);
-      else
-        common_rows.push_back(parameter);
-    }
-    auto* controls = open_group(type_name, "phase distortion", String(), parent, accessible_parent, y, x, width);
-    int inner_y = controls->headerHeight() + 8;
-    add_rows_to(controls, common_rows, inner_y, width);
-    const int line_width = jmax(600, width - 20);
-    for (int line = 0; line < 2; ++line) {
-      if (line_rows[line].empty())
-        continue;
-      const String title = "Line " + String(line + 1);
-      auto* group = open_group(title, title.toLowerCase(), String(), *controls, controls, inner_y, 10, line_width);
-      int line_y = group->headerHeight() + 8;
-      add_rows_to(group, line_rows[line], line_y, line_width);
-      close_group(group, line_y, inner_y, 10, line_width);
-    }
-    close_group(controls, inner_y, y, x, width);
   }
   else {
     add_group(OscillatorRowGroup::kType, type_name + " controls", type_name.toLowerCase() + " controls",
@@ -10356,8 +10294,6 @@ int SynthEditor::oscillatorModeKey(int oscillator) const {
     return type * 64 + multiSampleUiState(oscillator);
   if (type == vital::source_types::kBraids)
     return type * 64 + braidsModel(oscillator);
-  if (type == vital::source_types::kPhaseDistortion)
-    return type * 64 + phaseDistortionLines(oscillator);
   if (type == vital::source_types::kGranular)
     return type * 64 + granularRowKey(oscillator);
   if (type == vital::source_types::kSample) {
@@ -10461,12 +10397,6 @@ bool SynthEditor::isSampleRowRelevant(int oscillator, const String& suffix) cons
   if (suffix == "stretch_length") return stretch_mode == vital::SampleSource::kStretchFixed;
   if (suffix == "formants") return stretch_mode != vital::SampleSource::kStretchOff;
   return true;
-}
-
-int SynthEditor::phaseDistortionLines(int oscillator) const {
-  if (!isPositiveAndBelow(oscillator, vital::kNumOscillators))
-    return 0;
-  return jlimit(0, vital::PhaseDistortionSource::kNumLines - 1, roundToInt(sourceSlotValue(oscillator, "pd_lines")));
 }
 
 int SynthEditor::stringExcitation(int oscillator) const {
