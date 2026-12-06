@@ -565,6 +565,15 @@ namespace vital {
     #endif
     }
 
+    // One step of a one-pole smoother from current towards target. A step under
+    // half a float step changes nothing, which would leave the value short of its
+    // target for good (by up to about 0.01 % of the range at 384 kHz), so such a
+    // step lands on the target. It compares bits, which fast math leaves alone.
+    force_inline poly_float smoothTowards(poly_float target, poly_float current, mono_float decay) {
+      const poly_float next = interpolate(target, current, decay);
+      return maskLoad(next, target, poly_int::equal(reinterpretToInt(next), reinterpretToInt(current)));
+    }
+
     template<size_t shift>
     force_inline poly_int shiftRight(poly_int integer) {
     #if VITAL_AVX2

@@ -359,7 +359,8 @@ namespace vital {
     if (bypass_->value()) {
       const mono_float block_decay = futils::exp(-2.0f * kPi * kExpressionSmoothingCutoff *
                                                   num_samples / getSampleRate());
-      smoothed_source_value_ = utils::interpolate(target_source, smoothed_source_value_, block_decay);
+      if (num_samples > 0) // No time passes, and a step that changes nothing would land on the target.
+        smoothed_source_value_ = utils::smoothTowards(target_source, smoothed_source_value_, block_decay);
       output(kModulationPreScale)->clearBuffer();
       output(kModulationOutput)->clearBuffer();
       output(kModulationPreScale)->trigger_value = 0.0f;
@@ -395,7 +396,7 @@ namespace vital {
     poly_float first_pre_scale = 0.0f;
 
     for (int i = 0; i < num_samples; ++i) {
-      current_source = utils::interpolate(target_source, current_source, decay);
+      current_source = utils::smoothTowards(target_source, current_source, decay);
       current_power += power_delta;
       current_amount += amount_delta;
 
@@ -442,7 +443,7 @@ namespace vital {
         const int smoothing_samples = num_samples > 0 ? num_samples : 1;
         const mono_float decay = futils::exp(-2.0f * kPi * kExpressionSmoothingCutoff *
                                              smoothing_samples / getSampleRate());
-        smoothed_source_value_ = utils::interpolate(modulation_input, smoothed_source_value_, decay);
+        smoothed_source_value_ = utils::smoothTowards(modulation_input, smoothed_source_value_, decay);
       }
       modulation_input = smoothed_source_value_;
     }
