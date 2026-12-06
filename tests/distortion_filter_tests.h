@@ -36,8 +36,10 @@ namespace distortion_filter_tests {
   }
 
   // Filter 1 as the Distortion model, or the Distortion effect in the first FX slot.
+  // The default patch sends Oscillator 1 to the effects, so the model needs it routed.
   Values filterModel(int type, float drive, int order = 0) {
-    return { { "filter_1_on", 1 }, { "filter_1_model", vital::constants::kDistortionFilter },
+    return { { "osc_1_destination", vital::constants::kFilter1 },
+             { "filter_1_on", 1 }, { "filter_1_model", vital::constants::kDistortionFilter },
              { "filter_1_style", float(type) }, { "filter_1_distortion_drive", drive },
              { "filter_1_distortion_filter_order", float(order) }, { "filter_1_cutoff", 70 },
              { "filter_1_resonance", .4f }, { "filter_1_blend", .5f } };
@@ -91,6 +93,19 @@ namespace distortion_filter_tests {
     return std::sqrt(difference / std::max(energy, 1e-30));
   }
 
+  // The effect's slot takes out the DC its effect adds (removeAddedDc in
+  // reorderable_effect_chain.cpp), and its 5 Hz tracker lets a little of the
+  // note through. Apply the same step to the model's change from the dry note.
+  std::vector<float> withSlotDcRemoved(std::vector<float> audio, const std::vector<float>& dry) {
+    const float coefficient = 1.0f - vital::DcBlocker::coefficient(kRate);
+    float dc = 0.0f;
+    for (size_t i = 0; i < audio.size(); ++i) {
+      dc += (audio[i] - dry[i] - dc) * coefficient;
+      audio[i] -= dc;
+    }
+    return audio;
+  }
+
   // The point of the model: each note is distorted on its own, so a held chord
   // keeps only its notes' harmonics, while the effect adds combination tones.
   void testChordsGainNoCombinationTones() {
@@ -110,14 +125,17 @@ namespace distortion_filter_tests {
   // with the effect's filter before or after the shaper.
   void testSingleNoteMatchesEffect() {
     const Values quieter { { "env_1_sustain", .5f } };
+    const auto dry = render({ 60 }, quieter);
     double largest = 0.0;
     for (int type = vital::Distortion::kSoftClip; type < vital::Distortion::kNumTypes; ++type) {
       for (int order = vital::DistortionFilter::kNoFilter; order < vital::DistortionFilter::kNumFilterOrders; ++order) {
         // The effect's drive glides from 0 dB over the first block, and a hold
         // that starts at another time stays out of step, so Down Sample keeps 0 dB.
-        const float drive = type == vital::Distortion::kDownSample ? 0.0f : 9.0f;
+        // Bit Crush at 9 dB rounds this note to silence; at -20 dB it keeps a few steps.
+        const float drive = type == vital::Distortion::kDownSample ? 0.0f
+                          : type == vital::Distortion::kBitCrush ? -20.0f : 9.0f;
         const auto reference = render({ 60 }, with(effect(type, drive, order), quieter));
-        const auto model = render({ 60 }, with(filterModel(type, drive, order), quieter));
+        const auto model = withSlotDcRemoved(render({ 60 }, with(filterModel(type, drive, order), quieter)), dry);
         const double difference = relativeDifference(reference, model);
         largest = std::max(largest, difference);
         const std::string context = "type " + std::to_string(type) + ", filter order " + std::to_string(order);

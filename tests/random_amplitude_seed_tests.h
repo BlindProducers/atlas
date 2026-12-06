@@ -133,6 +133,8 @@ namespace random_amplitude_seed_tests {
       expectClose(bridge->convertToEngineValue(value), 65535, 0, "Seed text entry accepts the maximum seed");
     }
     plugin.parameterChanged("osc_1_random_phase", 0);
+    // Basic Shapes' saw: its first frame, a sine, has one harmonic, which these seeds silence.
+    plugin.parameterChanged("osc_1_wave_frame", 96);
     plugin.parameterChanged("osc_1_spectral_morph_type", O::kRandomAmplitudes);
     plugin.parameterChanged("osc_1_spectral_morph_amount", .35f);
     plugin.parameterChanged("osc_1_secondary_spectral_morph_type", O::kRandomAmplitudes);

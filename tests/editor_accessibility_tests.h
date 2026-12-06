@@ -2573,8 +2573,10 @@ namespace {
       editor.ensureComponentVisible(control);
       control->grabKeyboardFocus();
       const double before = value();
+      // The menu opens at once. Send the arrows before the message loop runs:
+      // JUCE closes a menu soon after finding its process in the background,
+      // as a test run from a shell is.
       peer->handleKeyPress(shift_m);
-      pumpEditorEvents();
       expect(Component::getCurrentlyModalComponent() != nullptr, std::string("Shift M opens the menu on ") + id);
       for (const int key : { KeyPress::leftKey, KeyPress::rightKey, KeyPress::leftKey })
         peer->handleKeyPress(KeyPress(key));
