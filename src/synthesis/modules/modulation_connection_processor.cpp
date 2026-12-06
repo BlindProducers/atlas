@@ -354,6 +354,10 @@ namespace vital {
       smoothed_source_value_ = target_source;
       source_smoothing_initialized_ = true;
     }
+    // A note starts at the source's value. The voice's own smoothed copy is
+    // from its last note, and a macro that moved since swept the destination.
+    const poly_mask reset_mask = getResetMask(kReset);
+    smoothed_source_value_ = utils::maskLoad(smoothed_source_value_, target_source, reset_mask);
 
     const mono_float decay = futils::exp(-2.0f * kPi * kExpressionSmoothingCutoff / getSampleRate());
     if (bypass_->value()) {
@@ -378,7 +382,6 @@ namespace vital {
     const poly_float target_amount = utils::clamp(input(kModulationAmount)->at(0), -1.0f, 1.0f) *
                                      (*destination_scale_);
     poly_float current_amount = modulation_amount_;
-    const poly_mask reset_mask = getResetMask(kReset);
     current_power = utils::maskLoad(current_power, target_power, reset_mask);
     current_amount = utils::maskLoad(current_amount, target_amount, reset_mask);
 
@@ -445,6 +448,8 @@ namespace vital {
                                              smoothing_samples / getSampleRate());
         smoothed_source_value_ = utils::smoothTowards(modulation_input, smoothed_source_value_, decay);
       }
+      // A note starts at the source's value, as in processSmoothedControlSourceAudioRate.
+      smoothed_source_value_ = utils::maskLoad(smoothed_source_value_, modulation_input, getResetMask(kReset));
       modulation_input = smoothed_source_value_;
     }
 

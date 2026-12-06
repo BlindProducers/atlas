@@ -700,6 +700,59 @@ namespace {
     }
   }
 
+  // Each voice smooths a macro on its own. A note on a voice that sat silent
+  // while the macro moved starts at the macro's value, not where that voice
+  // last left it, from which the cutoff swept up like a pluck.
+  void testMacroRouteStartsNotesAtCurrentValue() {
+    const auto play = [](float earlier_macro) {
+      SynthPlugin synth;
+      prepare(synth);
+      auto& controls = synth.getControls();
+      controls.at("polyphony")->set(1.0f);
+      controls.at("env_1_release")->set(0.01f);
+      controls.at("osc_1_destination")->set(vital::constants::kFilter1);
+      controls.at("filter_1_on")->set(1.0f);
+      controls.at("filter_1_cutoff")->set(30.0f);
+      connect(synth, "macro_control_1", "filter_1_cutoff");
+      AudioBuffer<float> audio(2, 128);
+      MidiBuffer midi;
+      const auto run = [&](int blocks, std::vector<float>* out = nullptr) {
+        for (int b = 0; b < blocks; ++b) {
+          audio.clear();
+          synth.processBlock(audio, midi);
+          midi.clear();
+          if (out) {
+            for (int i = 0; i < 128; ++i)
+              out->push_back(synth.getEngine()->output()->buffer[i][0]);
+          }
+        }
+      };
+      // Every voice plays once, so the last note reuses one.
+      parameter(synth, "macro_control_1")->setValueNotifyingHost(earlier_macro);
+      for (int note = 0; note < vital::kMaxPolyphony + 2; ++note) {
+        midi.addEvent(MidiMessage::noteOn(1, 48, 1.0f), 0);
+        run(8);
+        midi.addEvent(MidiMessage::noteOff(1, 48), 0);
+        run(16);
+      }
+      parameter(synth, "macro_control_1")->setValueNotifyingHost(0.5f);
+      run(200);
+      midi.addEvent(MidiMessage::noteOn(1, 48, 1.0f), 0);
+      std::vector<float> result;
+      run(16, &result);
+      return result;
+    };
+    const auto reference = play(0.5f);
+    const auto moved = play(0.0f);
+    double difference = 0.0, energy = 0.0;
+    for (size_t i = 0; i < reference.size(); ++i) {
+      difference += (double(moved[i]) - reference[i]) * (double(moved[i]) - reference[i]);
+      energy += double(reference[i]) * reference[i];
+    }
+    const double relative = std::sqrt(difference / std::max(energy, 1.0e-30));
+    close(float(relative), 0.0f, "a note on a reused voice starts at the macro's value", 1.0e-4f);
+  }
+
   void testExistingVoiceReceivesRoutingConfiguration() {
     vital::ModulationConnectionProcessor original(0);
     original.init();
@@ -1341,6 +1394,7 @@ int main(int argc, char** argv) {
   testFreeRunningSourcesOutliveTheirVoices();
   testLfoTempoModulatedByAnotherLfo();
   testSimpleLfoShapes();
+  testMacroRouteStartsNotesAtCurrentValue();
   if (failures == 0)
     std::cout << "Atlas macro tests passed\n";
   return failures == 0 ? 0 : 1;
