@@ -3962,7 +3962,7 @@ namespace {
       pumpEditorEvents();
       auto* group = editorSection(editor, "Filter " + String(voice_filter));
       expect(group != nullptr, "Voice filter section exists");
-      for (const char* name : { "Reverb Cutoff", "Resonance", "Damp", "Bass Preserve", "Mix", "Output" }) {
+      for (const char* name : { "Reverb Cutoff", "Resonance", "Damp", "Bass Preserve", "Mix", "Reverb Output" }) {
         auto* control = slider(group, "Filter " + String(voice_filter) + " " + name);
         expect(control && control->isVisible() && control->getWidth() > 0 && valueText(control).isNotEmpty(),
                std::string("Voice Reverb has a visible accessible control: ") + name);
@@ -3970,7 +3970,7 @@ namespace {
       synth.parameterChanged(prefix + "model", vital::constants::kScreamFilter);
       pumpEditorEvents();
       group = editorSection(editor, "Filter " + String(voice_filter));
-      for (const char* name : { "Cutoff", "Scream", "Resonance", "Input Gain", "Mix", "Output", "Autogain", "Key Track" }) {
+      for (const char* name : { "Cutoff", "Scream", "Resonance", "Input Gain", "Mix", "Scream Output", "Autogain", "Key Track" }) {
         auto* control = titled(*group, "Filter " + String(voice_filter) + " " + name);
         expect(control && control->isVisible() && control->getWidth() > 0 && control->getWantsKeyboardFocus(),
                std::string("Voice Scream exposes a keyboard-accessible control: ") + name);

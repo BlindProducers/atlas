@@ -861,7 +861,8 @@ int main() {
 
   // Tape must retain Atlas slot/preset/automation and accessible slider behavior.
   const char* tape_names[] = { "drive_amount", "wow", "flutter_rate", "noise_source", "noise_width", "noise_hp_slope", "noise_pitch", "motion_enabled", "noise_level", "global_width", "global_hp_cutoff", "global_lp_slope" };
-  const float tape_values[] = { 4.3f, .27f, 7.2f, 26, 1.5f, 3, -12, 1, -18, .8f, 320, 2 };
+  // Noise Sound picks the last recording, whatever their number.
+  const float tape_values[] = { 4.3f, .27f, 7.2f, float(vital::tape::kNumNoiseSounds - 1), 1.5f, 3, -12, 1, -18, .8f, 320, 2 };
   for (int chain = 0; chain <= vital::kNumBuses; ++chain) {
     const std::string cp = chain == 0 ? "" : "bus_" + std::to_string(chain) + "_";
     synth.clearFxAutomationForPrefix(cp + "fx_slot_");
@@ -889,7 +890,7 @@ int main() {
       if (synth.assignFxParameterToAutomationSlot(id) != i) return fail("Tape automation assignment: " + id);
     }
     const String proxies = "FX " + (chain == 0 ? String("Main") : "Bus " + String(chain)) + " Param ";
-    if (proxyNamed(synth, proxies + "4")->getText(1, 100) != "Vinyl 27" ||
+    if (proxyNamed(synth, proxies + "4")->getText(1, 100) != "Vinyl " + String(vital::tape::kNumNoiseSounds) ||
         proxyNamed(synth, proxies + "6")->getText(1, 100) != "48 dB/oct")
       return fail("Tape automation must announce named noise sounds and slopes");
   }
