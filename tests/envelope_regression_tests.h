@@ -100,6 +100,82 @@ namespace envelope_regressions {
     }
   }
 
+  // With no Attack a fresh voice opens at once, but a note on a voice still
+  // sounding (Legato reuses its released voice) rises from where it is over
+  // about 3 ms. A jump there clicks once a filter has smoothed the wave.
+  void testAudibleRetriggerRamps() {
+    for (bool analog : {false, true}) {
+      const std::string mode = analog ? "analog: " : "";
+      EnvelopeFixture f;
+      f.controls[vital::Envelope::kAnalogMode].set(analog ? 1.0f : 0.0f);
+      f.controls[vital::Envelope::kAttack].set(0.0f);
+      f.controls[vital::Envelope::kRelease].set(.05f);
+      f.event(vital::kVoiceOn, 0, true);
+      f.process(2);
+      check(f.env.output()->buffer[1][0] > .99f, mode + "a fresh voice with no Attack must open at once");
+      for (int i = 0; i < 2400; ++i) f.process(1);
+      f.event(vital::kVoiceOff);
+      for (int i = 0; i < 480; ++i) f.process(1);
+      const float released = f.env.output()->buffer[0][0];
+      check(released > .1f && released < .9f, mode + "the voice must still sound when it retriggers");
+      f.event(vital::kVoiceOn);
+      float previous = released;
+      bool rising = true;
+      int samples_to_full = -1;
+      for (int i = 0; i < 480 && samples_to_full < 0; ++i) {
+        f.process(1);
+        const float value = f.env.output()->buffer[0][0];
+        rising = rising && value >= previous;
+        previous = value;
+        if (value > .99f)
+          samples_to_full = i + 1;
+      }
+      check(rising && samples_to_full >= 96 && samples_to_full <= 145,
+            mode + "an audible retrigger must rise over about 3 ms, not jump (" +
+            std::to_string(samples_to_full) + " samples)");
+    }
+  }
+
+  // Env 1 reaches the voice through an AmplitudeSmoother: a voice from silence
+  // follows its attack exactly, the corner where a release starts is rounded,
+  // and an envelope that has ended leaves the voice silent, so it can end.
+  void testAmplitudeSmoother() {
+    constexpr int kBlock = 128;
+    vital::AmplitudeSmoother smoother;
+    vital::Output envelope, reset;
+    smoother.plug(&envelope, vital::AmplitudeSmoother::kAudioRate);
+    smoother.plug(&reset, vital::AmplitudeSmoother::kReset);
+    smoother.setSampleRate(48000);
+    auto run = [&](const std::function<float(int)>& value, int reset_at) {
+      for (int i = 0; i < kBlock; ++i) envelope.buffer[i] = value(i);
+      if (reset_at >= 0) reset.trigger(vital::poly_mask(-1), vital::kVoiceOn, reset_at);
+      smoother.process(kBlock);
+      reset.clearTrigger();
+      return smoother.output()->buffer;
+    };
+
+    // As Env 1 does, the note starts on a sample at 0 and opens on the next.
+    const vital::poly_float* out = run([](int i) { return i < 4 ? 0.0f : 1.0f; }, 3);
+    bool exact = true;
+    for (int i = 0; i < kBlock; ++i) exact = exact && out[i][0] == (i < 4 ? 0.0f : 1.0f);
+    check(exact, "a voice from silence must follow its attack exactly");
+
+    // A 2 ms release: its raw corner bends by 1/96 in one sample.
+    out = run([](int i) { return std::max(0.0f, 1.0f - i / 96.0f); }, -1);
+    float bend = 0.0f;
+    for (int i = 2; i < kBlock; ++i) bend = std::max(bend, std::abs(out[i][0] - 2.0f * out[i - 1][0] + out[i - 2][0]));
+    check(bend < 0.1f / 96.0f, "the corner where a release starts must be rounded");
+
+    int silent_block = -1;
+    for (int block = 0; block < 10 && silent_block < 0; ++block) {
+      out = run([](int) { return 0.0f; }, -1);
+      bool silent = true;
+      for (int i = 0; i < kBlock; ++i) silent = silent && out[i][0] == 0.0f;
+      if (silent) silent_block = block;
+    }
+    check(silent_block >= 0, "an envelope that has ended must leave the voice silent");
+  }
+
   std::vector<float> handoff(const std::vector<int>& blocks) {
     vital::ModulationConnectionProcessor route(0);
     route.setControlRate(false); route.setSampleRate(48000); route.setCollapsePolyphonicSource(true);
@@ -411,7 +487,9 @@ namespace envelope_regressions {
   int run() {
     juce::ScopedJuceInitialiser_GUI gui;
     testAnalogMode();
-    testFreshVoiceAndAudibleRetrigger(); testDelayBehaviorPreserved(); testVoiceOwnershipHandoff();
+    testFreshVoiceAndAudibleRetrigger(); testDelayBehaviorPreserved(); testAudibleRetriggerRamps();
+    testAmplitudeSmoother();
+    testVoiceOwnershipHandoff();
     for (int env : {1,2}) for (int model : {0,1,2,3,4,7}) testRenderedFallback(model,env);
     for (int bus : {1,2,3}) testRenderedFallback(3,2,0,48000,bus);
     for (int oversampling : {1,2,3}) testRenderedFallback(3,1,oversampling,oversampling == 2 ? 96000 : 44100);

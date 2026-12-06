@@ -26,6 +26,11 @@ namespace vital {
 
   namespace {
     constexpr mono_float kMinimumClicklessRelease = 0.001f;
+    // A note that starts on a voice still sounding (Legato's released voice,
+    // a stolen voice) rises from the envelope's current level. Done at once,
+    // that step clicks wherever a filter has smoothed the wave, so the rise
+    // takes at least this long. A voice starting from silence attacks at once.
+    constexpr mono_float kMinimumClicklessRetrigger = 0.003f;
 
     // Analog mode. Attack charges a capacitor toward a target above full
     // level and turns to decay when it reaches the peak, so it rises fast and
@@ -90,7 +95,7 @@ namespace vital {
       Processor(kNumInputs, kNumOutputs), current_value_(0.0f),
       position_(0.0f), value_(0.0f), poly_state_(0.0f), start_value_(0.0f),
       attack_power_(0.0f), decay_power_(0.0f), release_power_(0.0f), sustain_(0.0f),
-      retrigger_from_zero_(false) { }
+      retrigger_ramp_(0), retrigger_from_zero_(false) { }
 
   void Envelope::process(int num_samples) {
     if (isControlRate())
@@ -304,8 +309,10 @@ namespace vital {
     // constant makes that take the Attack time.
     poly_float overshoot = poly_float(kAnalogAttackTarget) + age * voice_card_.overshoot * kAgeOvershoot;
     poly_float peak = poly_float(1.0f) - age * poly_float::abs(voice_card_.peak) * kAgePeakDrop;
-    poly_float attack_constant = attack_time / futils::log(overshoot / (overshoot - peak));
-    poly_float attack_coefficient = envelopeRcCoefficient(tick, attack_constant);
+    poly_float attack_time_constants = futils::log(overshoot / (overshoot - peak));
+    poly_float attack_coefficient = envelopeRcCoefficient(tick, attack_time / attack_time_constants);
+    poly_float retrigger_attack_coefficient =
+        envelopeRcCoefficient(tick, utils::max(attack_time, kMinimumClicklessRetrigger) / attack_time_constants);
     poly_float decay_coefficient = envelopeRcCoefficient(tick, decay_time * (1.0f / kAnalogStageTimeConstants));
     poly_float release_coefficient = envelopeRcCoefficient(tick, release_time * (1.0f / kAnalogStageTimeConstants));
     poly_float leak_coefficient = envelopeRcCoefficient(tick, poly_float(kAgeLeakSeconds));
@@ -330,14 +337,15 @@ namespace vital {
         poly_state_ = utils::maskLoad(poly_state_, trigger_value, triggering);
         position_ = utils::maskLoad(position_, 0.0f, triggering);
         // An analog envelope carries on from where it is, unless the voice is new.
-        poly_mask from_zero = triggering & note_on_mask &
-                              (poly_float::equal(previous_state, kVoiceKill) |
-                               (fresh_voice & poly_int::equal(i, reset->trigger_offset)));
+        const poly_mask fresh_start = triggering & note_on_mask & fresh_voice &
+                                      poly_int::equal(i, reset->trigger_offset);
+        poly_mask from_zero = fresh_start | (triggering & note_on_mask & poly_float::equal(previous_state, kVoiceKill));
         if (retrigger_from_zero_)
           from_zero = from_zero | (triggering & note_on_mask);
         value_ = utils::maskLoad(value_, 0.0f, from_zero);
         start_value_ = utils::maskLoad(start_value_, value_, triggering);
         droop_ = utils::maskLoad(droop_, 0.0f, triggering & note_on_mask);
+        retrigger_ramp_ = (retrigger_ramp_ & ~triggering) | (triggering & note_on_mask & ~fresh_start);
       }
 
       poly_mask delay_mask = poly_float::equal(poly_state_, kVoiceIdle);
@@ -352,7 +360,9 @@ namespace vital {
       poly_float sustain_target = sustain * (poly_float(1.0f) - leak_depth * droop_);
 
       poly_float target = (overshoot & attack_mask) + (peak & hold_mask) + (sustain_target & decay_mask);
-      poly_float coefficient = (attack_coefficient & attack_mask) + (poly_float(1.0f) & hold_mask) +
+      poly_float lane_attack_coefficient =
+          utils::maskLoad(attack_coefficient, retrigger_attack_coefficient, retrigger_ramp_);
+      poly_float coefficient = (lane_attack_coefficient & attack_mask) + (poly_float(1.0f) & hold_mask) +
                                (decay_coefficient & decay_mask) + (release_coefficient & release_mask);
       poly_float charged = value_ + (target - value_) * coefficient;
       poly_float kill_value = start_value_ * (poly_float(1.0f) - position_);
@@ -408,6 +418,7 @@ namespace vital {
     
     poly_float attack_time = tempoSyncedTime(utils::max(input(kAttack)->at(0), 0.000000001f));
     poly_float delta_attack = delta_time / attack_time;
+    poly_float delta_retrigger_attack = delta_time / utils::max(attack_time, kMinimumClicklessRetrigger);
     poly_float attack_power_end = -input(kAttackPower)->at(0);
 
     poly_float hold_time = tempoSyncedTime(utils::max(input(kHold)->at(0), 0.0f));
@@ -453,8 +464,10 @@ namespace vital {
       start_value_ = utils::maskLoad(start_value_, 0.0f, released_retrigger_mask);
       // Env 1 can retire a voice while another envelope is still releasing.
       // Only a fresh/dead voice resets to zero; audible retriggers keep value_.
-      start_value_ = utils::maskLoad(start_value_, 0.0f,
-          triggering & note_on_mask & fresh_voice & poly_int::equal(i, reset->trigger_offset));
+      const poly_mask fresh_start = triggering & note_on_mask & fresh_voice &
+                                    poly_int::equal(i, reset->trigger_offset);
+      start_value_ = utils::maskLoad(start_value_, 0.0f, fresh_start);
+      retrigger_ramp_ = (retrigger_ramp_ & ~triggering) | (triggering & note_on_mask & ~fresh_start);
       attack_power_ = utils::maskLoad(attack_power_, attack_power_end, triggering);
       decay_power_ = utils::maskLoad(decay_power_, decay_power_end, triggering);
       release_power_ = utils::maskLoad(release_power_, release_power_end, triggering);
@@ -467,7 +480,8 @@ namespace vital {
       poly_mask release_mask = poly_float::equal(poly_state_, kVoiceOff);
       poly_mask kill_mask = poly_float::equal(poly_state_, kVoiceKill);
 
-      poly_float delta_position = (delta_delay & delay_mask) + (delta_attack & attack_mask) +
+      poly_float lane_delta_attack = utils::maskLoad(delta_attack, delta_retrigger_attack, retrigger_ramp_);
+      poly_float delta_position = (delta_delay & delay_mask) + (lane_delta_attack & attack_mask) +
                                   (delta_hold & hold_mask) + (delta_decay & decay_mask) +
                                   (delta_release & release_mask) + (delta_kill & kill_mask);
 

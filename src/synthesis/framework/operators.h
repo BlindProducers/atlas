@@ -228,6 +228,41 @@ namespace vital {
       JUCE_LEAK_DETECTOR(Multiply)
   };
 
+  // Rounds the corners of the amplitude envelope over about a millisecond.
+  // Where a release starts or a retrigger rises, the gain bends at once, and on
+  // a wave a filter has smoothed, that bend clicks. Two one-pole stages of
+  // kTime each. A voice starting from silence (kReset) follows its envelope
+  // exactly until the envelope first falls, so its attack is unchanged.
+  class AmplitudeSmoother : public Operator {
+    public:
+      enum {
+        kAudioRate,
+        kReset,
+        kNumInputs
+      };
+
+      static constexpr mono_float kTime = 0.0005f;
+
+      AmplitudeSmoother() : Operator(kNumInputs, 1), first_(0.0f), second_(0.0f), previous_(0.0f),
+                            following_(0), coefficient_rate_(0), coefficient_(1.0f) { }
+
+      virtual Processor* clone() const override { return new AmplitudeSmoother(*this); }
+
+      bool hasState() const override { return true; }
+
+      void process(int num_samples) override;
+
+    private:
+      poly_float first_;
+      poly_float second_;
+      poly_float previous_;
+      poly_mask following_;
+      int coefficient_rate_;
+      mono_float coefficient_;
+
+      JUCE_LEAK_DETECTOR(AmplitudeSmoother)
+  };
+
   class SmoothMultiply : public Operator {
     public:
       enum {

@@ -406,9 +406,14 @@ namespace vital {
     amplitude_envelope_ = envelopes_[0];
     amplitude_envelope_->setControlRate(false);
 
+    AmplitudeSmoother* smoothed_envelope = new AmplitudeSmoother();
+    smoothed_envelope->plug(amplitude_envelope_->output(Envelope::kValue), AmplitudeSmoother::kAudioRate);
+    smoothed_envelope->plug(reset(), AmplitudeSmoother::kReset);
+    addProcessor(smoothed_envelope);
+
     // Env 1 reaches the voice amplitude through the producers, which hold it
     // open for a Multi-sample instrument still sounding (see ProducersModule).
-    producers_->plug(amplitude_envelope_->output(Envelope::kValue), ProducersModule::kAmplitudeEnvelope);
+    producers_->plug(smoothed_envelope, ProducersModule::kAmplitudeEnvelope);
 
     Processor* control_amplitude = new SmoothMultiply();
     control_amplitude->plug(producers_->output(ProducersModule::kGatedAmplitudeEnvelope), SmoothMultiply::kAudioRate);

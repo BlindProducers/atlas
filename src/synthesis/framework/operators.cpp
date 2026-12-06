@@ -115,6 +115,44 @@ namespace vital {
       dest[i] = source_left[i] * source_right[i];
   }
 
+  void AmplitudeSmoother::process(int num_samples) {
+    VITAL_ASSERT(inputMatchesBufferSize(kAudioRate));
+
+    if (coefficient_rate_ != getSampleRate()) {
+      coefficient_rate_ = getSampleRate();
+      coefficient_ = 1.0f - futils::exp(-1.0f / (kTime * coefficient_rate_));
+    }
+
+    const poly_float* audio_in = input(kAudioRate)->source->buffer;
+    poly_float* audio_out = output()->buffer;
+    const Output* reset_source = input(kReset)->source;
+    const poly_mask reset_mask = reset_source->trigger_mask & poly_float::equal(reset_source->trigger_value, kVoiceOn);
+    const poly_int reset_offset = reset_source->trigger_offset;
+
+    poly_float first = first_;
+    poly_float second = second_;
+    poly_float previous = previous_;
+    poly_mask following = following_;
+    for (int i = 0; i < num_samples; ++i) {
+      const poly_float value = audio_in[i];
+      following = (following & ~poly_float::lessThan(value, previous)) |
+                  (reset_mask & poly_int::equal(i, reset_offset));
+      previous = value;
+      first = utils::maskLoad(first + (value - first) * coefficient_, value, following);
+      second = utils::maskLoad(second + (first - second) * coefficient_, value, following);
+      audio_out[i] = second;
+    }
+
+    // Once the envelope has ended, end the tail too, so the voice can end.
+    const poly_mask ended = poly_float::equal(previous, 0.0f) &
+                            poly_float::lessThan(poly_float::abs(second), 1.0e-4f) &
+                            poly_float::lessThan(poly_float::abs(first), 1.0e-4f);
+    first_ = first & ~ended;
+    second_ = second & ~ended;
+    previous_ = previous;
+    following_ = following;
+  }
+
   void SmoothMultiply::process(int num_samples) {
     processMultiply(num_samples, input(kControlRate)->at(0));
   }

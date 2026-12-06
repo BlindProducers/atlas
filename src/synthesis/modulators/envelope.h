@@ -86,6 +86,8 @@ namespace vital {
       poly_float decay_power_;
       poly_float release_power_;
       poly_float sustain_;
+      // Lanes whose attack began on a voice that was still sounding.
+      poly_mask retrigger_ramp_;
       bool retrigger_from_zero_;
 
       // Analog mode. Each voice clone is a voice card numbered in cloning
