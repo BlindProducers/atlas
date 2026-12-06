@@ -110,6 +110,19 @@ juce_add_plugin(Atlas
   EDITOR_WANTS_KEYBOARD_FOCUS TRUE
   COPY_PLUGIN_AFTER_BUILD FALSE)
 
+# JUCE hides a plugin's C and C++ symbols but not its Objective-C++ ones, and
+# on macOS every JUCE module is an Objective-C++ file. Exported, JUCE's weak
+# symbols merged with those of any other image in the process that exports
+# them (a host built with JUCE, another such plugin, Atlas's other format), so
+# Atlas ran on their singletons and strings: opening the editor in AtlasBench
+# freed a pointer it never allocated.
+if(APPLE)
+  list(TRANSFORM ATLAS_PLUGIN_FORMATS PREPEND Atlas_ OUTPUT_VARIABLE atlas_format_targets)
+  set_target_properties(Atlas ${atlas_format_targets} PROPERTIES
+    OBJC_VISIBILITY_PRESET hidden
+    OBJCXX_VISIBILITY_PRESET hidden)
+endif()
+
 juce_generate_juce_header(Atlas)
 
 # The OpenWurli port reproduces the Rust's separate multiplies and adds: no
