@@ -20,6 +20,7 @@
 #include "sf2_parser.h"
 #include "sfz_parser.h"
 #include "sample_source.h"
+#include "screen_reader_speech.h"
 
 #include <algorithm>
 #include <chrono>
@@ -459,6 +460,17 @@ namespace {
     SfzParser::Result linked = SfzParser::parse(root.getChildFile("linked.sfz"));
     expect(linked.text_files.size() == 1 && linked.instrument->regions.size() == 1,
            "an include that links to other text is not read");
+    // A link out of a confined folder is refused however its name is spelled.
+    const juce::File secret = root.getParentDirectory().getChildFile("secret-target.wav");
+    writeWav(secret, 440.0, 4800);
+    expect(secret.createSymbolicLink(root.getChildFile("Samples/Secret.wav"), true), "a link out of the folder");
+    writeText(root.getChildFile("spelled.sfz"), "<region> sample=Samples/secret.wav\n<region> sample=Samples/Secret.wav\n");
+    SfzParser::Result spelled = SfzParser::parse(root.getChildFile("spelled.sfz"), confined_options);
+    expect(std::none_of(spelled.samples.begin(), spelled.samples.end(),
+                        [](const auto& sample) { return sample.file.existsAsFile(); }),
+           "a link out is refused in any spelling");
+    root.getChildFile("Samples/Secret.wav").deleteFile();
+    secret.deleteFile();
     // A sample path that climbs out to an automount path is refused before
     // anything is opened, however it is spelled.
     std::string climb;
@@ -2470,6 +2482,21 @@ namespace {
     expect(!size_error && !container::readPresetText(huge, text) && !container::readPresetText(huge, text, 65536),
            "preset text past the cap is refused");
     huge.deleteFile();
+    {
+      // A small container whose text inflates far past 64 MiB.
+      const juce::File bomb = temp.folder.getChildFile("Bomb.atp");
+      juce::MemoryBlock zeros((65 << 20), true);
+      std::memset(zeros.getData(), '0', zeros.getSize());
+      juce::ZipFile::Builder builder;
+      builder.addEntry(new juce::MemoryInputStream(zeros, false), 9, container::kPresetEntry, juce::Time());
+      {
+        juce::FileOutputStream output(bomb);
+        expect(output.openedOk() && builder.writeToStream(output, nullptr), "a small container is written");
+      }
+      expect(bomb.getSize() < (1 << 20) && !container::readPresetText(bomb, text) &&
+                 container::readPresetText(bomb, text, 65536),
+             "text inflating past 16 times its container is refused, and its start still read");
+    }
     std::string().swap(text);
 
     // A stored path starting with "~" is a name in the folder, never the
@@ -3147,7 +3174,14 @@ namespace {
            ("description and help: " + title).toStdString());
   }
 
+  // Builds an editor that never joins the desktop or takes the keyboard
+  // focus, and whose announcements go nowhere, never to a screen reader.
   int editorTest() {
+    atlas::speech::setObserverForTesting([](const juce::String&) {});
+    struct SpeechBack {
+      ~SpeechBack() { atlas::speech::setObserverForTesting(nullptr); }
+    } speech_back;
+    const int desktop_components = juce::Desktop::getInstance().getNumComponents();
     TempFolder temp;
     container::setCacheRootForTesting(temp.folder.getChildFile("cache"));
     writeWav(temp.folder.getChildFile("tone.wav"), 440.0, kRate / 4);
@@ -3203,8 +3237,13 @@ namespace {
              combo->getItemText(1) == "Hats, bank 128 program 0", "presets read name, bank and program");
       expect(combo->getWantsKeyboardFocus() && combo->getDescription().isNotEmpty(), "the preset menu is accessible");
       combo->setSelectedId(2, juce::sendNotificationSync);
-      auto result = synth.getMultiSampleManager()->result(0);
-      expect(result && result->instrument && result->instrument->preset_index == 1, "choosing a preset switches it");
+      // The switch is built in the background.
+      auto switched = [&] {
+        auto result = synth.getMultiSampleManager()->result(0);
+        return result && result->instrument && result->instrument->preset_index == 1;
+      };
+      pumpUntil(switched, 2000);
+      expect(switched(), "choosing a preset switches it");
     }
     auto* next = section() ? dynamic_cast<Button*>(titledExactly(*section(), "Next preset")) : nullptr;
     auto* previous = section() ? dynamic_cast<Button*>(titledExactly(*section(), "Previous preset")) : nullptr;
@@ -3241,6 +3280,8 @@ namespace {
     const int other_default = loaded_other && loaded_other->instrument ? loaded_other->instrument->preset_index : -1;
     if (auto* stale = preset_menu()) {
       stale->setSelectedId(stale->getSelectedId() == 1 ? 2 : 1, juce::sendNotificationSync);
+      multisample->waitForPendingLoads(2000);
+      multisample->processPendingResults();
       auto after = multisample->result(0);
       expect(after == loaded_other, "a menu built for the previous SoundFont changes nothing");
     }
@@ -3413,25 +3454,15 @@ namespace {
     step_to("Next instrument", pair.getChildFile("a.sfz"), "Next instrument wraps from the last to the first");
     step_to("Previous instrument", pair.getChildFile("b.sfz"), "Previous instrument wraps from the first to the last");
 
-    // A step to another kind of instrument rebuilds the slot's rows: the
-    // focus stays on the button, so the next press steps on.
+    // A step to another kind of instrument rebuilds the slot's rows.
     writeFont(testFont(), pair.getChildFile("c.sf2"));
-    editor.addToDesktop(0);
-    editor.setVisible(true);
-    editor.toFront(true);
-    pumpUntil([] { return false; }, 200);
-    if (auto* next_instrument = step_button("Next instrument")) {
-      editor.ensureComponentVisible(next_instrument);
-      next_instrument->grabKeyboardFocus();
-    }
-    expect(Component::getCurrentlyFocusedComponent() == step_button("Next instrument"), "Next instrument takes the focus");
     step_to("Next instrument", pair.getChildFile("c.sf2"), "Next instrument reaches a SoundFont added to the folder");
     pumpUntil([&] { return section() != nullptr && titledExactly(*section(), "1 Instrument preset") != nullptr; });
-    auto* focused = Component::getCurrentlyFocusedComponent();
-    expect(focused != nullptr && focused == step_button("Next instrument"),
-           "focus stays on Next instrument when the rows change, on " +
-           (focused != nullptr ? focused->getTitle().toStdString() : std::string("nothing")));
+    expect(step_button("Next instrument") != nullptr, "the rebuilt rows keep Next instrument");
 
+    expect(juce::Desktop::getInstance().getNumComponents() == desktop_components &&
+               Component::getCurrentlyFocusedComponent() == nullptr,
+           "the test opened no window and took no focus");
     container::setCacheRootForTesting({});
     return finish("editor");
   }

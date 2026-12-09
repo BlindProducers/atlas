@@ -616,7 +616,7 @@ namespace multisample {
 
     if (job.classify != Job::Classify::kNone && !classifyJob(job, cancelled)) {
       fail("Instrument not found: " + job.load.file.getFullPathName().toStdString(),
-           job.classify == Job::Classify::kNamed);
+           job.named_by_state);
       return;
     }
 
@@ -1180,6 +1180,7 @@ namespace multisample {
       job.load.file = original;
       job.load.sfz_options.control_values = spec.control_values;
       job.classify = Job::Classify::kNamed;
+      job.named_by_state = true;
       found = true;
     }
     // A library holds it: a project made before the preset or its instrument

@@ -215,6 +215,9 @@ namespace multisample {
         enum class Classify { kNone, kChosen, kNamed, kReload };
         Classify classify = Classify::kNone;
         bool record_share = false;
+        // A preset or project named it, not the user: not finding it is
+        // said quietly (SlotStatus::missing).
+        bool named_by_state = false;
       };
       // What jobs share with the Manager: the slots, their lock and the
       // background threads. Jobs hold it, so one stuck in a read (a share

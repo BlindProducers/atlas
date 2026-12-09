@@ -221,14 +221,18 @@ namespace container {
     // A metadata read takes the start of the text; a full read refuses text
     // past the cap rather than read it all.
     const bool truncate = max_bytes > 0 && max_bytes <= kMaxPresetTextBytes;
-    const int64_t limit = truncate ? max_bytes : kMaxPresetTextBytes;
+    int64_t limit = truncate ? max_bytes : kMaxPresetTextBytes;
     std::unique_ptr<juce::InputStream> stream;
     std::unique_ptr<juce::ZipFile> zip;
     if (isContainer(file)) {
+      // Past 64 MiB, the text may inflate to at most 16 times the whole
+      // container: the base64 audio that makes a preset that large barely
+      // compresses, so a small file that inflates further is not Atlas's.
+      limit = std::min(limit, std::max(int64_t(64) << 20, file.getSize() * 16));
       zip = std::make_unique<juce::ZipFile>(file);
       const int index = zip->getIndexOfFileName(kPresetEntry);
       const juce::ZipFile::ZipEntry* entry = index >= 0 ? zip->getEntry(index) : nullptr;
-      if (entry == nullptr || entry->uncompressedSize > kMaxPresetTextBytes)
+      if (entry == nullptr || (!truncate && entry->uncompressedSize > limit))
         return false;
       stream.reset(zip->createStreamForEntry(index));
     }

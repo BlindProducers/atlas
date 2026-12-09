@@ -86,13 +86,15 @@ namespace multisample {
       inside = inside || file.isAChildOf(folder);
     if (!inside)
       return false;
-    // A plain entry, or one not there, is where its folder really is; a
-    // link, or an entry past the listing budget, is looked up itself.
+    // An entry listed as plain under this exact name, or one in a folder
+    // that is not there, is where its folder really is. Anything else (a
+    // link, a name the listing spells in another case or Unicode form, one
+    // past the listing budget) is looked up itself.
     const juce::File parent = file.getParentDirectory();
     const juce::String name = file.getFileName();
     const Listing& entries = listing(parent);
     const auto entry = entries.plain.find(name);
-    const bool plain = entry != entries.plain.end() ? entry->second : entries.complete;
+    const bool plain = entry != entries.plain.end() ? entry->second : entries.folder_missing;
     const juce::File real_parent = plain ? realFolder(parent) : juce::File();
     const juce::File real = real_parent != juce::File() ? real_parent.getChildFile("./" + name) : realPath(file);
     for (const juce::File& folder : real_folders_) {
