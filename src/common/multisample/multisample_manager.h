@@ -58,14 +58,18 @@ namespace multisample {
     uint32_t revision = 0;
     // The load or switch this status is about, as selectSf2Preset returns it.
     uint64_t request = 0;
+    // The failed instrument is on a network share the user has not chosen:
+    // choosing its file (the spec's path) loads it and records the share.
+    bool unchosen_share = false;
   };
 
   // Loads SFZ/SF2 instruments for the oscillator slots on a background thread
   // and hands finished instruments to the engine on the message thread.
   // The file a preset's or project's path for an instrument names, as it
   // will be opened, or none when it may not be: a relative path, one from
-  // the other system, or a network path on a share the user did not choose.
-  juce::File openablePath(const InstrumentSpec& spec);
+  // the other system, or a network path on a share the user did not choose
+  // (`unchosen_share` set). Choosing a file there records its share.
+  juce::File openablePath(const InstrumentSpec& spec, bool* unchosen_share = nullptr);
 
   class Manager : private juce::AsyncUpdater {
     public:
@@ -184,8 +188,13 @@ namespace multisample {
       void setStatus(int slot, SlotStatus::State state, const std::string& phase, float progress,
                      const std::string& error = {});
       SfzParser::Options cacheOptions(const InstrumentSpec& spec, const juce::File& entry) const;
+      // Where an instrument file is kept and what it may read, found once per
+      // load (multisample_manager.cpp).
+      struct Placement;
+      static Placement placementOf(const juce::File& entry);
       // Makes `job` load the instrument whose entry file in a library's
       // Multisamples is `entry`, as it is there; false when it is not there.
+      bool libraryJob(Job& job, const juce::File& entry, const Placement& placement) const;
       bool libraryJob(Job& job, const juce::File& entry) const;
 
       ApplyCallback apply_;

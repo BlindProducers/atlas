@@ -24383,7 +24383,7 @@ int SynthEditor::multiSampleUiState(int oscillator) const {
     return 0;
   const auto result = manager->result(oscillator);
   if (result == nullptr || result->instrument == nullptr)
-    return 0;
+    return manager->status(oscillator).unchosen_share ? 5 : 0;
   if (result->instrument->format == "sf2")
     return result->instrument->preset_names.size() > 1 ? 3 : 2;
   return result->instrument->controls.empty() ? 1 : 4;
@@ -24513,6 +24513,29 @@ void SynthEditor::addMultiSampleControlsGroup(int oscillator, Component& parent,
   auto* manager = synth_.getMultiSampleManager();
   const auto result = manager != nullptr ? manager->result(oscillator) : nullptr;
   const int ui_state = multiSampleUiState(oscillator);
+  // The project names an instrument on a share Atlas does not open on its
+  // own: one press opens it, which is the user's choice of that share.
+  if (ui_state == 5) {
+    const File shared(String::fromUTF8(manager->spec(oscillator).path.c_str()));
+    add_button("Load instrument from network share", "Load " + shared.getFullPathName() + " into " + section_name,
+               [this, oscillator, shared, section_name] {
+                 if (!shared.existsAsFile()) {
+                   postPluginAnnouncement("Instrument not found: " + shared.getFullPathName(),
+                                          AccessibilityHandler::AnnouncementPriority::high);
+                   return;
+                 }
+                 loadInstrumentFile(oscillator, shared);
+                 // This button goes once the load starts: rebuild after the
+                 // click returns and stay on Load instrument.
+                 Component::SafePointer<SynthEditor> safe_this(this);
+                 MessageManager::callAsync([safe_this, section_name] {
+                   if (safe_this == nullptr)
+                     return;
+                   safe_this->showAllSections(false);
+                   safe_this->restoreFocusAfterRebuild({}, nullptr, "Load instrument", section_name, true);
+                 });
+               });
+  }
   if (ui_state == 3 && result != nullptr && result->instrument != nullptr) {
     auto presets = std::make_shared<std::vector<vital::multisample::PresetName>>(result->instrument->preset_names);
     auto combo = std::make_unique<InstrumentPresetComboBox>();

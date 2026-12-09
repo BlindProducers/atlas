@@ -29,9 +29,9 @@ namespace multisample {
 
   // Finds a file an instrument names: an override first, then each root in
   // order, then each root again ignoring case. Missing files resolve
-  // against the first root. Returns no file for a path the policy refuses,
-  // one starting with "~", and one that would reach another machine than
-  // the root's (as it will be opened, ".." folded). Shared by the
+  // against the first root. Returns no file for a path the policy refuses
+  // or one that would reach another machine than a root's (as it will be
+  // opened, ".." folded). A leading "~" is a name. Shared by the
   // SFZ and DecentSampler parsers.
   juce::File resolveInstrumentPath(const std::string& written, const std::vector<juce::File>& roots,
                                    const std::map<std::string, juce::File>& overrides, const PathPolicy& policy,

@@ -122,15 +122,16 @@ namespace multisample {
     auto override_entry = overrides.find(written);
     if (override_entry != overrides.end())
       return policy.allows(override_entry->second) ? override_entry->second : juce::File();
-    // A path the instrument names may not reach a server or a home folder
-    // (JUCE expands a leading "~"). Its own folder may be on a share.
-    if (container::isNetworkPath(juce::String(written)) || (!written.empty() && written[0] == '~'))
-      return {};
+    // A leading "~" is a name in the folder (getChildFile is literal), not
+    // a home folder. A path may stay on a root's share, but reach no other.
     if (isAbsolutePath(written)) {
       if (absolute)
         *absolute = true;
       const juce::File file { juce::String(written) };
-      return !reachesOtherMachine(file, {}) && policy.allows(file) ? file : juce::File();
+      const bool on_own_share = std::any_of(roots.begin(), roots.end(), [&file](const juce::File& root) {
+        return !reachesOtherMachine(file, root);
+      });
+      return on_own_share && policy.allows(file) ? file : juce::File();
     }
     // Only roots the path stays allowed under are looked in.
     std::vector<juce::File> allowed_roots;

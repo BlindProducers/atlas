@@ -422,21 +422,25 @@ namespace {
 
     // Hostile instruments. A confined instrument (other people's) reads
     // nothing outside its folder, through "..", a home folder or a network
-    // path; the rest of it still loads, "~" inside a folder name included.
+    // path; the rest of it still loads, names starting with "~" included
+    // ("~/outside.wav" is a folder named "~" in it).
     writeWav(temp.folder.getChildFile("outside.wav"), 440.0, 480);
     writeWav(root.getChildFile("Samples/~old/c.wav"), 440.0, 480);
+    writeWav(root.getChildFile("./~Samples/k.wav"), 440.0, 480);
     writeText(root.getChildFile("confined.sfz"),
               "<region> sample=../outside.wav\n<region> sample=~/outside.wav\n"
               "<region> sample=\\\\server\\share\\x.wav\n<region> sample=Samples/c.wav\n"
-              "<region> sample=Samples/~old/c.wav\n");
+              "<region> sample=Samples/~old/c.wav\n<region> sample=~Samples/k.wav\n");
     SfzParser::Options confined_options;
     confined_options.confine_to = { root };
     SfzParser::Result confined = SfzParser::parse(root.getChildFile("confined.sfz"), confined_options);
-    expect(confined.error.empty() && confined.instrument->regions.size() == 2 && confined.samples.size() == 2,
+    expect(confined.error.empty() && confined.instrument->regions.size() == 4 && confined.samples.size() == 4 &&
+               std::any_of(confined.samples.begin(), confined.samples.end(),
+                           [&root](const auto& sample) { return sample.file == root.getChildFile("./~Samples/k.wav"); }),
            "a confined instrument keeps only the samples inside its folder");
     const auto& confined_warnings = confined.instrument->warnings;
     expect(std::find(confined_warnings.begin(), confined_warnings.end(),
-                     "Refused 3 unsafe paths, such as ../outside.wav") != confined_warnings.end(),
+                     "Refused 2 unsafe paths, such as ../outside.wav") != confined_warnings.end(),
            "refused paths are reported: " + (confined_warnings.empty() ? std::string() : confined_warnings.back()));
 
     // Only SFZ text is included, and only regular files are read.
@@ -2852,11 +2856,18 @@ namespace {
         remote.format = "sfz";
         remote.name = "Remote";
         remote.path = path;
-        expect(vital::multisample::openablePath(remote) == juce::File(), "not opened: " + path);
+        bool unchosen_share = false;
+        expect(vital::multisample::openablePath(remote, &unchosen_share) == juce::File(), "not opened: " + path);
         manager(plugin).applySpec(0, remote, {});
         settle(plugin);
-        expect(manager(plugin).status(0).state == vital::multisample::SlotStatus::kFailed &&
-               manager(plugin).spec(0).path == path, "kept: " + path);
+        const auto status = manager(plugin).status(0);
+        expect(status.state == vital::multisample::SlotStatus::kFailed && manager(plugin).spec(0).path == path,
+               "kept: " + path);
+        // The user hears why: a share they have not chosen, or a missing file.
+        expect(juce::String(status.error).startsWith(unchosen_share ? "Instrument on a network share: "
+                                                                    : "Instrument not found: ") &&
+                   unchosen_share == (&path != &unopened.back()) && status.unchosen_share == unchosen_share,
+               "said why: " + status.error);
       }
     }
     container::setCacheRootForTesting({});

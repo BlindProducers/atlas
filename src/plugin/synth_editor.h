@@ -1108,7 +1108,8 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     String instrumentStatusTitle(int oscillator) const;
     String instrumentDetails(int oscillator) const;
     // 0 nothing loaded, 1 SFZ or DecentSampler, 2 SF2 with one preset, 3 SF2
-    // with several, 4 DecentSampler with controls.
+    // with several, 4 DecentSampler with controls, 5 nothing loaded from a
+    // network share the user has not chosen.
     int multiSampleUiState(int oscillator) const;
     // A slider for each knob of the instrument and a menu for each menu and button.
     void addInstrumentControlRows(int oscillator, const vital::multisample::LoadResult& result,
