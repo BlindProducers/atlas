@@ -2146,21 +2146,30 @@ int locationGeneration() {
   return locationCounter().load();
 }
 
+std::optional<juce::File> mappedFromPreviousLocation(const juce::File& file) {
+  if (file == juce::File())
+    return std::nullopt;
+  const juce::String path = file.getFullPathName();
+  // The folder nearest the path, when the library left one inside another.
+  juce::String from;
+  for (const auto& location : previousLocations(LoadSave::getConfigJson())) {
+    if (!juce::File::isAbsolutePath(location))
+      continue;
+    const juce::String folder = juce::File(location).getFullPathName();
+    if (folder.length() > from.length() && isAtOrBelow(path, folder))
+      from = folder;
+  }
+  const juce::File current = LoadSave::getLibraryLocation();
+  if (from.isEmpty() || juce::File(from) == current)
+    return std::nullopt;
+  return juce::File(movedPath(path, { { juce::File(from), current } }));
+}
+
 juce::File currentPath(const juce::File& file) {
   if (file == juce::File() || file.exists())
     return file;
-  const juce::StringArray previous = previousLocations(LoadSave::getConfigJson());
-  if (previous.isEmpty())
-    return file;
-  const juce::File current = LoadSave::getDataDirectory();
-  for (const auto& location : previous) {
-    if (!juce::File::isAbsolutePath(location))
-      continue;
-    const juce::String followed = movedPath(file.getFullPathName(), { { juce::File(location), current } });
-    if (followed != file.getFullPathName() && juce::File(followed).exists())
-      return juce::File(followed);
-  }
-  return file;
+  const auto mapped = mappedFromPreviousLocation(file);
+  return mapped && mapped->exists() ? *mapped : file;
 }
 
 int adoptInstalledContent(const juce::File& data_directory, const juce::File& default_directory) {

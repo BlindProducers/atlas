@@ -4,6 +4,7 @@
 #include <atomic>
 #include <functional>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -339,6 +340,11 @@ int locationGeneration();
 // `file`, or where it went with the library: a path that is gone from a folder
 // the library was moved out of and is in the Atlas folder now.
 juce::File currentPath(const juce::File& file);
+// Where `file` is now when it lies in a folder the library was moved out of
+// (the nearest, if one held another): the same path below the library's
+// location. Nothing otherwise. Reads only the config, never the disk at
+// `file`, so a network path is never reached.
+std::optional<juce::File> mappedFromPreviousLocation(const juce::File& file);
 
 // The installers put the Factory banks and every library's empty folders in
 // the default Atlas folder, wherever the library is. While the library is

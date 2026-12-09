@@ -985,6 +985,13 @@ namespace {
                LoadSave::getDataDirectory() == second &&
                lib::currentPath(home.getChildFile(preset)) == second.getChildFile(preset),
            "the library is renamed, and a path from two moves ago still leads to it");
+    // The mapping alone reads no disk: a path that is not there maps all
+    // the same, and one outside the old folders maps to nothing.
+    const auto mapped = lib::mappedFromPreviousLocation(first.getChildFile("User/Banks/Gone/x.atp"));
+    expect(mapped && *mapped == second.getChildFile("User/Banks/Gone/x.atp") &&
+               !lib::mappedFromPreviousLocation(root.getChildFile("Elsewhere/x.atp")) &&
+               !lib::mappedFromPreviousLocation(second.getChildFile(preset)),
+           "a path in a folder the library left maps to the same path in its location, by text alone");
 
     // A folder that holds a library is used as it is; nothing is merged.
     const File other = root.getChildFile("Other");
