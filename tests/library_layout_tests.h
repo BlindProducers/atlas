@@ -305,12 +305,13 @@ namespace {
     const bool drums_link = File::createSymbolicLink(data.getChildFile("User/Serum/Samples/Drums"),
                                                      data.getChildFile("Factory/Atlas/Samples").getFullPathName(), true);
     // A linked Multisamples folder moves as a link into the library's
-    // Multisamples, where a lookup by hash finds its instruments.
+    // Multisamples, where a lookup by hash finds its instruments, and a
+    // saved path finds one without a manifest.
     const File keys = data.getSiblingFile(data.getFileName() + " keys");
     lib::InstrumentManifest keys_manifest;
     keys_manifest.hash = "keys";
     keys_manifest.entry = "k.sfz";
-    const bool keys_link = writeLayoutFile(keys.getChildFile("Keys/k.sfz")) &&
+    const bool keys_link = writeLayoutFile(keys.getChildFile("Keys/k.sfz")) && writeLayoutFile(keys.getChildFile("Loose/l.sfz")) &&
                            lib::writeInstrumentManifest(keys.getChildFile("Keys"), keys_manifest) &&
                            File::createSymbolicLink(data.getChildFile("User/Serum/Multisamples"), keys.getFullPathName(), true);
     preset("User/Default.atp", "");
@@ -358,7 +359,10 @@ namespace {
     const File keys_pack = data.getChildFile("User/Multisamples/Serum");
     expect(!keys_link || (keys_pack.isSymbolicLink() && keys.getChildFile("Keys/k.sfz").existsAsFile() &&
                           lib::findInstrumentByHash("keys", data.getChildFile("User")) == keys_pack.getChildFile("Keys/k.sfz") &&
-                          lib::instrumentFolderOf(keys_pack.getChildFile("Keys/k.sfz"), data) == keys_pack.getChildFile("Keys")),
+                          lib::instrumentFolderOf(keys_pack.getChildFile("Keys/k.sfz"), data) == keys_pack.getChildFile("Keys") &&
+                          lib::currentPath(data.getChildFile("User/Serum/Multisamples/Loose/l.sfz")) ==
+                              keys_pack.getChildFile("Loose/l.sfz") &&
+                          lib::instrumentFolderOf(keys_pack.getChildFile("Loose/l.sfz"), data) == keys_pack.getChildFile("Loose")),
            "a linked Multisamples folder moves as a link, and its instruments are found in it");
     keys.deleteRecursively();
     expect(migrationLog(data).contains("Moved User/Serum/Wavetables to User/Wavetables/Serum"),

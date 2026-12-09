@@ -101,6 +101,10 @@ if(NOT toplevel_result EQUAL 0 OR NOT juce_toplevel STREQUAL juce_source_real)
   endif()
   set(atlas_juce_patch_set_changed FALSE)
 endif()
+# git apply below never looks above JUCE: inside another repository it would
+# skip every file outside the folder it runs in and still succeed.
+get_filename_component(juce_parent "${juce_source_real}" DIRECTORY)
+set(atlas_juce_git "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${juce_parent}" "${GIT_EXECUTABLE}")
 
 if(atlas_juce_patch_set_changed)
   # Every file any old copy or current patch changes, and those a patch creates.
@@ -144,10 +148,10 @@ endif()
 
 foreach(patch ${ATLAS_JUCE_PATCHES})
   get_filename_component(patch_name "${patch}" NAME)
-  execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${patch}"
+  execute_process(COMMAND ${atlas_juce_git} apply --reverse --check "${patch}"
                   WORKING_DIRECTORY "${ATLAS_JUCE_SOURCE}" RESULT_VARIABLE in_place OUTPUT_QUIET ERROR_QUIET)
   if(NOT in_place EQUAL 0)
-    execute_process(COMMAND "${GIT_EXECUTABLE}" apply "${patch}"
+    execute_process(COMMAND ${atlas_juce_git} apply "${patch}"
                     WORKING_DIRECTORY "${ATLAS_JUCE_SOURCE}" RESULT_VARIABLE patch_result ERROR_VARIABLE patch_error)
     if(NOT patch_result EQUAL 0)
       message(FATAL_ERROR "${patch_name} neither applies to JUCE nor is in place: a file it changes was edited "

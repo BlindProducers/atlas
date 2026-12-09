@@ -251,8 +251,9 @@ struct InstrumentManifest {
 juce::File instrumentsDirectory(const juce::File& library_directory);
 InstrumentManifest readInstrumentManifest(const juce::File& folder);
 bool writeInstrumentManifest(const juce::File& folder, const InstrumentManifest& manifest);
-// The folder directly in a library's Multisamples that `file` sits in; none
-// for a file directly in Multisamples or outside it.
+// The folder directly in a library's Multisamples that `file` sits in (in a
+// linked folder of instruments, the folder in that); none for a file
+// directly in either, or outside them.
 juce::File instrumentFolderOf(const juce::File& file, const juce::File& data_directory);
 // The entry file of the instrument with `hash` that Atlas placed in a
 // library, or none; and the same across every library.
@@ -370,7 +371,8 @@ bool takeRelocationResult(Relocation& result);
 int locationGeneration();
 
 // `file`, or where it went with the library: a path that is gone from a folder
-// the library was moved out of and is in the Atlas folder now.
+// the library was moved out of and is in the Atlas folder now, or from a
+// linked Multisamples folder a migration moved as a link.
 juce::File currentPath(const juce::File& file);
 // Where `file` is now when it lies in a folder the library was moved out of
 // (the nearest, if one held another): the same path below the library's
