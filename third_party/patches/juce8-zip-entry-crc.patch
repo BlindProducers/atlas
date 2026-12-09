@@ -1,0 +1,26 @@
+diff --git a/modules/juce_core/zip/juce_ZipFile.cpp b/modules/juce_core/zip/juce_ZipFile.cpp
+index 35f39a4..6499241 100644
+--- a/modules/juce_core/zip/juce_ZipFile.cpp
++++ b/modules/juce_core/zip/juce_ZipFile.cpp
+@@ -56,6 +56,7 @@ struct ZipFile::ZipEntryHolder
+                                                 readUnalignedLittleEndianShort (buffer + 14));
+         compressedSize         = (int64) readUnalignedLittleEndianInt (buffer + 20);
+         entry.uncompressedSize = (int64) readUnalignedLittleEndianInt (buffer + 24);
++        entry.crc32            = (uint32) readUnalignedLittleEndianInt (buffer + 16);
+         streamOffset           = (int64) readUnalignedLittleEndianInt (buffer + 42);
+ 
+         entry.externalFileAttributes = readUnalignedLittleEndianInt (buffer + 38);
+diff --git a/modules/juce_core/zip/juce_ZipFile.h b/modules/juce_core/zip/juce_ZipFile.h
+index e7ebe2c..95f9593 100644
+--- a/modules/juce_core/zip/juce_ZipFile.h
++++ b/modules/juce_core/zip/juce_ZipFile.h
+@@ -109,6 +109,9 @@ public:
+             setuid/setgid/sticky bits.
+         */
+         uint32 externalFileAttributes;
++
++        /** The CRC-32 of the uncompressed data, as the central directory gives it. */
++        uint32 crc32 = 0;
+     };
+ 
+     //==============================================================================

@@ -547,8 +547,9 @@ namespace {
     expect(!other.getParentDirectory().getChildFile("escaped.atp").exists() && !other.getChildFile("escaped.atp").exists(),
            "nothing lands outside the library");
 
-    // A link to a file in the Atlas folder is archived as that file; a link
-    // to a file elsewhere stays out, and a folder link is not followed. A
+    // A link to a file in a library is archived as that file; a link to a
+    // file elsewhere, even the Atlas folder's own errors.txt, stays out, and
+    // a folder link is not followed. A
     // link inside an archive is refused: filing it would merge what it leads
     // to, here a library into itself, deleting its files. Windows makes links
     // only in Developer Mode.
@@ -564,9 +565,11 @@ namespace {
     const File link = other.getSiblingFile(other.getFileName() + " link");
     const File linked = archive.getSiblingFile("Linked.atb");
     if (made_link) {
-      expect(writeLayoutFile(outside.getChildFile("secret.att")) &&
+      expect(writeLayoutFile(outside.getChildFile("secret.att")) && writeLayoutFile(data.getChildFile("errors.txt")) &&
                  File::createSymbolicLink(linked_pack.getChildFile("outside.att"),
                                           outside.getChildFile("secret.att").getFullPathName(), true) &&
+                 File::createSymbolicLink(linked_pack.getChildFile("log.att"),
+                                          data.getChildFile("errors.txt").getFullPathName(), true) &&
                  File::createSymbolicLink(linked_pack.getChildFile("Elsewhere"), outside.getFullPathName(), true),
              "links out of the Atlas folder are made");
       const lib::ArchiveResult linked_written = lib::writeBankArchive(linked_pack, linked_pack_archive);
@@ -576,8 +579,22 @@ namespace {
                  arrived.loadFileAsString() == "Atlas layout test file",
              "a linked file exports as its contents and imports back: " + imported.error.toStdString());
       expect(linked_written.added == 1 && !arrived.getSiblingFile("outside.att").exists() &&
-                 !arrived.getSiblingFile("Elsewhere").exists(),
-             "a link out of the Atlas folder stays out: " + std::to_string(linked_written.added) + " files");
+                 !arrived.getSiblingFile("log.att").exists() && !arrived.getSiblingFile("Elsewhere").exists(),
+             "a link out of the libraries stays out: " + std::to_string(linked_written.added) + " files");
+
+      // A folder link inside a bank dropped at the top of the Atlas folder
+      // goes before the bank is filed: every scan would follow it, here
+      // round in a circle. What it points at stays.
+      const File stray = data.getChildFile("Stray");
+      expect(writeLayoutPreset(stray.getChildFile("Presets/p.atp"), "Alessio") &&
+                 File::createSymbolicLink(stray.getChildFile("Presets/Loop"),
+                                          stray.getChildFile("Presets").getFullPathName(), true),
+             "a stray bank holding a folder link is made");
+      lib::adoptStrayBanks(data);
+      const File filed = data.getChildFile("Third Party/Banks/Stray");
+      expect(filed.getChildFile("p.atp").existsAsFile() && !filed.getChildFile("Loop").isSymbolicLink() &&
+                 !filed.getChildFile("Loop").exists(),
+             "the stray bank is filed without its folder link");
 
       expect(File::createSymbolicLink(link, other.getChildFile("Third Party").getFullPathName(), true),
              "a link to the Third Party library is made");
@@ -628,12 +645,64 @@ namespace {
     const File drafts_archive = lib::childNamed(archive.getParentDirectory(), "~Drafts.atb");
     expect(drafts.isAChildOf(data) && writeLayoutPreset(lib::childNamed(drafts, "~Intro.atp"), "Alessio"),
            "a ~Drafts bank is made");
+    // Saved and exported with the working folder read-only, so that a name
+    // joined to it instead of its own folder fails.
+    const File work = other.getSiblingFile(other.getFileName() + " work");
+    const File previous_work = File::getCurrentWorkingDirectory();
+    expect(work.createDirectory().wasOk() && work.setAsCurrentWorkingDirectory() && work.setReadOnly(true),
+           "a read-only working folder is set");
+    bool saved = false;
+    {
+      SynthPlugin synth;
+      saved = synth.saveToFile(lib::childNamed(drafts, "~Saved"));
+    }
     const lib::ArchiveResult drafts_written = lib::writeBankArchive(drafts, drafts_archive);
+    previous_work.setAsCurrentWorkingDirectory();
+    work.setReadOnly(false);
+    work.deleteRecursively();
+    expect(saved && lib::childNamed(drafts, "~Saved.atp").existsAsFile(), "a preset named ~Saved is saved in its bank");
     imported = lib::importBankArchive(drafts_archive, lib::Library::kThirdParty, other, "Fallback");
+    const File drafts_imported = lib::bankDirectory(lib::Library::kThirdParty, "~Drafts", other);
     expect(drafts_written.ok() && imported.ok() && imported.name == "~Drafts" &&
-               lib::childNamed(lib::bankDirectory(lib::Library::kThirdParty, "~Drafts", other), "~Intro.atp").existsAsFile(),
+               lib::childNamed(drafts_imported, "~Intro.atp").existsAsFile() &&
+               lib::childNamed(drafts_imported, "~Saved.atp").existsAsFile(),
            "a ~Drafts bank exports and imports as itself: " + drafts_written.error.toStdString() + " " +
                imported.error.toStdString());
+
+    // A bank folder an older build named is found again: one imported as
+    // "Pads 2" from "Pads #2" takes the same archive again, and an existing
+    // folder of a name legalName would change is used as it is.
+    expect(other.getChildFile("Third Party/Banks/Pads 2").createDirectory().wasOk() &&
+               other.getChildFile("Third Party/Banks/Why?").createDirectory().wasOk(),
+           "banks an older build and Finder named are made");
+    expect(lib::bankDirectory(lib::Library::kThirdParty, "Pads #2", other) ==
+                   other.getChildFile("Third Party/Banks/Pads 2") &&
+               lib::bankDirectory(lib::Library::kThirdParty, "Why?", other) ==
+                   other.getChildFile("Third Party/Banks/Why?") &&
+               lib::bankDirectory(lib::Library::kThirdParty, "Pads #3", other) ==
+                   other.getChildFile("Third Party/Banks/Pads #3"),
+           "existing bank folders keep their names; a new one takes legalName's");
+
+    // An entry whose bytes do not match its CRC is refused.
+    const File damaged = archive.getSiblingFile("Damaged.atb");
+    {
+      ZipFile::Builder builder;
+      builder.addFile(data.getChildFile("User/Wavetables/Alpha/w.att"), 0, "Damaged/Wavetables/w.att");
+      MemoryOutputStream output;
+      builder.writeToStream(output, nullptr);
+      MemoryBlock block = output.getMemoryBlock();
+      const std::string text = "Atlas layout test file";
+      char* begin = static_cast<char*>(block.getData());
+      char* found = std::search(begin, begin + block.getSize(), text.begin(), text.end());
+      if (found != begin + block.getSize())
+        *found = 'B';
+      expect(found != begin + block.getSize() && damaged.replaceWithData(block.getData(), block.getSize()),
+             "a damaged archive is written");
+    }
+    imported = lib::importBankArchive(damaged, lib::Library::kThirdParty, other, "Damaged");
+    expect(!imported.ok() && imported.error.contains("damaged") &&
+               !other.getChildFile("Third Party/Wavetables/Damaged").exists(),
+           "a damaged archive is refused: " + imported.error.toStdString());
 
     // A pack exports and imports as a pack.
     const File tables_archive = archive.getSiblingFile("Alpha Tables.atb");
@@ -686,8 +755,8 @@ namespace {
     expect(!adopted && adopt_error == "The preset is not valid.",
            "a container preset nested 20000 levels deep is refused: " + adopt_error.toStdString());
 
-    for (const auto& made : { archive, rootless, evil, linked_pack_archive, linked, tilde, drafts_archive, tables_archive,
-                              loose_archive })
+    for (const auto& made : { archive, rootless, evil, linked_pack_archive, linked, tilde, drafts_archive, damaged,
+                              tables_archive, loose_archive })
       made.deleteFile();
     outside.deleteRecursively();
     other.deleteRecursively();
@@ -840,7 +909,15 @@ namespace {
            "a cancelled move leaves the library where it was and nothing beside the new place");
 
     // Copied, as onto another disk: every file and empty folder arrives, the
-    // old folder goes and the records follow.
+    // old folder goes and the records follow. A folder link arrives as a link,
+    // not as copies of what it points at.
+    const File outside = root.getSiblingFile(root.getFileName() + " outside");
+    Cleanup outside_cleanup { outside };
+    const bool made_link = writeLayoutFile(outside.getChildFile("secret.txt")) &&
+                           File::createSymbolicLink(home.getChildFile("User/Samples/Linked"), outside.getFullPathName(), true);
+#if !JUCE_WINDOWS
+    expect(made_link, "a folder link in the library is made");
+#endif
     const int generation = lib::locationGeneration();
     const auto moved = lib::relocate(home, first);
     expect(moved.outcome == Outcome::kMoved && !moved.old_folder_left && !home.exists(),
@@ -848,6 +925,9 @@ namespace {
     expectLayout(first, { preset, sample, "Third Party/Banks" }, "after the copy");
     expect(first.getChildFile(sample).getSize() == 20000 && root.getNumberOfChildFiles(File::findFilesAndDirectories) == 2,
            "the sample arrives whole and no copy folder is left");
+    expect(!made_link || (first.getChildFile("User/Samples/Linked").isSymbolicLink() &&
+                          outside.getChildFile("secret.txt").existsAsFile()),
+           "the folder link arrives as a link and what it points at stays");
     expect(LoadSave::getDataDirectory() == first && LoadSave::getLibraryLocation() == first &&
                lib::locationGeneration() == generation + 1,
            "the config names the new folder");

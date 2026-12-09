@@ -15319,11 +15319,24 @@ void SynthEditor::chooseBankFile() {
 }
 
 void SynthEditor::importBankFile(const File& file) {
-  File data_directory = LoadSave::getDataDirectory();
+  const File data_directory = LoadSave::getDataDirectory();
   data_directory.createDirectory();
+  postPresetActionAnnouncement("Importing bank " + file.getFileNameWithoutExtension(),
+                               AccessibilityHandler::AnnouncementPriority::medium);
+  // Unpacked on a background thread, as a community bank is: a big archive
+  // takes a while.
+  Component::SafePointer<SynthEditor> safe_this(this);
+  runPresetBackgroundTask([safe_this, file, data_directory](const std::shared_ptr<std::atomic<bool>>&) {
+    auto imported = std::make_shared<atlas::library::ImportResult>(atlas::library::importBankArchive(
+        file, atlas::library::Library::kThirdParty, data_directory, file.getFileNameWithoutExtension()));
+    MessageManager::callAsync([safe_this, file, imported] {
+      if (safe_this != nullptr)
+        safe_this->finishBankImport(file, *imported);
+    });
+  });
+}
 
-  const auto imported = atlas::library::importBankArchive(file, atlas::library::Library::kThirdParty, data_directory,
-                                                          file.getFileNameWithoutExtension());
+void SynthEditor::finishBankImport(const File& file, const atlas::library::ImportResult& imported) {
   if (imported.ok()) {
     LoadSave::markPackInstalled(file.getFileNameWithoutExtension().toStdString());
     refreshPresetList();
@@ -15397,8 +15410,9 @@ void SynthEditor::chooseFolderToExport() {
 
 void SynthEditor::chooseBankExportDestination(const File& sourceFolder) {
   const String bank_name = atlas::library::legalName(sourceFolder.getFileName(), "Atlas Bank");
-  const File default_file = File::getSpecialLocation(File::userDesktopDirectory).getChildFile(bank_name)
-                                .withFileExtension(vital::kBankExtension);
+  // Joined with its extension: withFileExtension would cut "Pads v1.2" to "Pads v1".
+  const File default_file = atlas::library::childNamed(File::getSpecialLocation(File::userDesktopDirectory),
+                                                       bank_name + "." + vital::kBankExtension);
   bank_chooser_ = std::make_unique<FileChooser>("Export Atlas bank", default_file,
                                                 String("*.") + vital::kBankExtension);
   launchFileChooser(*bank_chooser_, FileBrowserComponent::saveMode | FileBrowserComponent::canSelectFiles |

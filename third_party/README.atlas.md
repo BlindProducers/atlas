@@ -88,6 +88,16 @@ Fetched by default, needed to build Atlas:
     overflow the stack or fill memory. `setParseLimits` caps nesting depth,
     elements and attributes, and stops DTD entity expansion. Only the
     DecentSampler parser sets it; other XML parses as before.
+  - `juce8-literal-tilde-child.patch`: off Windows, `File::getChildFile`
+    read a child name starting with `~` as a home folder (`~Intro.atp` as
+    the home of a user called `Intro.atp`). `getSiblingFile`,
+    `withFileExtension`, `getNonexistentChildFile` and `TemporaryFile` go
+    through it, so a preset or bank named `~Intro` could not be saved or
+    exported. Only a name starting with the separator is absolute now, as
+    on Windows. `File ("~/x")` still expands a full path.
+  - `juce8-zip-entry-crc.patch`: `ZipFile::ZipEntry` gains `crc32`, read
+    from the central directory, so Atlas's bank import can check each
+    entry it unpacks.
 - `nlohmann_json/`: nlohmann json 3.1.2 (MIT), from the release-tracking
   repository https://github.com/ArthurSonzogni/nlohmann_json_cmake_fetchcontent,
   which carries only the released header (`include/nlohmann/json.hpp`, the

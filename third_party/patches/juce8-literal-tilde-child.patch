@@ -1,0 +1,21 @@
+diff --git a/modules/juce_core/files/juce_File.cpp b/modules/juce_core/files/juce_File.cpp
+index 2d9409d..59dbbdd 100644
+--- a/modules/juce_core/files/juce_File.cpp
++++ b/modules/juce_core/files/juce_File.cpp
+@@ -433,8 +433,16 @@ File File::getChildFile (StringRef relativePath) const
+ {
+     auto r = relativePath.text;
+ 
++   #if JUCE_WINDOWS
+     if (isAbsolutePath (r))
+         return File (String (r));
++   #else
++    // Atlas: a child name starting with '~' is a name, as on Windows, not a
++    // home folder. The File (String) constructor still expands a full path
++    // starting with '~'.
++    if (*r == getSeparatorChar())
++        return File (String (r));
++   #endif
+ 
+    #if JUCE_WINDOWS
+     if (r.indexOf ((juce_wchar) '/') >= 0)

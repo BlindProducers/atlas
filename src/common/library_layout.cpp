@@ -8,6 +8,7 @@
 #include "synth_constants.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -100,11 +101,44 @@ namespace {
 #endif
   }
 
-  // The file a link leads to when it is a regular file inside `real_folder`
-  // (a real path); none otherwise.
-  juce::File linkedFileIn(const juce::File& link, const juce::File& real_folder) {
+  // Whether `file` lies in a library's kind folder (Banks, Wavetables and
+  // the rest) below `data_directory`, with no hidden folder on the way: not
+  // the Atlas folder's own files (errors.txt, Migration.txt, the preset
+  // index, Downloads.json) or a staging folder.
+  bool isInKindFolder(const juce::File& file, const juce::File& data_directory) {
+    if (!file.isAChildOf(data_directory))
+      return false;
+    const juce::StringArray parts = pathParts(file, data_directory);
+    Library library;
+    Kind kind;
+    if (parts.size() < 3 || !libraryFromName(parts[0], library) || !kindFromFolderName(parts[1], kind) ||
+        parts[1] != kindFolderName(kind))
+      return false;
+    for (const auto& part : parts) {
+      if (isHiddenName(part))
+        return false;
+    }
+    return true;
+  }
+
+  // The file a link leads to when it is a regular file in a library's kind
+  // folder (`real_data_directory` is the Atlas folder's real path); none
+  // otherwise. Each link on the way is read as text first and must name a
+  // path in the Atlas folder, so realpath never reaches a path elsewhere,
+  // which under /net would mount a server.
+  juce::File linkedFileIn(const juce::File& link, const juce::File& data_directory,
+                          const juce::File& real_data_directory) {
+#if !JUCE_WINDOWS
+    juce::File hop = link;
+    for (int i = 0; i < 8 && hop.isSymbolicLink(); ++i) {
+      const juce::String target = hop.getNativeLinkedTarget();
+      hop = juce::File(target.startsWithChar('/') ? target : hop.getParentDirectory().getFullPathName() + "/" + target);
+      if (!hop.isAChildOf(data_directory) && !hop.isAChildOf(real_data_directory))
+        return {};
+    }
+#endif
     const juce::File target = realPath(link);
-    if (target == juce::File() || !target.isAChildOf(real_folder))
+    if (target == juce::File() || !isInKindFolder(target, real_data_directory))
       return {};
 #if JUCE_WINDOWS
     return target.existsAsFile() ? target : juce::File();
@@ -127,14 +161,36 @@ namespace {
     return candidate;
   }
 
-  // A relative path read from a preset or a manifest, below `folder`; none
-  // when it is absolute or leads out of it. getChildFile takes what follows
-  // a leading "./" literally, so a name starting with '~' is a name.
+  // A relative path read from an archive, preset or manifest, below
+  // `folder`, by the rule instrument files follow: none when it is absolute,
+  // names a drive or has a ".." part.
   juce::File fileBelow(const juce::File& folder, const juce::String& relative) {
-    if (relative.isEmpty() || (juce::File::isAbsolutePath(relative) && !relative.startsWithChar('~')))
-      return {};
-    const juce::File file = folder.getChildFile("./" + relative);
-    return file.isAChildOf(folder) ? file : juce::File();
+    return vital::multisample::container::fileBelow(folder, relative.toStdString());
+  }
+
+  // legalName as builds before 2.1 had it: createLegalFileName also took
+  // out # @ , ; ^ and cut a name at 128 characters.
+  juce::String olderLegalName(const juce::String& name, const juce::String& fallback) {
+    return legalName(juce::File::createLegalFileName(name.trim()), fallback);
+  }
+
+  // A name that is one folder below another, as it is: not hidden, no
+  // separator, neither "." nor "..".
+  bool isPlainName(const juce::String& name) {
+    return name.isNotEmpty() && !name.startsWithChar('.') && !name.containsAnyOf("/\\") && name.trim() == name;
+  }
+
+  // The folder for `name` in `kind_directory`: one already there of that
+  // exact name, of legalName's, or of the name an older build gave it, so
+  // nothing on disk is renamed; else legalName's, to be made.
+  juce::File namedFolder(const juce::File& kind_directory, const juce::String& name, const juce::String& fallback) {
+    if (isPlainName(name) && childNamed(kind_directory, name).isDirectory())
+      return childNamed(kind_directory, name);
+    const juce::File legal = childNamed(kind_directory, legalName(name, fallback));
+    if (legal.isDirectory())
+      return legal;
+    const juce::File older = childNamed(kind_directory, olderLegalName(name, fallback));
+    return older.isDirectory() ? older : legal;
   }
 
   // Everything under `from` goes to `to`, merging folders that are both
@@ -234,7 +290,8 @@ namespace {
       if (!archives.isDirectory())
         continue;
       juce::Array<juce::File> found;
-      archives.findChildFiles(found, juce::File::findFiles | juce::File::ignoreHiddenFiles, true, vital::kBankExtensionsList);
+      archives.findChildFiles(found, juce::File::findFiles | juce::File::ignoreHiddenFiles, true, vital::kBankExtensionsList,
+                              juce::File::FollowSymlinks::no);
       for (const auto& archive : found) {
         if (archive.getFileNameWithoutExtension().equalsIgnoreCase(name))
           return true;
@@ -405,6 +462,23 @@ namespace {
       if (mergeMove(from, to, moves, problems, importing, &result.replaced) && moves.size() > before && !importing)
         lines.add("Moved " + from.getRelativePathFrom(data_directory) + " to " + to.getRelativePathFrom(data_directory));
     };
+    // A folder link below the top would come along into the library, where
+    // every scan follows it, and two pointing back up never end. Only the
+    // link goes; what it points at stays.
+    for (const auto& child : contentOf(root)) {
+      if (child.isSymbolicLink() || !child.isDirectory())
+        continue;
+      juce::Array<juce::File> folders;
+      child.findChildFiles(folders, juce::File::findDirectories, true, "*", juce::File::FollowSymlinks::no);
+      for (const auto& folder : folders) {
+        if (!folder.isSymbolicLink())
+          continue;
+        if (folder.deleteFile())
+          lines.add("Removed the folder link " + folder.getRelativePathFrom(data_directory));
+        else
+          problems.add("Could not remove the folder link " + folder.getFullPathName());
+      }
+    }
     const juce::File bank = bankDirectory(library, name, data_directory);
     for (const auto& child : contentOf(root)) {
       Kind kind;
@@ -458,6 +532,7 @@ namespace {
   // Party, or Community when its archive was downloaded from there.
   void moveStrayBanks(const juce::File& data_directory, std::vector<Move>& moves, juce::StringArray& lines,
                       juce::StringArray& problems) {
+    juce::String logged;
     for (const auto& folder : contentOf(data_directory, juce::File::findDirectories)) {
       Library library;
       if (libraryFromName(folder.getFileName(), library) || !hasKindFolders(folder))
@@ -469,10 +544,22 @@ namespace {
       Dissolved dissolved;
       dissolve(folder, folder.getFileName(), target, data_directory, false, false, moves, folder_lines, folder_problems,
                dissolved);
-      // A folder left with only what cannot move (a link where its target's
-      // name is taken) comes back at every scan: logged once, when it moved.
-      if (moves.size() == before)
+      if (moves.size() == before) {
+        // A folder left with only what cannot move (a link where its
+        // target's name is taken) comes back at every scan: its problems
+        // are logged once.
+        if (logged.isEmpty())
+          logged = migrationLogFile(data_directory).loadFileAsString();
+        for (const auto& problem : folder_problems) {
+          if (!logged.contains("Problem: " + problem))
+            problems.add(problem);
+        }
+        for (const auto& line : folder_lines) {
+          if (line.startsWith("Removed the folder link"))
+            lines.add(line);
+        }
         continue;
+      }
       lines.add("Filed " + folder.getFileName() + " into " + libraryName(target));
       lines.addArray(folder_lines);
       problems.addArray(folder_problems);
@@ -571,11 +658,11 @@ juce::File kindDirectory(Library library, Kind kind, const juce::File& data_dire
 }
 
 juce::File bankDirectory(Library library, const juce::String& bank, const juce::File& data_directory) {
-  return childNamed(kindDirectory(library, Kind::kPresets, data_directory), legalName(bank, kDefaultBankFallback));
+  return namedFolder(kindDirectory(library, Kind::kPresets, data_directory), bank, kDefaultBankFallback);
 }
 
 juce::File packDirectory(Library library, Kind kind, const juce::String& pack, const juce::File& data_directory) {
-  return childNamed(kindDirectory(library, kind, data_directory), legalName(pack, "Pack"));
+  return namedFolder(kindDirectory(library, kind, data_directory), pack, "Pack");
 }
 
 std::vector<juce::File> bankFolders(Library library, const juce::File& data_directory) {
@@ -876,6 +963,65 @@ juce::String archiveBankName(juce::ZipFile& zip) {
   return top;
 }
 
+namespace {
+  // More entries than any bank has; each one is a file to create.
+  constexpr int kMaxArchiveEntries = 100000;
+
+  juce::uint32 crc32Of(juce::uint32 crc, const char* data, size_t size) {
+    static const std::array<juce::uint32, 256> table = [] {
+      std::array<juce::uint32, 256> values {};
+      for (juce::uint32 i = 0; i < 256; ++i) {
+        juce::uint32 value = i;
+        for (int bit = 0; bit < 8; ++bit)
+          value = (value & 1) != 0 ? 0xEDB88320u ^ (value >> 1) : value >> 1;
+        values[i] = value;
+      }
+      return values;
+    }();
+    crc = ~crc;
+    for (size_t i = 0; i < size; ++i)
+      crc = table[(crc ^ static_cast<juce::uint8>(data[i])) & 0xff] ^ (crc >> 8);
+    return ~crc;
+  }
+
+  // A part of an entry's path as the disk takes it: on Windows a device name
+  // (COM1, NUL) gets an underscore, as legalName gives it.
+  juce::String diskName(const juce::String& part) {
+    return atlas::community::systemFileName(part);
+  }
+
+  // Unpacks entry `index` to `destination`, never past the size the central
+  // directory lists, and checks that size and the CRC-32. The error, or
+  // nothing once it is unpacked.
+  juce::String unpackEntry(juce::ZipFile& zip, int index, const juce::File& destination) {
+    const juce::ZipFile::ZipEntry& entry = *zip.getEntry(index);
+    const juce::String failed = "Could not unpack " + entry.filename;
+    std::unique_ptr<juce::InputStream> in(zip.createStreamForEntry(index));
+    if (in == nullptr || !destination.getParentDirectory().createDirectory().wasOk() || !destination.deleteFile())
+      return failed;
+    juce::FileOutputStream out(destination);
+    if (!out.openedOk())
+      return failed;
+    std::vector<char> buffer(1 << 16);
+    juce::int64 written = 0;
+    juce::uint32 crc = 0;
+    for (int read; (read = in->read(buffer.data(), static_cast<int>(buffer.size()))) > 0;) {
+      written += read;
+      if (written > entry.uncompressedSize)
+        return "The bank file is damaged: " + entry.filename;
+      crc = crc32Of(crc, buffer.data(), static_cast<size_t>(read));
+      if (!out.write(buffer.data(), static_cast<size_t>(read)))
+        return failed;
+    }
+    out.flush();
+    if (!out.getStatus().wasOk())
+      return failed;
+    if (written != entry.uncompressedSize || crc != entry.crc32)
+      return "The bank file is damaged: " + entry.filename;
+    return {};
+  }
+}
+
 ImportResult importBankArchive(const juce::File& archive, Library library, const juce::File& data_directory,
                                const juce::String& fallback_name) {
   ImportResult result;
@@ -889,6 +1035,18 @@ ImportResult importBankArchive(const juce::File& archive, Library library, const
     result.error = "The bank file holds no files";
     return result;
   }
+  juce::int64 total = 0;
+  for (int i = 0; i < zip.getNumEntries(); ++i)
+    total += zip.getEntry(i)->uncompressedSize;
+  if (zip.getNumEntries() > kMaxArchiveEntries || total > kMaxArchiveBytes) {
+    result.error = "The bank file is too big to import";
+    return result;
+  }
+  const juce::int64 free_bytes = data_directory.getBytesFreeOnVolume();
+  if (free_bytes > 0 && total > free_bytes) {
+    result.error = "Not enough free space. The bank takes " + juce::File::descriptionOfSizeInBytes(total);
+    return result;
+  }
 
   // Unpacked beside the libraries first, so that filing it is a rename.
   const juce::File staging = data_directory.getChildFile(".Atlas import " + juce::Uuid().toString());
@@ -898,13 +1056,17 @@ ImportResult importBankArchive(const juce::File& archive, Library library, const
   }
   for (int i = 0; i < zip.getNumEntries(); ++i) {
     bool skip = false;
-    const juce::StringArray parts = entryParts(*zip.getEntry(i), skip);
+    juce::StringArray parts = entryParts(*zip.getEntry(i), skip);
     if (skip)
       continue;
     const juce::ZipFile::ZipEntry& entry = *zip.getEntry(i);
-    // Unpacked by hand: uncompressEntry joins with getChildFile, which reads
-    // a first part starting with '~' as a home folder.
-    const juce::File destination = fileBelow(staging, parts.joinIntoString("/"));
+    bool named = true;
+    for (auto& part : parts) {
+      part = diskName(part);
+      named = named && part.isNotEmpty();
+    }
+    // Unpacked by hand, to check each entry's size and CRC.
+    const juce::File destination = named ? fileBelow(staging, parts.joinIntoString("/")) : juce::File();
     if (destination == juce::File()) {
       result.error = "The bank file holds an entry outside its folder: " + entry.filename;
       staging.deleteRecursively();
@@ -916,19 +1078,9 @@ ImportResult importBankArchive(const juce::File& archive, Library library, const
       staging.deleteRecursively();
       return result;
     }
-    std::unique_ptr<juce::InputStream> in(zip.createStreamForEntry(i));
-    bool unpacked = in != nullptr && destination.getParentDirectory().createDirectory().wasOk() &&
-                    destination.deleteFile();
-    if (unpacked) {
-      juce::FileOutputStream out(destination);
-      if (out.openedOk()) {
-        out.writeFromInputStream(*in, -1);
-        out.flush();
-      }
-      unpacked = out.getStatus().wasOk();
-    }
-    if (!unpacked) {
-      result.error = "Could not unpack " + entry.filename;
+    const juce::String unpack_error = unpackEntry(zip, i, destination);
+    if (unpack_error.isNotEmpty()) {
+      result.error = unpack_error;
       staging.deleteRecursively();
       return result;
     }
@@ -942,7 +1094,7 @@ ImportResult importBankArchive(const juce::File& archive, Library library, const
   }
 
   const juce::String top = archiveBankName(zip);
-  const juce::File root = top.isNotEmpty() ? childNamed(staging, top) : staging;
+  const juce::File root = top.isNotEmpty() ? childNamed(staging, diskName(top)) : staging;
   result.name = legalName(top.isNotEmpty() ? top : fallback_name, "Imported bank");
   std::vector<Move> moves;
   juce::StringArray lines, problems;
@@ -1038,14 +1190,14 @@ ArchiveResult writeBankArchive(const juce::File& source, const juce::File& desti
   }
   const juce::String bank_name = legalName(destination.getFileNameWithoutExtension(), "Atlas Bank");
   const juce::File data_directory = LoadSave::getDataDirectory();
-  // A link goes as the file it leads to when that is a file in the Atlas
-  // folder (addFile would store the link, which no import takes); any other
-  // link stays out, so an archive never carries a file from elsewhere.
+  // A link goes as the file it leads to when that is a file in a library's
+  // kind folder (addFile would store the link, which no import takes); any
+  // other link stays out, so an archive never carries a file from elsewhere.
   const juce::File real_data_directory = realPath(data_directory);
   juce::ZipFile::Builder zip;
   juce::int64 total_bytes = 0;
   auto add = [&](const juce::File& file, const juce::String& stored_path) {
-    const juce::File content = file.isSymbolicLink() ? linkedFileIn(file, real_data_directory) : file;
+    const juce::File content = file.isSymbolicLink() ? linkedFileIn(file, data_directory, real_data_directory) : file;
     if (content == juce::File())
       return;
     // A preset goes without the paths on this computer it may name; one
@@ -1506,11 +1658,13 @@ namespace {
     std::map<juce::String, Stamp> copied;
     for (int pass = 0; pass < kMaxCopyPasses; ++pass) {
       juce::Array<juce::File> entries;
-      from.findChildFiles(entries, juce::File::findFilesAndDirectories, true, "*", juce::File::FollowSymlinks::noCycles);
+      // A link is copied as a link, as a rename on one disk keeps it: never
+      // what it points at, which may be anywhere.
+      from.findChildFiles(entries, juce::File::findFilesAndDirectories, true, "*", juce::File::FollowSymlinks::no);
       juce::int64 total = 0;
       if (pass == 0) {
         for (const auto& entry : entries) {
-          if (!entry.isDirectory())
+          if (!entry.isSymbolicLink() && !entry.isDirectory())
             total += entry.getSize();
         }
         const juce::int64 free_bytes = staging.getBytesFreeOnVolume();
@@ -1526,6 +1680,13 @@ namespace {
       for (const auto& entry : entries) {
         const juce::String relative = entry.getRelativePathFrom(from);
         const juce::File target = childNamed(staging, relative);
+        if (entry.isSymbolicLink()) {
+          // Left out where the system makes no links (Windows outside
+          // Developer Mode): what it points at is still where it was.
+          if (!target.isSymbolicLink() && target.getParentDirectory().createDirectory())
+            juce::File::createSymbolicLink(target, entry.getNativeLinkedTarget(), false);
+          continue;
+        }
         if (entry.isDirectory()) {
           if (!target.isDirectory() && !target.createDirectory()) {
             error = "Could not create " + target.getFullPathName();
