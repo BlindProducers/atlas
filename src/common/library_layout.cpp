@@ -19,6 +19,7 @@
 #if JUCE_WINDOWS
 #include <filesystem>
 #include <process.h>
+#include "windows_files.h"
 #else
 #include <cerrno>
 #include <climits>
@@ -139,9 +140,11 @@ namespace {
     // them moves a link as it is.
     bool sameVolume(const juce::File& a, const juce::File& b) {
 #if JUCE_WINDOWS
-      // The serial of the volume each real path's drive or share names.
-      const int serial_a = realPath(a).getVolumeSerialNumber();
-      return serial_a != 0 && serial_a == realPath(b).getVolumeSerialNumber();
+      const juce::File real_a = realPath(a);
+      const juce::File real_b = realPath(b);
+      return real_a != juce::File() && real_b != juce::File() &&
+             atlas::windows_files::sameVolume(real_a.getFullPathName().toWideCharPointer(),
+                                              real_b.getFullPathName().toWideCharPointer());
 #else
       struct stat info_a, info_b;
       return stat(a.getFullPathName().toRawUTF8(), &info_a) == 0 && stat(b.getFullPathName().toRawUTF8(), &info_b) == 0 &&
@@ -333,6 +336,13 @@ namespace {
       filing.problems.add(text);
       return false;
     };
+    // A link only renames; without a stop (the message thread) nothing is
+    // copied onto another disk, which moveFileTo does for a file.
+    auto otherDisk = [&from, &to] { return !links::sameVolume(from.getParentDirectory(), to.getParentDirectory()); };
+    auto leftOnItsDisk = [&] {
+      return problem("Left " + from.getFullPathName() + " where it is: " + to.getParentDirectory().getFullPathName() +
+                     " is on another disk");
+    };
     const juce::String refusal = links::writeRefusal(to, filing.data_directory, false);
     if (refusal.isNotEmpty())
       return problem("Left " + from.getFullPathName() + " where it is. " + refusal);
@@ -343,9 +353,8 @@ namespace {
     if (!to.exists()) {
       if (!to.getParentDirectory().createDirectory())
         return problem("Could not create " + to.getParentDirectory().getFullPathName());
-      if (link && !links::sameVolume(from.getParentDirectory(), to.getParentDirectory()))
-        return problem("Left the link " + from.getFullPathName() + " where it is: " +
-                       to.getParentDirectory().getFullPathName() + " is on another disk");
+      if ((link || !filing.stop) && otherDisk())
+        return leftOnItsDisk();
       if (from.moveFileTo(to)) {
         filing.moves.push_back({ from, to });
         return true;
@@ -357,6 +366,8 @@ namespace {
         return mergeMove(from, to, filing);
       return problem("Could not move " + from.getFullPathName() + " to " + to.getFullPathName());
     }
+    if (!filing.stop && otherDisk())
+      return leftOnItsDisk();
     if (from.isDirectory() && to.isDirectory()) {
       bool ok = true;
       for (const auto& child : contentOf(from)) {
@@ -650,13 +661,12 @@ namespace {
   }
 
   // Whether the process that listed a folder may still be making it: never
-  // this one, whose sweep runs before its jobs; a running one, where the
-  // system tells (not on Windows).
+  // this one, whose sweep runs before its jobs; one still running.
   bool mayBeRunning(int pid) {
     if (pid == processId())
       return false;
 #if JUCE_WINDOWS
-    return true;
+    return pid > 0 && atlas::windows_files::processMayBeRunning(static_cast<unsigned long>(pid));
 #else
     return pid > 0 && (kill(pid, 0) == 0 || errno == EPERM);
 #endif
@@ -2404,7 +2414,7 @@ namespace {
       juce::int64 total = 0;
       if (pass == 0) {
         for (const auto& entry : entries) {
-          if (!entry.isSymbolicLink() && !entry.isDirectory())
+          if (!entry.isSymbolicLink() && !entry.isDirectory() && !staysBehind(entry.getRelativePathFrom(from)))
             total += entry.getSize();
         }
         const juce::int64 free_bytes = staging.getBytesFreeOnVolume();
@@ -2536,7 +2546,9 @@ namespace {
     // `to` holds hidden files at most. Across volumes, or with a file of the
     // library open on Windows, the rename is refused and the library is
     // copied instead, which stops at a link rather than make it again there.
-    const bool same_volume = !copiesForTesting().load() && links::sameVolume(from, to.getParentDirectory());
+    // Judged where the rename acts: on `from` itself when it is a link.
+    const bool same_volume =
+        !copiesForTesting().load() && links::sameVolume(from.getParentDirectory(), to.getParentDirectory());
     if (!same_volume) {
       const juce::StringArray linked = links::linksIn(from);
       if (!linked.isEmpty())
@@ -2545,7 +2557,7 @@ namespace {
     if (to.isDirectory())
       to.deleteRecursively();
     if (copiesForTesting().load() || !from.moveFileTo(to)) {
-      if (same_volume && links::holdsLink(from))
+      if (same_volume && (from.isSymbolicLink() || links::holdsLink(from)))
         return fail("Could not rename the library. Close the files open in it, then try again.");
       const juce::File staging = to.getSiblingFile(kMoveFolderPrefix + juce::Uuid().toString());
       recordJobFolder(staging, from);
@@ -2640,9 +2652,11 @@ namespace {
     for (const auto& entry : juce::RangedDirectoryIterator(result.from, true, "*", juce::File::findFiles,
                                                            juce::File::FollowSymlinks::no)) {
       const juce::File& file = entry.getFile();
-      if (!file.isSymbolicLink() && isHiddenName(file.getFileName()))
+      const juce::String relative = file.getRelativePathFrom(result.from);
+      // Atlas's own leftovers were not copied: they go with the old folder.
+      if (!file.isSymbolicLink() && (isHiddenName(file.getFileName()) || staysBehind(relative)))
         continue;
-      const auto found = copied.find(file.getRelativePathFrom(result.from));
+      const auto found = copied.find(relative);
       if (file.isSymbolicLink() || found == copied.end() || !(found->second == Stamp(file)))
         return leave(result.from);
     }

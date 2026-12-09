@@ -421,6 +421,9 @@ target_sources(Atlas PRIVATE
   # its own so that Security.h (Carbon's Component) and <windows.h> never
   # meet JUCE's names in the unity files.
   src/common/credential_store.cpp
+  # Volume roots and process checks for the library on Windows, kept apart
+  # for the same reason.
+  src/common/windows_files.cpp
   src/unity_build/common.cpp
   src/unity_build/synthesis.cpp
   src/unity_build/plugin.cpp)
