@@ -1356,9 +1356,14 @@ namespace {
     text = text.trim().removeCharacters("\\/:*?\"<>|");
     while (text.contains(".."))
       text = text.replace("..", ".");
+#if !JUCE_WINDOWS
+    // As legalName does: getChildFile and getSiblingFile read a name starting
+    // with '~' as a home folder, outside the preset's folder.
+    text = text.trimCharactersAtStart("~ ");
     if (text.isEmpty())
-      text = fallback;
-    return text;
+      return fallback.trimCharactersAtStart("~ ");
+#endif
+    return text.isNotEmpty() ? text : fallback;
   }
 
   File presetCategoryDirectory(File base, String category) {
@@ -1367,11 +1372,6 @@ namespace {
     parts.addTokens(category, "/", "");
     for (auto part : parts) {
       part = sanitizePresetPathPart(part, "");
-#if !JUCE_WINDOWS
-      // As legalName does: getChildFile reads a part starting with '~' as a
-      // home folder. Every other part is a name inside the bank's folder.
-      part = part.trimCharactersAtStart("~ ");
-#endif
       if (part.isNotEmpty() && part != ".")
         base = base.getChildFile(part);
     }
