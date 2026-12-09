@@ -302,6 +302,8 @@ namespace {
     file("User/IDK/Multisamples/Piano/p.sfz");
     file("User/Serum/Wavetables/Bass/w.wav");
     file("User/Serum/Samples/s.wav");
+    const bool drums_link = File::createSymbolicLink(data.getChildFile("User/Serum/Samples/Drums"),
+                                                     data.getChildFile("Factory/Atlas/Samples").getFullPathName(), true);
     preset("User/Default.atp", "");
     preset("Third Party/VR/Presets/v.atp", "VR");
     file("Third Party/VR/Wavetables/t.wav");
@@ -342,6 +344,8 @@ namespace {
     expect(LoadSave::getFavoritesJson().count(
                data.getChildFile("User/Banks/JayLadder/a.atp").getFullPathName().toStdString()) == 1,
            "the favourite follows its preset");
+    expect(!drums_link || data.getChildFile("User/Samples/Serum/Drums").isSymbolicLink(),
+           "the user's own folder link moves with its folder, as a link");
     expect(migrationLog(data).contains("Moved User/Serum/Wavetables to User/Wavetables/Serum"),
            "the log appends to the earlier one");
     expect(lib::bankNames(lib::Library::kUser, data) == StringArray { "IDK", "JayLadder" },
@@ -584,14 +588,17 @@ namespace {
              "a link out of the libraries stays out: " + std::to_string(linked_written.added) + " files, " +
                  std::to_string(linked_written.left_out) + " left out");
       const File own_pack = data.getChildFile("User/Wavetables/Own");
-      expect(own_pack.createDirectory() &&
+      expect(own_pack.createDirectory() && outside.getChildFile("notes.txt").replaceWithText("private") &&
                  File::createSymbolicLink(own_pack.getChildFile("outside.att"),
                                           outside.getChildFile("secret.att").getFullPathName(), true) &&
+                 File::createSymbolicLink(own_pack.getChildFile("notes.att"),
+                                          outside.getChildFile("notes.txt").getFullPathName(), true) &&
                  File::createSymbolicLink(own_pack.getChildFile("Elsewhere"), outside.getFullPathName(), true),
              "links in the User library are made");
       const lib::ArchiveResult own_written = lib::writeBankArchive(own_pack, archive.getSiblingFile("Own.atb"));
-      expect(own_written.ok() && own_written.added == 2 && own_written.left_out == 0,
-             "the User library's own links are followed: " + std::to_string(own_written.added) + " files");
+      expect(own_written.ok() && own_written.added == 2 && own_written.left_out == 2,
+             "the User library's own links are followed to Atlas files only: " +
+                 std::to_string(own_written.added) + " files, " + std::to_string(own_written.left_out) + " left out");
       own_pack.deleteRecursively();
       archive.getSiblingFile("Own.atb").deleteFile();
 
@@ -599,11 +606,24 @@ namespace {
       // stays where it is while the rest is filed: every scan would follow
       // it, here round in a circle.
       const File stray = data.getChildFile("Stray");
+      const File linked_bank = data.getChildFile("Linked bank");
       expect(writeLayoutPreset(stray.getChildFile("Presets/p.atp"), "Alessio") &&
                  File::createSymbolicLink(stray.getChildFile("Presets/Loop"),
-                                          stray.getChildFile("Presets").getFullPathName(), true),
-             "a stray bank holding a folder link is made");
+                                          stray.getChildFile("Presets").getFullPathName(), true) &&
+                 File::createSymbolicLink(stray.getChildFile("Presets/Gone.atp"),
+                                          outside.getChildFile("missing.atp").getFullPathName(), true) &&
+                 File::createSymbolicLink(stray.getChildFile("Presets/Secret.atp"),
+                                          outside.getChildFile("secret.att").getFullPathName(), true) &&
+                 writeLayoutPreset(outside.getChildFile("Bank/Presets/o.atp"), "Alessio") &&
+                 File::createSymbolicLink(linked_bank, outside.getChildFile("Bank").getFullPathName(), true),
+             "a stray bank holding links, and a linked bank folder, are made");
       lib::adoptStrayBanks(data);
+      expect(stray.getChildFile("Presets/Gone.atp").isSymbolicLink() &&
+                 stray.getChildFile("Presets/Secret.atp").isSymbolicLink() &&
+                 outside.getChildFile("Bank/Presets/o.atp").existsAsFile() && linked_bank.isSymbolicLink() &&
+                 !data.getChildFile("Third Party/Banks/Linked bank").exists(),
+             "dangling and file links stay, and a linked bank folder is not filed");
+      linked_bank.deleteFile();
       const File filed = data.getChildFile("Third Party/Banks/Stray");
       expect(filed.getChildFile("p.atp").existsAsFile() && !filed.getChildFile("Loop").isSymbolicLink() &&
                  !filed.getChildFile("Loop").exists() && stray.getChildFile("Presets/Loop").isSymbolicLink(),
@@ -624,9 +644,49 @@ namespace {
       expect(imported.ok() && imported.skipped_links == 1 && !other.getChildFile("Third Party/Banks/Linked").exists() &&
                  other.getChildFile("Third Party/Wavetables/Linked/w.att").existsAsFile(),
              "an archive's link is skipped and the rest imported: " + imported.error.toStdString());
+
+      // Filing never goes through a link already in the library.
+      const File through = other.getChildFile("Third Party/Banks/Through");
+      const File through_archive = archive.getSiblingFile("Through.atb");
+      {
+        ZipFile::Builder builder;
+        builder.addFile(bank.getChildFile("b.atp"), 9, "Through/Presets/t.atp");
+        FileOutputStream output(through_archive);
+        expect(output.openedOk() && builder.writeToStream(output, nullptr) &&
+                   File::createSymbolicLink(through, outside.getFullPathName(), true),
+               "a bank folder linked out of the library is made");
+      }
+      imported = lib::importBankArchive(through_archive, lib::Library::kThirdParty, other, "Through");
+      expect(!imported.ok() && !outside.getChildFile("t.atp").exists() && through.isSymbolicLink(),
+             "nothing is filed through a link in the library");
+      through.deleteFile();
+      through_archive.deleteFile();
       expectLayout(other, { "Third Party/Banks/Alpha/Bass/a.atp", "Third Party/Wavetables/Alpha/w.att" },
                    "after the archive with a link");
     }
+
+    // Two entries for one file refuse the archive: one would replace the other.
+    const File twice = archive.getSiblingFile("Twice.atb");
+    {
+      ZipFile::Builder builder;
+      builder.addFile(bank.getChildFile("b.atp"), 9, "Twice/Presets/t.atp");
+      builder.addFile(bank.getChildFile("b.atp"), 9, "Twice/Presets/t.atp");
+      FileOutputStream output(twice);
+      expect(output.openedOk() && builder.writeToStream(output, nullptr), "an archive naming one file twice is written");
+    }
+    imported = lib::importBankArchive(twice, lib::Library::kThirdParty, other, "Twice");
+    expect(imported.error.contains("two files at one path") && !other.getChildFile("Third Party/Banks/Twice").exists(),
+           "an archive naming one file twice is refused: " + imported.error.toStdString());
+
+    // Import bank runs on the process's own thread, and its result waits.
+    expect(lib::startImport(twice, other) == lib::ImportStart::kStarted, "an Import bank starts");
+    lib::FinishedImport finished;
+    for (int waits = 0; waits < 500 && !lib::takeImportResult(finished); ++waits)
+      Thread::sleep(10);
+    expect(finished.archive == twice && finished.result.error.contains("two files") &&
+               other.getChildFile("errors.txt").loadFileAsString().contains("two files at one path"),
+           "its result waits for an editor, and the failure is logged");
+    twice.deleteFile();
 
     // Names starting with ~ below the bank's folder are names like any other,
     // never the home folder, also when a second import numbers a loose

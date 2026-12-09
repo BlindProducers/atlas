@@ -879,6 +879,8 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     void chooseBankFile();
     void importBankFile(const File& file);
     void finishBankImport(const File& file, const atlas::library::ImportResult& imported);
+    void pollBankImport();
+    void finishBankExport(const File& destination, const atlas::library::ArchiveResult& result);
     // Export bank: a menu of every bank in every library, then Other folder,
     // then where to write the archive.
     void chooseBankToExport();

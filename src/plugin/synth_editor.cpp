@@ -13513,6 +13513,12 @@ void SynthEditor::downloadCommunityBank(const PresetBrowserItem& item) {
       return;
     }
   }
+  // The library stays where it is from here until the bank is filed: a move
+  // waits, and one running now keeps the bank from starting.
+  if (!atlas::library::beginImport()) {
+    postPresetActionAnnouncement("The library is being moved", AccessibilityHandler::AnnouncementPriority::high);
+    return;
+  }
   data_directory.createDirectory();
   const auto& download = beginCommunityDownload(key, name, fetch ? item.file_size : -1);
   const int generation = download.generation;
@@ -13532,6 +13538,9 @@ void SynthEditor::downloadCommunityBank(const PresetBrowserItem& item) {
   const int64 size = item.file_size;
   runPresetBackgroundTask([safe_this, file, name, url, sha256, size, fetch, data_directory, generation, download_cancelled,
                            progress](const std::shared_ptr<std::atomic<bool>>& cancelled) {
+    struct ImportGate {
+      ~ImportGate() { atlas::library::endImport(); }
+    } gate;
     String error;
     if (fetch)
       error = atlas::community::downloadFile(URL(url), file, sha256, size, cancelled.get(), progress);
@@ -13541,12 +13550,9 @@ void SynthEditor::downloadCommunityBank(const PresetBrowserItem& item) {
     if (cancelled->load() || download_cancelled->load())
       return;
     String left_out;
-    if (error.isEmpty() && !atlas::library::beginImport())
-      error = "The library is being moved";
-    else if (error.isEmpty()) {
+    if (error.isEmpty()) {
       const auto imported = atlas::library::importBankArchive(file, atlas::library::Library::kCommunity, data_directory,
                                                               name);
-      atlas::library::endImport();
       error = imported.error;
       left_out = leftOutText(imported.skipped_links, "link");
       if (error.isEmpty())
@@ -15285,19 +15291,9 @@ void SynthEditor::importBankFile(const File& file) {
   const File data_directory = LoadSave::getDataDirectory();
   data_directory.createDirectory();
   // Unpacked on a thread of the process's own, one bank at a time: closing
-  // the editor does not stop it, and its result is said if the editor is
-  // still open.
-  Component::SafePointer<SynthEditor> safe_this(this);
-  const auto started = atlas::library::startImport([safe_this, file, data_directory](const std::atomic<bool>& closing) {
-    auto imported = std::make_shared<atlas::library::ImportResult>(atlas::library::importBankArchive(
-        file, atlas::library::Library::kThirdParty, data_directory, file.getFileNameWithoutExtension(), &closing));
-    if (closing.load())
-      return;
-    MessageManager::callAsync([safe_this, file, imported] {
-      if (safe_this != nullptr)
-        safe_this->finishBankImport(file, *imported);
-    });
-  });
+  // the editor does not stop it, and the editor open when it ends says how
+  // it went (pollBankImport).
+  const auto started = atlas::library::startImport(file, data_directory);
   constexpr auto kHigh = AccessibilityHandler::AnnouncementPriority::high;
   if (started == atlas::library::ImportStart::kMoving)
     postPresetActionAnnouncement("The library is being moved", kHigh);
@@ -15306,6 +15302,12 @@ void SynthEditor::importBankFile(const File& file) {
   else
     postPresetActionAnnouncement("Importing bank " + file.getFileNameWithoutExtension(),
                                  AccessibilityHandler::AnnouncementPriority::medium);
+}
+
+void SynthEditor::pollBankImport() {
+  atlas::library::FinishedImport finished;
+  if (atlas::library::takeImportResult(finished))
+    finishBankImport(finished.archive, finished.result);
 }
 
 void SynthEditor::finishBankImport(const File& file, const atlas::library::ImportResult& imported) {
@@ -15333,8 +15335,8 @@ void SynthEditor::finishBankImport(const File& file, const atlas::library::Impor
     return;
   }
 
+  // The import logged it in errors.txt.
   const String error = imported.error;
-  LoadSave::writeErrorLog("Unzipping bank failed: " + error);
   showWarningBox("Unable to import bank", error + ".");
   postPluginAnnouncement("Unable to import bank", AccessibilityHandler::AnnouncementPriority::high);
 }
@@ -15399,7 +15401,23 @@ void SynthEditor::chooseBankExportDestination(const File& sourceFolder) {
 
 void SynthEditor::exportFolderAsBank(const File& sourceFolder, const File& destinationFile) {
   const File destination = destinationFile.withFileExtension(vital::kBankExtension);
-  const atlas::library::ArchiveResult result = atlas::library::writeBankArchive(sourceFolder, destination);
+  postPluginAnnouncement("Exporting bank " + destination.getFileNameWithoutExtension(),
+                         AccessibilityHandler::AnnouncementPriority::medium);
+  // Listed and written on a background thread: a bank with linked folders
+  // can take a while. Closing the editor stops the listing.
+  Component::SafePointer<SynthEditor> safe_this(this);
+  runPresetBackgroundTask([safe_this, sourceFolder, destination](const std::shared_ptr<std::atomic<bool>>& cancelled) {
+    const auto result = atlas::library::writeBankArchive(sourceFolder, destination, cancelled.get());
+    if (cancelled->load())
+      return;
+    MessageManager::callAsync([safe_this, destination, result] {
+      if (safe_this != nullptr)
+        safe_this->finishBankExport(destination, result);
+    });
+  });
+}
+
+void SynthEditor::finishBankExport(const File& destination, const atlas::library::ArchiveResult& result) {
   if (!result.ok()) {
     showWarningBox("Unable to export bank", result.error);
     postPluginAnnouncement(result.spoken, AccessibilityHandler::AnnouncementPriority::high);
@@ -16171,7 +16189,7 @@ void SynthEditor::commitShareForm() {
       const File scratch = shareScratchFolder();
       const File archive = shareFile(scratch, name, "Atlas Bank", "." + String(vital::kBankExtension));
       atlas::community::UploadResult result;
-      const auto written = atlas::library::writeBankArchive(folder, archive);
+      const auto written = atlas::library::writeBankArchive(folder, archive, cancelled.get());
       const int left_out = written.left_out;
       if (!written.ok())
         result.error = written.error.trimCharactersAtEnd(".");
@@ -27004,6 +27022,7 @@ void SynthEditor::timerCallback() {
   synth_.dispatchPendingGuiUpdates(*this);
   if (library_move_started_)
     pollLibraryMove();
+  pollBankImport();
   if (library_generation_seen_ != atlas::library::locationGeneration())
     followLibraryLocation();
   updateToolbarUndoButtons(false);
