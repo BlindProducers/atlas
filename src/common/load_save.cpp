@@ -21,6 +21,13 @@
 #include "multisample_manager.h"
 #include "speech_manager.h"
 #include <mutex>
+#include <filesystem>
+#if !JUCE_WINDOWS
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 #include "source_types.h"
 #include "legacy_source_aliases.h"
 #include "utf8_text.h"
@@ -132,8 +139,11 @@ namespace {
   }
 
   String safeVersionString(const json& data) {
-    if (data.count("synth_version") && data["synth_version"].is_string())
-      return String(data["synth_version"].get<std::string>());
+    if (data.count("synth_version") && data["synth_version"].is_string()) {
+      const std::string& version = data["synth_version"].get_ref<const std::string&>();
+      if (version.size() <= LoadSave::kMaxVersionStringLength)
+        return String(version);
+    }
 
     return "0.0.0";
   }
@@ -1843,8 +1853,7 @@ bool LoadSave::jsonToState(SynthBase* synth, std::map<std::string, String>& save
 
   const bool has_version = data.count("synth_version") && data["synth_version"].is_string();
   String version = has_version ? safeVersionString(data) : String(ProjectInfo::versionString);
-  if (!has_version)
-    data["synth_version"] = version.toStdString();
+  data["synth_version"] = version.toStdString();
 
   // Behaviour version 2 is the sample-accurate modulation engine. Older
   // presets are intentionally migrated to the corrected clock/event rules;
@@ -1930,6 +1939,81 @@ json LoadSave::parseJsonText(const std::string& text, bool allow_exceptions) {
     return json(json::value_t::discarded);
   }
   return json::parse(text, nullptr, allow_exceptions);
+}
+
+namespace {
+  // Reads a regular file's bytes, at most max_bytes of them; false when it is
+  // anything else (a link to a device or pipe) or holds more. Off Windows the
+  // open file says what it is, so a link swapped in between changes nothing.
+  bool readRegularFile(const File& file, int64 max_bytes, std::string& text) {
+    static constexpr size_t kChunk = 64 * 1024;
+    text.clear();
+    if (max_bytes <= 0)
+      return false;
+    const size_t limit = static_cast<size_t>(max_bytes);
+    // One byte past the limit says the file is larger.
+    auto nextRead = [&] { return std::min(kChunk, limit + 1 - text.size()); };
+#if JUCE_WINDOWS
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(std::filesystem::path(file.getFullPathName().toWideCharPointer()), error))
+      return false;
+    FileInputStream stream(file);
+    if (!stream.openedOk())
+      return false;
+    for (;;) {
+      const size_t used = text.size();
+      const size_t wanted = nextRead();
+      text.resize(used + wanted);
+      const int read = stream.read(text.data() + used, static_cast<int>(wanted));
+      text.resize(used + static_cast<size_t>(std::max(read, 0)));
+      if (read <= 0)
+        break;
+      if (text.size() > limit)
+        return false;
+    }
+    return true;
+#else
+    const int descriptor = ::open(file.getFullPathName().toRawUTF8(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (descriptor < 0)
+      return false;
+    struct stat info {};
+    bool ok = ::fstat(descriptor, &info) == 0 && S_ISREG(info.st_mode);
+    if (ok)
+      text.reserve(std::min(static_cast<size_t>(std::max<off_t>(info.st_size, 0)), limit) + 1);
+    while (ok) {
+      const size_t used = text.size();
+      const size_t wanted = nextRead();
+      text.resize(used + wanted);
+      const ssize_t read = ::read(descriptor, text.data() + used, wanted);
+      if (read < 0 && errno == EINTR) {
+        text.resize(used);
+        continue;
+      }
+      text.resize(used + static_cast<size_t>(std::max<ssize_t>(read, 0)));
+      if (read < 0)
+        ok = false;
+      else if (read == 0)
+        break;
+      else if (text.size() > limit)
+        ok = false;
+    }
+    ::close(descriptor);
+    return ok;
+#endif
+  }
+}
+
+json LoadSave::readJsonFile(const File& file, int64 max_bytes, bool allow_exceptions) {
+  std::string text;
+  if (!readRegularFile(file, max_bytes, text)) {
+    if (allow_exceptions)
+      throw json::parse_error::create(101, 0, "JSON file missing, unreadable or too large");
+    return json(json::value_t::discarded);
+  }
+  // Editors on Windows may start UTF-8 text with a byte order mark.
+  if (text.compare(0, 3, "\xEF\xBB\xBF") == 0)
+    text.erase(0, 3);
+  return parseJsonText(text, allow_exceptions);
 }
 
 namespace {
@@ -2272,7 +2356,7 @@ namespace {
 
     json parsed;
     try {
-      parsed = LoadSave::parseJsonText(config_file.loadFileAsString().toStdString());
+      parsed = LoadSave::readJsonFile(config_file, LoadSave::kMaxSettingsFileBytes);
       if (parsed.is_discarded() || !parsed.is_object())
         parsed = json();
     }
@@ -2300,7 +2384,7 @@ json LoadSave::getFavoritesJson() {
     return json();
 
   try {
-    json parsed = parseJsonText(favorites_file.loadFileAsString().toStdString());
+    json parsed = readJsonFile(favorites_file, kMaxSettingsFileBytes);
     if (parsed.is_discarded() || !parsed.is_object())
       return json();
     return parsed;
@@ -2574,7 +2658,7 @@ json LoadSave::getAvailablePacks() {
     return json();
 
   try {
-    json parsed = parseJsonText(packs_file.loadFileAsString().toStdString());
+    json parsed = readJsonFile(packs_file, kMaxSettingsFileBytes);
     if (parsed.is_discarded())
       return json();
     return parsed;
@@ -2603,7 +2687,7 @@ json LoadSave::getInstalledPacks() {
     return json();
 
   try {
-    json parsed = parseJsonText(packs_file.loadFileAsString().toStdString());
+    json parsed = readJsonFile(packs_file, kMaxSettingsFileBytes);
     if (parsed.is_discarded())
       return json();
     return parsed;
@@ -3110,18 +3194,149 @@ int LoadSave::scanDownloadsForPresets() {
   return imported;
 }
 
+namespace {
+  // What a folder is, whichever path or link reaches it: links to '.', to a
+  // parent folder or to each other (a bank unpacked from an archive can carry
+  // them) lead back to a folder already read. Empty when it can't be told.
+  std::string folderIdentity(const File& folder) {
+#if JUCE_WINDOWS
+    std::error_code error;
+    const auto real = std::filesystem::canonical(std::filesystem::path(folder.getFullPathName().toWideCharPointer()),
+                                                 error);
+    return error ? std::string() : String(real.wstring().c_str()).toLowerCase().toStdString();
+#else
+    struct stat info {};
+    if (::stat(folder.getFullPathName().toRawUTF8(), &info) != 0)
+      return {};
+    return std::to_string(static_cast<unsigned long long>(info.st_dev)) + ":" +
+           std::to_string(static_cast<unsigned long long>(info.st_ino));
+#endif
+  }
+
+  // A link to a device or pipe named like a preset would hand a reader
+  // endless or blocking data.
+  bool isRegularFile(const File& file) {
+#if JUCE_WINDOWS
+    std::error_code error;
+    return std::filesystem::is_regular_file(std::filesystem::path(file.getFullPathName().toWideCharPointer()), error);
+#else
+    struct stat info {};
+    return ::stat(file.getFullPathName().toRawUTF8(), &info) == 0 && S_ISREG(info.st_mode);
+#endif
+  }
+}
+
+bool LoadSave::FolderWalker::walk(const File& folder, const Options& options,
+                                  const std::function<void(const File&, bool)>& on_file) {
+  auto stopped = [&] {
+    return (options.cancelled != nullptr && options.cancelled->load(std::memory_order_relaxed)) ||
+           (options.stop && options.stop());
+  };
+  struct Entry {
+    File file;
+    bool folder;
+  };
+  struct Level {
+    std::vector<Entry> entries;
+    size_t next;
+    bool below_link;
+    int depth;
+  };
+  // The folders being read, without recursion: a crafted tree can't
+  // overflow the stack.
+  std::vector<Level> levels;
+  // Lists a folder not entered before; false when the walk must stop.
+  auto enter = [&](const File& path, bool below_link, int depth) {
+    const std::string identity = folderIdentity(path);
+    if (identity.empty() || !entered_.insert(identity).second)
+      return true;
+    Level level { {}, 0, below_link, depth };
+    for (const auto& entry : RangedDirectoryIterator(path, false, "*",
+                                                     File::findFilesAndDirectories | File::ignoreHiddenFiles)) {
+      if (++entries_ > kMaxFolderEntries || stopped())
+        return false;
+      File file = entry.getFile();
+      if (!options.skip || !options.skip(file))
+        level.entries.push_back({ std::move(file), entry.isDirectory() });
+    }
+    if (options.order) {
+      std::sort(level.entries.begin(), level.entries.end(),
+                [&](const Entry& a, const Entry& b) { return options.order(a.file, b.file); });
+    }
+    levels.push_back(std::move(level));
+    return true;
+  };
+
+  if (!folder.isDirectory())
+    return true;
+  const bool folder_is_link = folder.isSymbolicLink();
+  if (folder_is_link && !options.follow_links) {
+    if (options.on_skipped_link)
+      options.on_skipped_link(folder);
+    return true;
+  }
+  if (!enter(folder, folder_is_link, 0))
+    return false;
+
+  while (!levels.empty()) {
+    Level& level = levels.back();
+    if (level.next == level.entries.size()) {
+      levels.pop_back();
+      continue;
+    }
+    if (stopped())
+      return false;
+    // Copied: entering a folder adds a level, which may move this one.
+    const Entry entry = level.entries[level.next++];
+    const bool below_link = level.below_link;
+    const int depth = level.depth;
+    if (!entry.folder) {
+      on_file(entry.file, below_link);
+      continue;
+    }
+    const bool link = entry.file.isSymbolicLink();
+    if (link && !options.follow_links) {
+      if (options.on_skipped_link)
+        options.on_skipped_link(entry.file);
+    }
+    else if (options.subfolders && depth < kMaxFolderDepth && !enter(entry.file, below_link || link, depth + 1))
+      return false;
+  }
+  return true;
+}
+
+bool LoadSave::findFilesInFolders(Array<File>& files, const String& wildcards, const std::vector<File>& folders,
+                                  bool subfolders, const std::atomic<bool>* cancelled) {
+  StringArray patterns;
+  patterns.addTokens(wildcards, ";,", "\"'");
+  patterns.trim();
+  patterns.removeEmptyStrings();
+  const bool ignore_case = !File::areFileNamesCaseSensitive();
+  FolderWalker walker;
+  FolderWalker::Options options;
+  options.subfolders = subfolders;
+  options.cancelled = cancelled;
+  for (const File& folder : folders) {
+    const bool finished = walker.walk(folder, options, [&](const File& file, bool) {
+      const String name = file.getFileName();
+      for (const String& pattern : patterns) {
+        if (name.matchesWildcard(pattern, ignore_case)) {
+          if (isRegularFile(file))
+            files.add(file);
+          return;
+        }
+      }
+    });
+    if (!finished)
+      return false;
+  }
+  return true;
+}
+
 void LoadSave::getAllFilesOfTypeInDirectories(Array<File>& files, const String& extensions,
                                               const std::vector<File>& directories) {
   files.clear();
-  for (const File& directory : directories) {
-    // Links to folders elsewhere are followed, since people link sample and
-    // IR folders on other drives into the library. A link to a folder the
-    // scan has already visited is not: a bank unpacked from an archive can
-    // carry links to '.', and two of them made the scan endless.
-    if (directory.exists() && directory.isDirectory())
-      directory.findChildFiles(files, File::findFiles | File::ignoreHiddenFiles, true, extensions,
-                               File::FollowSymlinks::noCycles);
-  }
+  findFilesInFolders(files, extensions, directories);
 }
 
 void LoadSave::getAllPresets(Array<File>& presets) {
@@ -3191,30 +3406,40 @@ int LoadSave::compareFeatureVersionStrings(String a, String b) {
                                b.upToLastOccurrenceOf(".", false, true));
 }
 
+namespace {
+  // A version part is a number only when it is all digits; anything else
+  // counts as 0, as it always has. Moves past the part and its dot.
+  int nextVersionPart(String::CharPointerType& text) {
+    static constexpr int kMaxPartValue = 1000000000;
+    int value = 0;
+    bool digits_only = true;
+    while (!text.isEmpty() && *text != '.') {
+      const juce_wchar character = text.getAndAdvance();
+      if (character < '0' || character > '9')
+        digits_only = false;
+      else if (value < kMaxPartValue)
+        value = std::min(kMaxPartValue, value * 10 + static_cast<int>(character - '0'));
+    }
+    if (!text.isEmpty())
+      ++text;
+    return digits_only ? value : 0;
+  }
+}
+
 int LoadSave::compareVersionStrings(String a, String b) {
-  a.trim();
-  b.trim();
+  // Real versions have three or four parts; a crafted one with thousands of
+  // dots compares as equal past this many.
+  static constexpr int kMaxVersionParts = 16;
 
-  if (a.isEmpty() && b.isEmpty())
-    return 0;
-
-  String major_version_a = a.upToFirstOccurrenceOf(".", false, true);
-  String major_version_b = b.upToFirstOccurrenceOf(".", false, true);
-
-  if (!major_version_a.containsOnly("0123456789"))
-    major_version_a = "0";
-  if (!major_version_b.containsOnly("0123456789"))
-    major_version_b = "0";
-
-  int major_value_a = major_version_a.getIntValue();
-  int major_value_b = major_version_b.getIntValue();
-
-  if (major_value_a > major_value_b)
-    return 1;
-  else if (major_value_a < major_value_b)
-    return -1;
-  return compareVersionStrings(a.fromFirstOccurrenceOf(".", false, true),
-                               b.fromFirstOccurrenceOf(".", false, true));
+  String::CharPointerType text_a = a.getCharPointer();
+  String::CharPointerType text_b = b.getCharPointer();
+  for (int part = 0; part < kMaxVersionParts && !(text_a.isEmpty() && text_b.isEmpty()); ++part) {
+    const int value_a = nextVersionPart(text_a);
+    const int value_b = nextVersionPart(text_b);
+    if (value_a != value_b)
+      return value_a > value_b ? 1 : -1;
+  }
+  return 0;
 }
 
 File LoadSave::getShiftedFile(const String directory_name, const String& extensions,

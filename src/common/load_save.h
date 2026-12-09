@@ -20,6 +20,8 @@
 #include "midi_manager.h"
 #include "nlohmann/json.hpp"
 
+#include <atomic>
+#include <functional>
 #include <map>
 #include <set>
 #include <string>
@@ -112,6 +114,15 @@ class LoadSave {
     // deeply (json_scan.h) as it refuses invalid text: a json::parse_error
     // with exceptions, a discarded value without.
     static json parseJsonText(const std::string& text, bool allow_exceptions = false);
+
+    // Reads a JSON file of at most max_bytes and parses it with parseJsonText.
+    // Anything else (a larger file, a link to a device or pipe, a folder, an
+    // unreadable file) is refused the same way as invalid text.
+    static json readJsonFile(const File& file, int64 max_bytes, bool allow_exceptions = false);
+    // Settings, favourites, LFO presets and instrument manifests.
+    static constexpr int64 kMaxSettingsFileBytes = 16 * 1024 * 1024;
+    // Files that may carry audio: wavetables, presets, FX presets, the preset index.
+    static constexpr int64 kMaxContentFileBytes = 128 * 1024 * 1024;
 
     // These return valid UTF-8 only, and empty when the file's text is not.
     static String getAuthorFromFile(const File& file);
@@ -235,6 +246,46 @@ class LoadSave {
     static int scanDownloadsForPresets();
     static void getAllFilesOfTypeInDirectories(Array<File>& files, const String& extensions,
                                                const std::vector<File>& directories);
+
+    static constexpr int kMaxFolderDepth = 32;
+    static constexpr int kMaxFolderEntries = 1000000;
+
+    // Walks folders depth first. Links to folders can be followed, since
+    // people link folders on other drives into the library, but each real
+    // folder is entered once per walker, however many links or walks lead to
+    // it, and no deeper than kMaxFolderDepth below where a walk starts. A walk
+    // stops after kMaxFolderEntries entries in all, once cancelled is set or
+    // once stop says so.
+    class FolderWalker {
+      public:
+        struct Options {
+          bool subfolders = true;
+          // Otherwise a link to a folder, the starting one included, goes to on_skipped_link.
+          bool follow_links = true;
+          const std::atomic<bool>* cancelled = nullptr;
+          std::function<bool()> stop;
+          // The order of each folder's entries; the system's without one.
+          std::function<bool(const File&, const File&)> order;
+          // Entries left out, folders included, besides hidden ones.
+          std::function<bool(const File&)> skip;
+          std::function<void(const File& link)> on_skipped_link;
+        };
+
+        // Calls on_file for each entry that is not a folder (links to files
+        // included), saying whether a followed folder link led to it. False
+        // when the walk stopped early.
+        bool walk(const File& folder, const Options& options,
+                  const std::function<void(const File& file, bool below_link)>& on_file);
+
+      private:
+        std::set<std::string> entered_;
+        int entries_ = 0;
+    };
+
+    // Adds the regular files below each folder, links followed, whose names
+    // match wildcards ("*.atp;*.vital"). False when the walk stopped early.
+    static bool findFilesInFolders(Array<File>& files, const String& wildcards, const std::vector<File>& folders,
+                                   bool subfolders = true, const std::atomic<bool>* cancelled = nullptr);
     static void getAllPresets(Array<File>& presets);
     static void getAllWavetables(Array<File>& wavetables);
     static void getAllSkins(Array<File>& skins);
@@ -249,6 +300,8 @@ class LoadSave {
     static void getAllIrs(Array<File>& irs);
     static void getAllUserIrs(Array<File>& irs);
     static int compareFeatureVersionStrings(String a, String b);
+    // A saved version longer than this is damaged or crafted and reads as 0.0.0.
+    static constexpr size_t kMaxVersionStringLength = 32;
     static int compareVersionStrings(String a, String b);
 
     static File getShiftedFile(const String directory_name, const String& extensions,

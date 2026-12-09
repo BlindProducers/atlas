@@ -20,6 +20,8 @@
 #include "wave_source.h"
 #include "wavetable.h"
 
+#include <memory>
+
 int WavetableGroup::getComponentIndex(WavetableComponent* component) {
   for (int i = 0; i < components_.size(); ++i) {
     if (components_[i].get() == component)
@@ -125,8 +127,11 @@ void WavetableGroup::jsonToState(json data) {
   json json_components = data["components"];
   for (json json_component : json_components) {
     std::string type = json_component["type"];
-    WavetableComponent* component = WavetableComponentFactory::createComponent(type);
+    std::unique_ptr<WavetableComponent> component(WavetableComponentFactory::createComponent(type));
+    // A damaged or crafted table can name a type Atlas doesn't have.
+    if (component == nullptr)
+      throw json::other_error::create(501, "Unknown wavetable component type");
     component->jsonToState(json_component);
-    addComponent(component);
+    addComponent(component.release());
   }
 }

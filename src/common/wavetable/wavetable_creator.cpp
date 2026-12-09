@@ -23,6 +23,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
+#include <memory>
 #include "wave_source.h"
 #include "wavetable.h"
 
@@ -461,7 +463,8 @@ json WavetableCreator::updateJson(json data) {
   std::string version = "0.0.0";
   if (data.count("version")) {
     std::string ver = data["version"];
-    version = ver;
+    if (ver.size() <= LoadSave::kMaxVersionStringLength)
+      version = ver;
   }
 
   if (LoadSave::compareVersionStrings(version, "0.3.3") < 0) {
@@ -475,8 +478,12 @@ json WavetableCreator::updateJson(json data) {
       json json_components = json_group["components"];
       json new_components;
       for (json json_component : json_components) {
-        int int_type = json_component["type"];
-        json_component["type"] = kOldOrder[int_type];
+        // Tables before 0.3.3 store the type as its index in kOldOrder.
+        const json& type = json_component["type"];
+        const long long index = type.is_number_integer() ? type.get<long long>() : -1;
+        if (index < 0 || index >= static_cast<long long>(std::size(kOldOrder)))
+          throw json::other_error::create(501, "Unknown wavetable component type");
+        json_component["type"] = kOldOrder[index];
 
         new_components.push_back(json_component);
       }
@@ -671,9 +678,9 @@ void WavetableCreator::jsonToState(json data, bool render_table) {
 
   json json_groups = data["groups"];
   for (const json& json_group : json_groups) {
-    WavetableGroup* new_group = new WavetableGroup();
+    auto new_group = std::make_unique<WavetableGroup>();
     new_group->jsonToState(json_group);
-    addGroup(new_group);
+    addGroup(new_group.release());
   }
 
   if (render_table)

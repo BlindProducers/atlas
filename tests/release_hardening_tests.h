@@ -12,6 +12,7 @@
 #include "screen_reader_speech.h"
 #include "../src/synthesis/utilities/value_switch.h"
 
+#include <chrono>
 #include <filesystem>
 #include <thread>
 
@@ -457,13 +458,25 @@ namespace {
     elsewhere.createDirectory();
     library.getChildFile("Here.atp").replaceWithText("{}");
     elsewhere.getChildFile("There.atp").replaceWithText("{}");
-    // An absolute link and, as an unpacked archive leaves one, a relative
-    // link to '.'.
-    std::error_code link_error;
-    std::filesystem::create_directory_symlink(".", library.getChildFile("Loop B").getFullPathName().toStdString(),
-                                              link_error);
-    const bool linked = library.createSymbolicLink(library.getChildFile("Loop A"), false) && !link_error &&
-                        elsewhere.createSymbolicLink(library.getChildFile("Linked"), false);
+    const File sub = library.getChildFile("Sub");
+    sub.createDirectory();
+    // Links back into the library: an absolute one, a relative one to '.' as
+    // an unpacked archive leaves, one to a parent folder and a chain through
+    // another link. Two links reach Elsewhere, and a preset links to a device.
+    auto relativeLink = [](const char* target, const File& link) {
+      std::error_code error;
+      std::filesystem::create_directory_symlink(target, link.getFullPathName().toStdString(), error);
+      return !error;
+    };
+    std::error_code device_error;
+    std::filesystem::create_symlink("/dev/zero", library.getChildFile("Zero.atp").getFullPathName().toStdString(),
+                                    device_error);
+    const bool linked = library.createSymbolicLink(library.getChildFile("Loop A"), false) &&
+                        relativeLink(".", library.getChildFile("Loop B")) &&
+                        relativeLink("..", sub.getChildFile("Up")) &&
+                        library.getChildFile("Loop A").createSymbolicLink(sub.getChildFile("Chain"), false) &&
+                        elsewhere.createSymbolicLink(library.getChildFile("Linked"), false) &&
+                        elsewhere.createSymbolicLink(sub.getChildFile("Linked again"), false) && !device_error;
     Array<File> found;
     LoadSave::getAllFilesOfTypeInDirectories(found, "*.atp", { library });
     StringArray names;
@@ -471,15 +484,18 @@ namespace {
       names.add(file.getFileName());
     names.sort(false);
     expect(linked && names.joinIntoString(",") == "Here.atp,There.atp",
-           "the library scan skips folder links back into it and follows links elsewhere (" +
+           "the library scan reads each real folder once and lists only regular files (" +
                names.joinIntoString(",").toStdString() + ")");
     root.deleteRecursively(false);
   }
 
-  // Line Sources saved before 0.7.7 give their point count, which the loader
-  // trusted: 99 or more wrote past LineGenerator's arrays and 0 threw an
-  // exception no caller caught.
-  void testOldLineSourcePointCountIsChecked() {
+  // Damaged or crafted wavetables fail as JSON errors. Line Sources saved
+  // before 0.7.7 give their point count, which the loader trusted: 99 or more
+  // wrote past LineGenerator's arrays and 0 threw an exception no caller
+  // caught. An unknown component type, or an old type number past the list,
+  // was dereferenced or indexed, and a version with thousands of dots
+  // recursed once per dot.
+  void testDamagedWavetablesAreRefused() {
     auto oldTable = [](json num_points, int stored_points) {
       json points = json::array();
       json powers = json::array();
@@ -494,11 +510,11 @@ namespace {
       json group = { { "components", json::array({ component }) } };
       return json { { "version", "0.7.0" }, { "name", "Old" }, { "groups", json::array({ group }) } };
     };
-    auto failsAsJson = [&](json num_points, int stored_points) {
+    auto fails = [](const json& data) {
       vital::Wavetable table(vital::kNumOscillatorWaveFrames);
       WavetableCreator creator(&table);
       try {
-        creator.jsonToState(oldTable(num_points, stored_points), false);
+        creator.jsonToState(data, false);
       }
       catch (const json::exception&) {
         return true;
@@ -508,6 +524,7 @@ namespace {
       }
       return false;
     };
+    auto failsAsJson = [&](json num_points, int stored_points) { return fails(oldTable(num_points, stored_points)); };
     expect(failsAsJson(150, 150) && failsAsJson(99, 99) && failsAsJson(0, 1) && failsAsJson(-5, 1) &&
            failsAsJson(4, 3) && failsAsJson("4", 4),
            "an old Line Source whose point count its arrays or LineGenerator can't hold fails as a JSON error");
@@ -520,6 +537,75 @@ namespace {
     expect(source != nullptr && source->numFrames() == 1 &&
            source->getKeyframe(0)->getLineGenerator()->getNumPoints() == LineGenerator::kMaxPoints,
            "an old Line Source with 98 points converts to 100");
+
+    auto withType = [](const char* version, json type) {
+      json data = { { "version", version }, { "name", "Typed" },
+                    { "groups", json::array({ { { "components", json::array({ { { "type", type } } }) } } }) } };
+      return data;
+    };
+    expect(fails(withType("1.0.0", "No Such Source")) && fails(withType("0.3.0", 9)) &&
+           fails(withType("0.3.0", -1)) && fails(withType("0.3.0", 2.5)),
+           "unknown wavetable component types fail as JSON errors");
+
+    std::string dots(200000, '.');
+    expect(LoadSave::compareVersionStrings(dots, "1.0.0") < 0 &&
+           LoadSave::compareVersionStrings("1.2.3", "1.2.10") < 0 &&
+           LoadSave::compareVersionStrings("1.10", "1.9.9") > 0 && LoadSave::compareVersionStrings("1.0", "1") == 0 &&
+           LoadSave::compareVersionStrings("x.5", "0.5") == 0,
+           "versions compare part by part, without recursing");
+  }
+
+  // XML from files: a WAV's iXML chunk nested deep enough to overflow the
+  // stack in JUCE's recursive parser, and a value of a few hundred KiB of '&'
+  // that took quadratic time.
+  void testUntrustedXmlIsParsedWithinLimits() {
+    MemoryOutputStream riff;
+    riff.write("WAVE", 4);
+    auto addChunk = [&](const char* id, const void* data, size_t size) {
+      riff.write(id, 4);
+      riff.writeInt(static_cast<int>(size));
+      riff.write(data, size);
+      if (size % 2 != 0)
+        riff.writeByte(0);
+    };
+    MemoryOutputStream format;
+    format.writeShort(1);
+    format.writeShort(1);
+    format.writeInt(48000);
+    format.writeInt(96000);
+    format.writeShort(2);
+    format.writeShort(16);
+    std::string xml = "<BWFXML>";
+    for (int i = 0; i < 200000; ++i)
+      xml += "<a>";
+    const MemoryBlock samples(64, true);
+    addChunk("fmt ", format.getData(), format.getDataSize());
+    addChunk("iXML", xml.data(), xml.size());
+    addChunk("data", samples.getData(), samples.getSize());
+    MemoryOutputStream file;
+    file.write("RIFF", 4);
+    file.writeInt(static_cast<int>(riff.getDataSize()));
+    file.write(riff.getData(), riff.getDataSize());
+
+    // On a scan-sized stack, as instrument files are decoded off the message thread.
+    bool decoded = false;
+    std::thread reader([&] {
+      WavAudioFormat wav_format;
+      std::unique_ptr<AudioFormatReader> wav_reader(wav_format.createReaderFor(
+          new MemoryInputStream(file.getData(), file.getDataSize(), false), true));
+      decoded = wav_reader != nullptr && wav_reader->lengthInSamples == 32;
+    });
+    reader.join();
+    expect(decoded, "a WAV whose iXML nests 200,000 deep decodes without its metadata");
+
+    const std::string text = "<a b=\"" + std::string(300000, '&') + "\">" + std::string(300000, '&') + "&#x</a>";
+    const auto start = std::chrono::steady_clock::now();
+    XmlDocument document(String::fromUTF8(text.data(), static_cast<int>(text.size())));
+    document.setParseLimits(16, 16, 16);
+    const auto root = document.getDocumentElement();
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    expect(root != nullptr && root->getStringAttribute("b").length() == 300000 && seconds < 2.0,
+           "XML full of '&' parses in linear time (" + std::to_string(seconds) + " s)");
   }
 
   int runReleaseHardeningTests() {
@@ -535,7 +621,8 @@ namespace {
     testDeeplyNestedPresetIsRefused();
     testDeeplyNestedIrIsRefused();
     testLibraryScanSkipsLinkCycles();
-    testOldLineSourcePointCountIsChecked();
+    testDamagedWavetablesAreRefused();
+    testUntrustedXmlIsParsedWithinLimits();
     if (failures == 0)
       std::cout << "Atlas release hardening tests passed\n";
     return failures == 0 ? 0 : 1;

@@ -1,5 +1,44 @@
+diff --git a/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp b/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp
+index ce472b5..1b476c4 100644
+--- a/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp
++++ b/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp
+@@ -949,6 +949,16 @@ namespace WavFileHelpers
+         }
+     };
+ 
++    //==============================================================================
++    // Atlas: chunk text comes from the file, so its XML is parsed with limits;
++    // unbounded nesting would overflow the stack.
++    static std::unique_ptr<XmlElement> parseChunkXml (const String& source)
++    {
++        XmlDocument document (source);
++        document.setParseLimits (32, 4096, 16384);
++        return document.getDocumentElement();
++    }
++
+     //==============================================================================
+     namespace IXMLChunk
+     {
+@@ -1041,7 +1051,7 @@ namespace WavFileHelpers
+ 
+         static void addToMetadata (StringMap& destValues, const String& source)
+         {
+-            if (auto xml = parseXML (source))
++            if (auto xml = parseChunkXml (source))
+             {
+                 if (xml->hasTagName ("BWFXML"))
+                 {
+@@ -1105,7 +1115,7 @@ namespace WavFileHelpers
+     {
+         static void addToMetadata (StringMap& destValues, const String& source)
+         {
+-            if (auto xml = parseXML (source))
++            if (auto xml = parseChunkXml (source))
+             {
+                 if (xml->hasTagName ("ebucore:ebuCoreMain"))
+                 {
 diff --git a/modules/juce_core/xml/juce_XmlDocument.cpp b/modules/juce_core/xml/juce_XmlDocument.cpp
-index 4d40e0b..4052ccb 100644
+index 4d40e0b..bc927a9 100644
 --- a/modules/juce_core/xml/juce_XmlDocument.cpp
 +++ b/modules/juce_core/xml/juce_XmlDocument.cpp
 @@ -80,6 +80,28 @@ void XmlDocument::setEmptyTextElementsIgnored (bool shouldBeIgnored) noexcept
@@ -53,7 +92,66 @@ index 4d40e0b..4052ccb 100644
              return result;
      }
  
-@@ -429,6 +455,10 @@ XmlElement* XmlDocument::readNextElement (const bool alsoParseSubElements)
+@@ -353,8 +379,12 @@ void XmlDocument::skipNextWhiteSpace()
+ void XmlDocument::readQuotedString (String& result)
+ {
+     auto quote = readNextChar();
++    // Atlas: gathered in a stream, since a String reallocates on every append,
++    // which made a value full of entities take quadratic time.
++    MemoryOutputStream text;
++    bool closed = false;
+ 
+-    while (! outOfData)
++    while (! outOfData && ! closed)
+     {
+         auto c = readNextChar();
+ 
+@@ -365,7 +395,9 @@ void XmlDocument::readQuotedString (String& result)
+ 
+         if (c == '&')
+         {
+-            readEntity (result);
++            String entity;
++            readEntity (entity);
++            text << entity;
+         }
+         else
+         {
+@@ -375,16 +407,16 @@ void XmlDocument::readQuotedString (String& result)
+             {
+                 auto character = *input;
+ 
+-                if (character == quote)
++                if (character == quote || character == '&')
+                 {
+-                    result.appendCharPointer (start, input);
+-                    ++input;
+-                    return;
+-                }
++                    text.write (start.getAddress(), (size_t) (input.getAddress() - start.getAddress()));
++
++                    if (character == quote)
++                    {
++                        ++input;
++                        closed = true;
++                    }
+ 
+-                if (character == '&')
+-                {
+-                    result.appendCharPointer (start, input);
+                     break;
+                 }
+ 
+@@ -399,6 +431,8 @@ void XmlDocument::readQuotedString (String& result)
+             }
+         }
+     }
++
++    result += text.toUTF8();
+ }
+ 
+ XmlElement* XmlDocument::readNextElement (const bool alsoParseSubElements)
+@@ -429,6 +463,10 @@ XmlElement* XmlDocument::readNextElement (const bool alsoParseSubElements)
  
          node = new XmlElement (input, endOfToken);
          input = endOfToken;
@@ -64,7 +162,7 @@ index 4d40e0b..4052ccb 100644
          LinkedListPointer<XmlElement::XmlAttributeNode>::Appender attributeAppender (node->attributes);
  
          // look for attributes
-@@ -450,7 +480,13 @@ XmlElement* XmlDocument::readNextElement (const bool alsoParseSubElements)
+@@ -450,7 +488,13 @@ XmlElement* XmlDocument::readNextElement (const bool alsoParseSubElements)
                  ++input;
  
                  if (alsoParseSubElements)
@@ -78,7 +176,7 @@ index 4d40e0b..4052ccb 100644
  
                  break;
              }
-@@ -473,6 +509,9 @@ XmlElement* XmlDocument::readNextElement (const bool alsoParseSubElements)
+@@ -473,6 +517,9 @@ XmlElement* XmlDocument::readNextElement (const bool alsoParseSubElements)
  
                          if (nextChar == '"' || nextChar == '\'')
                          {
@@ -88,7 +186,7 @@ index 4d40e0b..4052ccb 100644
                              auto* newAtt = new XmlElement::XmlAttributeNode (attNameStart, attNameEnd);
                              readQuotedString (newAtt->attribute.value);
                              attributeAppender.append (newAtt);
-@@ -548,6 +587,9 @@ void XmlDocument::readChildElements (XmlElement& parent)
+@@ -548,6 +595,9 @@ void XmlDocument::readChildElements (XmlElement& parent)
  
                      if (c0 == ']' && input[1] == ']' && input[2] == '>')
                      {
@@ -98,7 +196,23 @@ index 4d40e0b..4052ccb 100644
                          childAppender.append (XmlElement::createTextElement (String (inputStart, input)));
                          input += 3;
                          break;
-@@ -659,7 +701,12 @@ void XmlDocument::readChildElements (XmlElement& parent)
+@@ -608,6 +658,15 @@ void XmlDocument::readChildElements (XmlElement& parent)
+                     String entity;
+                     readEntity (entity);
+ 
++                    // Atlas: an entity with no ';' after it ends the text, and
++                    // with it the document. Going on would search the rest of
++                    // the text again for every '&' left in it.
++                    if (outOfData)
++                    {
++                        setLastError ("unmatched tags", false);
++                        return;
++                    }
++
+                     if (entity.startsWithChar ('<') && entity [1] != 0)
+                     {
+                         auto oldInput = input;
+@@ -659,7 +718,12 @@ void XmlDocument::readChildElements (XmlElement& parent)
              }
  
              if (contentShouldBeUsed)
@@ -111,8 +225,61 @@ index 4d40e0b..4052ccb 100644
          }
      }
  }
+@@ -718,7 +782,9 @@ void XmlDocument::readEntity (String& result)
+                 ++input;
+             }
+ 
+-            ++input;
++            // Atlas: only a ';' is consumed, never the end of the text.
++            if (*input == ';')
++                ++input;
+         }
+         else if (input[0] >= '0' && input[0] <= '9')
+         {
+@@ -747,7 +813,8 @@ void XmlDocument::readEntity (String& result)
+                 ++input;
+             }
+ 
+-            ++input;
++            if (*input == ';')
++                ++input;
+         }
+         else
+         {
+@@ -761,6 +828,31 @@ void XmlDocument::readEntity (String& result)
+     else
+     {
+         auto entityNameStart = input;
++
++        if (limited)
++        {
++            // Atlas: with limits no DTD is read, so an entity reads as its name,
++            // as an undeclared one does without them. The name is looked for
++            // only this far: text full of '&' with no ';' parses in linear time.
++            constexpr int maxEntityNameLength = 32;
++            auto end = input;
++
++            for (int i = 0; i < maxEntityNameLength && *end != 0 && *end != ';'; ++i)
++                ++end;
++
++            if (*end == ';')
++            {
++                result += String (entityNameStart, end);
++                input = end + 1;
++            }
++            else
++            {
++                result += '&';
++            }
++
++            return;
++        }
++
+         auto closingSemiColon = input.indexOf ((juce_wchar) ';');
+ 
+         if (closingSemiColon < 0)
 diff --git a/modules/juce_core/xml/juce_XmlDocument.h b/modules/juce_core/xml/juce_XmlDocument.h
-index 1c9c7dc..3dbd63f 100644
+index 1c9c7dc..8697d02 100644
 --- a/modules/juce_core/xml/juce_XmlDocument.h
 +++ b/modules/juce_core/xml/juce_XmlDocument.h
 @@ -143,6 +143,15 @@ public:
@@ -123,8 +290,8 @@ index 1c9c7dc..3dbd63f 100644
 +
 +        A document whose elements nest deeper than maxDepth, or that holds more
 +        than maxElements elements (text and CDATA included) or maxAttributes
-+        attributes in all, fails to parse. With limits set, entities declared in
-+        a DTD are not expanded.
++        attributes in all, fails to parse. With limits set, no DTD is read, so
++        entities declared in one are not expanded.
 +    */
 +    void setParseLimits (int maxDepth, int maxElements, int maxAttributes) noexcept;
 +

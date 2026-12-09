@@ -1249,19 +1249,11 @@ namespace {
   void refreshBrowserFileCache(std::vector<File>& cache, const std::vector<File>& roots, const String& wildcard,
                                const std::atomic<bool>* cancelled = nullptr, bool subfolders = true) {
     cache.clear();
-    for (const auto& root : roots) {
-      if (!root.isDirectory())
-        continue;
-
-      // Linked folders (samples on another drive) are followed, but never
-      // round in a circle.
-      for (const auto& entry : RangedDirectoryIterator(root, subfolders, wildcard,
-                                                       File::findFiles | File::ignoreHiddenFiles,
-                                                       File::FollowSymlinks::noCycles)) {
-        if (cancelled && cancelled->load(std::memory_order_relaxed)) return;
-        cache.push_back(entry.getFile());
-      }
-    }
+    Array<File> found;
+    if (!LoadSave::findFilesInFolders(found, wildcard, roots, subfolders, cancelled) && cancelled &&
+        cancelled->load(std::memory_order_relaxed))
+      return;
+    cache.assign(found.begin(), found.end());
     // Sort once per scan, with one lowercase key per file. Re-sorting a large
     // IR library on every arrow press can block the message thread for seconds.
     std::vector<std::pair<String, File>> keyed_files;
@@ -1632,7 +1624,7 @@ namespace {
       return items;
 
     try {
-      const json data = LoadSave::parseJsonText(database.loadFileAsString().toStdString());
+      const json data = LoadSave::readJsonFile(database, LoadSave::kMaxContentFileBytes);
       if (data.is_discarded() || !data.is_object() ||
           data.value("schema", 0) != kPresetIndexSchemaVersion ||
           !data.count("presets") || !data["presets"].is_array())
@@ -13086,29 +13078,37 @@ void SynthEditor::startPresetListLoad(bool announce, bool forceRefresh) {
     for (const auto& preset : presets) {
       if (cancelled->load())
         return;
-      // A preset carrying its instruments inside (a zip): they go into the
-      // preset's bank once and the preset becomes plain JSON referring to
-      // them, which the index then reads.
-      if (reorganise && vital::multisample::container::isContainer(preset)) {
-        const String unpacking = "Unpacking the instruments of " + preset.getFileNameWithoutExtension() + " into its bank";
-        post([safe_this, generation, unpacking] {
-          if (safe_this != nullptr && generation == safe_this->preset_list_generation_) {
-            safe_this->preset_index_progress_ = unpacking;
-            safe_this->updatePresetSummary();
-          }
-        });
-        String conversion_error;
-        if (!atlas::library::adoptContainerPreset(preset, data_directory, conversion_error) && conversion_error.isNotEmpty())
-          LoadSave::writeErrorLog("Could not unpack the instruments of " + preset.getFullPathName() + ": " + conversion_error);
+      // One damaged or crafted file is left out of the list, not the end of
+      // the scan, or of the host (bad_alloc included).
+      try {
+        // A preset carrying its instruments inside (a zip): they go into the
+        // preset's bank once and the preset becomes plain JSON referring to
+        // them, which the index then reads.
+        if (reorganise && vital::multisample::container::isContainer(preset)) {
+          const String unpacking = "Unpacking the instruments of " + preset.getFileNameWithoutExtension() + " into its bank";
+          post([safe_this, generation, unpacking] {
+            if (safe_this != nullptr && generation == safe_this->preset_list_generation_) {
+              safe_this->preset_index_progress_ = unpacking;
+              safe_this->updatePresetSummary();
+            }
+          });
+          String conversion_error;
+          if (!atlas::library::adoptContainerPreset(preset, data_directory, conversion_error) && conversion_error.isNotEmpty())
+            LoadSave::writeErrorLog("Could not unpack the instruments of " + preset.getFullPathName() + ": " + conversion_error);
+        }
+        const String key = presetPathKey(preset);
+        auto found = persisted_items.find(key.toStdString());
+        if (found != persisted_items.end() && presetFileStampMatches(found->second, preset)) {
+          items.push_back(found->second);
+          continue;
+        }
+
+        items.push_back(buildPresetBrowserItem(preset, data_directory));
       }
-      const String key = presetPathKey(preset);
-      auto found = persisted_items.find(key.toStdString());
-      if (found != persisted_items.end() && presetFileStampMatches(found->second, preset)) {
-        items.push_back(found->second);
+      catch (const std::exception& e) {
+        LoadSave::writeErrorLog("Skipped the preset " + preset.getFullPathName() + ": " + String(e.what()));
         continue;
       }
-
-      items.push_back(buildPresetBrowserItem(preset, data_directory));
       database_changed = true;
       ++indexed;
       if (Time::getMillisecondCounter() - last_report > 500) {
@@ -13387,7 +13387,13 @@ void SynthEditor::runPresetBackgroundTask(std::function<void(const std::shared_p
   scan.finished = finished;
   scan.thread = std::thread([task = std::move(task), cancelled, finished] {
     struct Finish { std::shared_ptr<std::atomic<bool>> flag; ~Finish() { flag->store(true); } } finish { finished };
-    task(cancelled);
+    // An exception leaving a thread ends the host.
+    try {
+      task(cancelled);
+    }
+    catch (const std::exception& e) {
+      LoadSave::writeErrorLog("A background preset task failed: " + String(e.what()));
+    }
   });
   preset_scans_.push_back(std::move(scan));
 }
@@ -21676,7 +21682,7 @@ bool SynthEditor::loadWavetableIntoCreator(WavetableCreator& creator, const File
         throw std::runtime_error("Unable to decode audio file");
     }
     else {
-      data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
+      data = LoadSave::readJsonFile(file, LoadSave::kMaxContentFileBytes);
       if (data.is_discarded())
         throw std::runtime_error("Unable to parse wavetable JSON");
     }
@@ -25834,7 +25840,7 @@ void SynthEditor::loadLfoPresetFile(int lfoIndex, const File& file) {
   if (!isPositiveAndBelow(lfoIndex, vital::kNumLfos) || !file.existsAsFile())
     return;
 
-  json data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
+  json data = LoadSave::readJsonFile(file, LoadSave::kMaxSettingsFileBytes);
   if (data.is_discarded() || !LineGenerator::isValidJson(data)) {
     showWarningBox("Unable to import LFO preset",
                    "The selected file is not a valid Atlas LFO preset.");
@@ -25975,7 +25981,7 @@ void SynthEditor::loadEffectPresetFile(const String& sectionName, const File& fi
   if (effect_id.isEmpty() || !file.existsAsFile())
     return;
 
-  json data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
+  json data = LoadSave::readJsonFile(file, LoadSave::kMaxContentFileBytes);
   if (data.is_discarded() || !data.count("parameters") || !data["parameters"].is_object()) {
     showWarningBox("Unable to import FX preset",
                    "The selected file is not a valid Atlas FX preset.");
@@ -26023,9 +26029,7 @@ namespace {
   // An FX preset's effect, from its "effect" field; empty when it names none
   // or cannot be read.
   String effectOfPresetFile(const File& file) {
-    if (file.getSize() > (4 << 20))
-      return {};
-    const json data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
+    const json data = LoadSave::readJsonFile(file, 4 << 20);
     if (data.is_object() && data.count("effect") && data["effect"].is_string())
       return String(data["effect"].get<std::string>());
     return {};
@@ -26232,7 +26236,7 @@ bool SynthEditor::loadEffectPresetIntoSlot(const String& sectionName, int slot, 
     return false;
   const String effect_id = strings::kEffectOrder[type - 1];
   const String effect_name = effectName(type - 1);
-  json data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
+  json data = LoadSave::readJsonFile(file, LoadSave::kMaxContentFileBytes);
   if (data.is_discarded() || !data.is_object() || !data.count("parameters") || !data["parameters"].is_object()) {
     showWarningBox("Unable to import FX preset", "The selected file is not a valid Atlas FX preset.");
     postPluginAnnouncement("Unable to import FX preset", AccessibilityHandler::AnnouncementPriority::high);
@@ -26380,7 +26384,7 @@ void SynthEditor::loadFxBusPresetFile(const String& sectionName, const File& fil
   const int bus = fxBusForSection(sectionName);
   const String bus_name = fxBusNameForSection(sectionName);
   String error;
-  const json data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
+  const json data = LoadSave::readJsonFile(file, LoadSave::kMaxContentFileBytes);
   if (synth_.loadFxBusPreset(bus, data, error)) {
     scheduleEffectChainRebuild(sectionName, focusTitle);
     postPluginAnnouncement("Loaded " + bus_name + " preset " + file.getFileNameWithoutExtension(),

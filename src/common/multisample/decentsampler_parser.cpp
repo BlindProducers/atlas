@@ -17,9 +17,13 @@ namespace multisample {
     // from clicking off at note-off without smearing drums.
     constexpr float kDefaultRelease = 0.1f;
     // Work that grows with the product of two parts of a preset (every pair
-    // of samples in a group, every group a binding's tags reach, tag lists
-    // each sample inherits) shares this budget, past which the parse fails.
-    constexpr size_t kMaxParseWork = size_t(1) << 30;
+    // of samples in a group, every group a binding's tags reach, every label
+    // a placed control is compared with) shares this budget, past which the
+    // parse fails.
+    // A unit is about a nanosecond's work (comparing two samples' keys and
+    // velocities), so a crafted preset fails within a second or two, while a
+    // group of 23,000 samples still fits.
+    constexpr size_t kMaxParseWork = size_t(1) << 29;
     // Real presets are well under a megabyte; these keep a crafted one from
     // building a vast XML tree or nesting deep enough to overflow the stack.
     constexpr int64_t kMaxPresetBytes = 4 << 20;
@@ -69,8 +73,27 @@ namespace multisample {
       return found == attributes.end() ? nullptr : &found->second;
     }
 
+    // A value read for every sample may be inherited from <groups>, so what
+    // reads a number or a keyword looks only this far into it.
+    constexpr size_t kMaxNumberLength = 64;
+
+    // The start of a number's text, ASCII only, so a juce::String takes it as it is.
+    std::string numberHead(const std::string& text) {
+      std::string head = text.substr(0, kMaxNumberLength);
+      for (char& c : head) {
+        if (static_cast<unsigned char>(c) >= 0x80)
+          c = 'x';
+      }
+      return head;
+    }
+
     double toNumber(const std::string& text) {
-      return juce::String(text).trim().getDoubleValue();
+      return juce::String(numberHead(text)).trim().getDoubleValue();
+    }
+
+    // A keyword lowercased, or "" for text too long to be one.
+    std::string keyword(const std::string& text) {
+      return text.size() <= kMaxNumberLength ? lower(text) : std::string();
     }
 
     int toInt(const std::string& text) {
@@ -78,7 +101,7 @@ namespace multisample {
     }
 
     bool toBool(const std::string& text) {
-      const std::string value = lower(text);
+      const std::string value = keyword(text);
       return value == "true" || value == "1" || value == "yes" || value == "on";
     }
 
@@ -88,7 +111,7 @@ namespace multisample {
 
     // "3dB" is decibels, anything else a linear gain.
     float linearGain(const std::string& text) {
-      const juce::String value = juce::String(text).trim();
+      const juce::String value = juce::String(numberHead(text)).trim();
       if (value.endsWithIgnoreCase("db"))
         return std::pow(10.0f, static_cast<float>(value.dropLastCharacters(2).trim().getDoubleValue()) / 20.0f);
       return std::max(0.0f, static_cast<float>(value.getDoubleValue()));
@@ -265,6 +288,15 @@ namespace multisample {
           return spend(text.size()) ? tagList(text) : std::vector<std::string>();
         }
 
+        // An inherited tag list, read once however many samples share it.
+        // The values stay where they are while regions are built.
+        const std::vector<std::string>& inheritedTagList(const std::string& text) {
+          auto found = inherited_tag_lists_.find(&text);
+          if (found == inherited_tag_lists_.end())
+            found = inherited_tag_lists_.emplace(&text, spentTagList(text)).first;
+          return found->second;
+        }
+
         void readGroups(const juce::XmlElement& groups) {
           groups_ = attributesOf(groups);
           tally(groups_);
@@ -322,9 +354,17 @@ namespace multisample {
           int index = 0;
           const size_t first_listed = result_.instrument->controls.size();
           for (const auto* tab : ui->getChildWithTagNameIterator("tab")) {
-            std::vector<const juce::XmlElement*> labels;
-            for (const auto* label : tab->getChildWithTagNameIterator("label"))
-              labels.push_back(label);
+            std::vector<PlacedLabel> labels;
+            for (const auto* label : tab->getChildWithTagNameIterator("label")) {
+              if (!placed(*label))
+                continue;
+              std::string text = labelText(*label);
+              if (!text.empty()) {
+                labels.push_back({ label->getDoubleAttribute("x") + 0.5 * label->getDoubleAttribute("width"),
+                                   label->getDoubleAttribute("y") + 0.5 * label->getDoubleAttribute("height"),
+                                   std::move(text) });
+              }
+            }
             const juce::XmlElement* previous = nullptr;
             for (const auto* element : tab->getChildIterator()) {
               const juce::XmlElement* before = previous;
@@ -338,6 +378,8 @@ namespace multisample {
               Control control;
               control.index = index++;
               control.label = controlLabel(*element, attributes, before, labels);
+              if (!result_.error.empty())
+                return;
               auto chosen = options_.control_values.find(control.index);
               const bool user_set = chosen != options_.control_values.end();
               bool audible = false;
@@ -418,52 +460,58 @@ namespace multisample {
           return control.integer ? std::round(value) : value;
         }
 
+        // A <label> with a position and text, read once per tab.
+        struct PlacedLabel {
+          double centre_x, centre_y;
+          std::string text;
+        };
+
+        static std::string labelText(const juce::XmlElement& label) {
+          return label.getStringAttribute("text").trim().toStdString();
+        }
+
+        static bool placed(const juce::XmlElement& item) {
+          return item.hasAttribute("x") && item.hasAttribute("y") && item.hasAttribute("width") &&
+                 item.hasAttribute("height");
+        }
+
         // The name a control shows: its label, else its host parameter name,
         // else the <label> the panel shows on it. Panels place a label's text
         // (centred in its box) at the control's top edge, inside its width,
         // in whatever order the file lists them; without coordinates, a
         // label just before the control names it.
-        static std::string controlLabel(const juce::XmlElement& element, const Attributes& attributes,
-                                        const juce::XmlElement* before,
-                                        const std::vector<const juce::XmlElement*>& labels) {
+        std::string controlLabel(const juce::XmlElement& element, const Attributes& attributes,
+                                 const juce::XmlElement* before, const std::vector<PlacedLabel>& labels) {
           for (const char* name : { "label", "parametername", "text" }) {
             const std::string* value = find(attributes, name);
             if (value != nullptr && !value->empty())
               return *value;
           }
-          auto text = [](const juce::XmlElement& label) {
-            return label.getStringAttribute("text").trim().toStdString();
-          };
-          auto placed = [](const juce::XmlElement& item) {
-            return item.hasAttribute("x") && item.hasAttribute("y") && item.hasAttribute("width") &&
-                   item.hasAttribute("height");
-          };
           if (placed(element)) {
+            if (!spend(labels.size()))
+              return {};
             const double x = element.getDoubleAttribute("x");
             const double y = element.getDoubleAttribute("y");
             const double width = element.getDoubleAttribute("width");
             const double height = std::max(1.0, element.getDoubleAttribute("height"));
-            const juce::XmlElement* best = nullptr;
+            const PlacedLabel* best = nullptr;
             double best_distance = std::numeric_limits<double>::max();
-            for (const juce::XmlElement* label : labels) {
-              if (!placed(*label) || text(*label).empty())
-                continue;
-              const double centre_x = label->getDoubleAttribute("x") + 0.5 * label->getDoubleAttribute("width");
-              const double centre_y = label->getDoubleAttribute("y") + 0.5 * label->getDoubleAttribute("height");
+            for (const PlacedLabel& label : labels) {
               // Above the top edge by up to its height (at least 40), or a little into it.
-              const double above = y - centre_y;
-              if (centre_x < x || centre_x > x + width || above > std::max(40.0, height) || above < -0.25 * height)
+              const double above = y - label.centre_y;
+              if (label.centre_x < x || label.centre_x > x + width || above > std::max(40.0, height) ||
+                  above < -0.25 * height)
                 continue;
-              const double distance = std::abs(above) + std::abs(centre_x - (x + 0.5 * width));
+              const double distance = std::abs(above) + std::abs(label.centre_x - (x + 0.5 * width));
               if (distance < best_distance) {
                 best_distance = distance;
-                best = label;
+                best = &label;
               }
             }
-            return best != nullptr ? text(*best) : std::string();
+            return best != nullptr ? best->text : std::string();
           }
           if (before != nullptr && before->hasTagName("label"))
-            return text(*before);
+            return labelText(*before);
           return {};
         }
 
@@ -679,6 +727,15 @@ namespace multisample {
           return nullptr;
         }
 
+        // A tag's enabled state and volume, as the file and the controls set them.
+        void applyTag(const std::string& tag, bool& disabled, float& gain) const {
+          auto enabled_tag = tag_enabled_.find(tag);
+          disabled = disabled || (enabled_tag != tag_enabled_.end() && !enabled_tag->second);
+          auto volume = tag_volumes_.find(tag);
+          if (volume != tag_volumes_.end())
+            gain *= volume->second;
+        }
+
         int64_t tagId(const std::string& tag) {
           auto found = tag_ids_.find(tag);
           if (found != tag_ids_.end())
@@ -694,7 +751,7 @@ namespace multisample {
           for (const Group& group : groups_list_) {
             for (const Attributes& sample : group.samples) {
               if (const std::string* list = inherited(group, sample, "silencedbytags")) {
-                for (const std::string& tag : spentTagList(*list))
+                for (const std::string& tag : inheritedTagList(*list))
                   silencing.insert(tag);
               }
             }
@@ -734,6 +791,21 @@ namespace multisample {
             const float group_gain = (group_volume ? linearGain(*group_volume) : 1.0f) * knobGain(group.overrides);
             const std::string* group_pan = own(group.overrides, group.attributes, { "grouppan" });
             const std::string* group_tuning = own(group.overrides, group.attributes, { "grouptuning" });
+
+            // What the group's own tags do, worked out once: a sample adds
+            // only the tags it lists that the group doesn't have.
+            if (!spend(group.tags.size()))
+              return;
+            const std::set<std::string> group_tags(group.tags.begin(), group.tags.end());
+            bool group_disabled = false;
+            float group_tag_gain = 1.0f;
+            const std::string* group_choke_tag = nullptr;
+            int group_choke_tags = 0;
+            for (const std::string& tag : group.tags) {
+              applyTag(tag, group_disabled, group_tag_gain);
+              if (silencing.count(tag) && group_choke_tags++ == 0)
+                group_choke_tag = &tag;
+            }
 
             // A round robin without seqLength runs over the positions of the
             // group's samples that share some of its keys and velocities. That
@@ -775,33 +847,25 @@ namespace multisample {
                 continue;
               }
 
-              if (!spend(group.tags.size()))
-                return;
-              std::vector<std::string> tags = group.tags;
+              std::vector<std::string> extra_tags;
               if (const std::string* own_tags = find(sample, "tags")) {
-                std::set<std::string> known(tags.begin(), tags.end());
-                for (const std::string& tag : spentTagList(*own_tags)) {
-                  if (known.insert(tag).second)
-                    tags.push_back(tag);
+                for (std::string& tag : spentTagList(*own_tags)) {
+                  if (!group_tags.count(tag))
+                    extra_tags.push_back(std::move(tag));
                 }
               }
-              bool disabled = false;
-              float tag_gain = 1.0f;
-              for (const std::string& tag : tags) {
-                auto enabled_tag = tag_enabled_.find(tag);
-                disabled = disabled || (enabled_tag != tag_enabled_.end() && !enabled_tag->second);
-                auto volume = tag_volumes_.find(tag);
-                if (volume != tag_volumes_.end())
-                  tag_gain *= volume->second;
-              }
+              bool disabled = group_disabled;
+              float tag_gain = group_tag_gain;
+              for (const std::string& tag : extra_tags)
+                applyTag(tag, disabled, tag_gain);
               if (disabled) {
                 noteSample(sample);
                 continue;
               }
 
               Region region;
-              const int root = parseKey(inherited(group, sample, "rootnote") ? *inherited(group, sample, "rootnote")
-                                                                              : std::string(), 60);
+              const std::string* root_text = inherited(group, sample, "rootnote");
+              const int root = parseKey(root_text ? numberHead(*root_text) : std::string(), 60);
               region.pitch_keycenter = static_cast<float>(root);
               region.lokey = static_cast<int>(inheritedNumber(group, sample, "lonote", 0));
               region.hikey = static_cast<int>(inheritedNumber(group, sample, "hinote", 127));
@@ -853,7 +917,7 @@ namespace multisample {
                   region.loop_mode = LoopMode::kNoLoop;
               }
               if (const std::string* loop_mode = inherited(group, sample, "loopmode")) {
-                const std::string value = lower(*loop_mode);
+                const std::string value = keyword(*loop_mode);
                 region.loop_alternate = value == "pingpong" || value == "ping_pong" || value == "alternate";
                 if (!region.loop_alternate && value != "forward")
                   other_loop_modes++;
@@ -878,7 +942,7 @@ namespace multisample {
               region.ampeg.release = static_cast<float>(
                   std::max(0.001, inheritedNumber(group, sample, "release", kDefaultRelease)));
 
-              const std::string trigger = inherited(group, sample, "trigger") ? lower(*inherited(group, sample, "trigger")) : "";
+              const std::string trigger = inherited(group, sample, "trigger") ? keyword(*inherited(group, sample, "trigger")) : "";
               if (trigger == "release")
                 region.trigger = Trigger::kRelease;
               else if (trigger == "first")
@@ -914,7 +978,7 @@ namespace multisample {
               // bug), and stacking them is louder and smears the attack, so
               // they take turns. An explicit seqMode="always" still stacks.
               const std::string* mode_text = inherited(group, sample, "seqmode");
-              std::string mode = mode_text ? lower(*mode_text) : "always";
+              std::string mode = mode_text ? keyword(*mode_text) : "always";
               if (mode_text == nullptr && positionsAround(index) > 1) {
                 mode = "round_robin";
                 inferred_round_robins++;
@@ -935,8 +999,10 @@ namespace multisample {
               }
 
               // A region chokes through one tag and is choked by one.
-              int choke_tags = 0;
-              for (const std::string& tag : tags) {
+              int choke_tags = group_choke_tags;
+              if (group_choke_tag != nullptr)
+                region.group = tagId(*group_choke_tag);
+              for (const std::string& tag : extra_tags) {
                 if (!silencing.count(tag))
                   continue;
                 if (choke_tags++ == 0)
@@ -944,7 +1010,7 @@ namespace multisample {
               }
               several_choke_tags = several_choke_tags || choke_tags > 1;
               if (const std::string* list = inherited(group, sample, "silencedbytags")) {
-                const std::vector<std::string> silencers = spentTagList(*list);
+                const std::vector<std::string>& silencers = inheritedTagList(*list);
                 if (!silencers.empty())
                   region.off_by = tagId(silencers.front());
                 several_silencers = several_silencers || silencers.size() > 1;
@@ -955,10 +1021,10 @@ namespace multisample {
                 region.off_time = static_cast<float>(toNumber(*decay));
               }
               else if (const std::string* silencing_mode = inherited(group, sample, "silencingmode"))
-                region.off_mode = lower(*silencing_mode) == "normal" ? OffMode::kNormal : OffMode::kFast;
+                region.off_mode = keyword(*silencing_mode) == "normal" ? OffMode::kNormal : OffMode::kFast;
 
               if (const std::string* delay = inherited(group, sample, "delay")) {
-                const std::string unit = inherited(group, sample, "delayunit") ? lower(*inherited(group, sample, "delayunit"))
+                const std::string unit = inherited(group, sample, "delayunit") ? keyword(*inherited(group, sample, "delayunit"))
                                                                                : "seconds";
                 if (unit == "seconds")
                   region.delay = static_cast<float>(std::max(0.0, toNumber(*delay)));
@@ -1071,6 +1137,7 @@ namespace multisample {
         RefusedPaths refused_;
         size_t group_tag_count_ = 0;
         size_t work_ = 0;
+        std::map<const std::string*, std::vector<std::string>> inherited_tag_lists_;
 
         Attributes groups_;
         Attributes instrument_overrides_;

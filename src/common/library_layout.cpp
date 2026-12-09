@@ -1310,7 +1310,7 @@ ArchiveResult writeBankArchive(const juce::File& source, const juce::File& desti
     if (file.hasFileExtension(juce::String(".") + vital::kPresetExtension) &&
         stored_path.startsWith(archiveFolderName(Kind::kPresets) + "/") &&
         !vital::multisample::container::isContainer(content)) {
-      json data = LoadSave::parseJsonText(content.loadFileAsString().toStdString());
+      json data = LoadSave::readJsonFile(content, LoadSave::kMaxContentFileBytes);
       if (data.is_object() && LoadSave::stripPrivatePaths(data)) {
         const std::string text = LoadSave::dumpState(data);
         zip.addEntry(new juce::MemoryInputStream(text.data(), text.size(), true), 6, bank_name + "/" + stored_path,
@@ -1328,42 +1328,21 @@ ArchiveResult writeBankArchive(const juce::File& source, const juce::File& desti
   // With `follow`, folder links are walked too, each real folder once and
   // never deeper than any bank goes, and below a link only Atlas files are
   // taken.
-  std::set<juce::String> entered;
-  std::function<void(const juce::File&, const juce::String&, bool, bool, int)> walk =
-      [&](const juce::File& folder, const juce::String& prefix, bool follow, bool through_link, int depth) {
-        const juce::File real = realPath(folder);
-        if (real == juce::File() || depth > 32 || !entered.insert(real.getFullPathName()).second)
-          return;
-        juce::Array<juce::File> children;
-        folder.findChildFiles(children, juce::File::findFilesAndDirectories | juce::File::ignoreHiddenFiles, false, "*",
-                              juce::File::FollowSymlinks::no);
-        std::sort(children.begin(), children.end(), naturalPathLess);
-        for (const auto& child : children) {
-          if (stopped())
-            return;
-          if (isHiddenName(child.getFileName()))
-            continue;
-          const juce::String stored = prefix + "/" + child.getFileName();
-          if (child.isSymbolicLink() && child.isDirectory()) {
-            if (follow)
-              walk(child, stored, follow, true, depth + 1);
-            else
-              ++result.left_out;
-          }
-          else if (child.isDirectory())
-            walk(child, stored, follow, through_link, depth + 1);
-          else if (through_link && !isAtlasFile(child))
-            ++result.left_out;
-          else
-            add(child, stored, follow);
-        }
-      };
+  LoadSave::FolderWalker walker;
   auto addFolder = [&](const juce::File& folder, const juce::String& prefix, bool follow) {
-    if (folder.isSymbolicLink() && !follow) {
-      ++result.left_out;
-      return;
-    }
-    walk(folder, prefix, follow, folder.isSymbolicLink(), 0);
+    LoadSave::FolderWalker::Options options;
+    options.follow_links = follow;
+    options.stop = stopped;
+    options.order = naturalPathLess;
+    options.skip = [](const juce::File& child) { return isHiddenName(child.getFileName()); };
+    options.on_skipped_link = [&](const juce::File&) { ++result.left_out; };
+    walker.walk(folder, options, [&](const juce::File& file, bool below_link) {
+      if (below_link && !isAtlasFile(file)) {
+        ++result.left_out;
+        return;
+      }
+      add(file, prefix + "/" + file.getRelativePathFrom(folder).replaceCharacter('\\', '/'), follow);
+    });
   };
 
   if (location.in_kind && location.kind == Kind::kPresets && location.bank.isNotEmpty() && location.folders.isEmpty()) {
@@ -1477,7 +1456,7 @@ InstrumentManifest readInstrumentManifest(const juce::File& folder) {
   // value() throws when a field has another type: a manifest from someone
   // else's bank must not end the host.
   try {
-    const json data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
+    const json data = LoadSave::readJsonFile(file, LoadSave::kMaxSettingsFileBytes);
     if (data.is_discarded() || !data.is_object())
       return manifest;
     manifest.hash = juce::String(data.value("hash", std::string()));
@@ -1759,7 +1738,7 @@ namespace {
     if (!index.existsAsFile())
       return;
     try {
-      json data = LoadSave::parseJsonText(index.loadFileAsString().toStdString());
+      json data = LoadSave::readJsonFile(index, LoadSave::kMaxContentFileBytes);
       if (!data.is_discarded() && followMoves(data, { { from, to } }))
         index.replaceWithText(juce::String(data.dump(2)));
     }
