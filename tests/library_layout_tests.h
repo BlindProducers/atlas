@@ -39,6 +39,12 @@ namespace {
     bool isolated() const { return LoadSave::getDataDirectory() == folder; }
   };
 
+  // Keeps what an editor says away from the user's screen reader.
+  struct QuietSpeech {
+    QuietSpeech() { atlas::speech::setObserverForTesting([](const String&) {}); }
+    ~QuietSpeech() { atlas::speech::setObserverForTesting({}); }
+  };
+
   // A preset file as Atlas writes one: sorted keys, so "author" comes first
   // and the metadata readers find it, padded past their minimum size.
   bool writeLayoutPreset(const File& file, const String& author, const String& style = "Bass",
@@ -539,6 +545,87 @@ namespace {
     expect(!other.getParentDirectory().getChildFile("escaped.atp").exists() && !other.getChildFile("escaped.atp").exists(),
            "nothing lands outside the library");
 
+    // A linked file is archived as the file it leads to. A link inside an
+    // archive is refused: filing it would merge what it leads to, here a
+    // library into itself, deleting its files. Windows makes links only in
+    // Developer Mode.
+    const File linked_pack = data.getChildFile("User/Wavetables/Linked");
+    const File linked_pack_archive = archive.getSiblingFile("Linked pack.atb");
+    const bool made_link = linked_pack.createDirectory() &&
+                           File::createSymbolicLink(linked_pack.getChildFile("l.att"),
+                                                    data.getChildFile("User/Wavetables/Alpha/w.att").getFullPathName(), true);
+#if !JUCE_WINDOWS
+    expect(made_link, "a linked file is made");
+#endif
+    const File link = other.getSiblingFile(other.getFileName() + " link");
+    const File linked = archive.getSiblingFile("Linked.atb");
+    if (made_link) {
+      const lib::ArchiveResult linked_written = lib::writeBankArchive(linked_pack, linked_pack_archive);
+      imported = lib::importBankArchive(linked_pack_archive, lib::Library::kThirdParty, other, "Fallback");
+      const File arrived = other.getChildFile("Third Party/Wavetables/Linked pack/l.att");
+      expect(linked_written.ok() && imported.ok() && arrived.existsAsFile() && !arrived.isSymbolicLink() &&
+                 arrived.loadFileAsString() == "Atlas layout test file",
+             "a linked file exports as its contents and imports back: " + imported.error.toStdString());
+
+      expect(File::createSymbolicLink(link, other.getChildFile("Third Party").getFullPathName(), true),
+             "a link to the Third Party library is made");
+      {
+        ZipFile::Builder builder;
+        builder.addFile(link, 0, "Linked/Presets");
+        builder.addFile(data.getChildFile("User/Wavetables/Alpha/w.att"), 9, "Linked/Wavetables/w.att");
+        FileOutputStream output(linked);
+        expect(output.openedOk() && builder.writeToStream(output, nullptr), "an archive holding a link is written");
+      }
+      link.deleteFile();
+      imported = lib::importBankArchive(linked, lib::Library::kThirdParty, other, "Linked");
+      expect(!imported.ok() && !other.getChildFile("Third Party/Banks/Linked").exists(), "an archive with a link is refused");
+      expectLayout(other, { "Third Party/Banks/Alpha/Bass/a.atp", "Third Party/Wavetables/Alpha/w.att" },
+                   "after the archive with a link");
+    }
+
+    // Names starting with ~ below the bank's folder are names like any other,
+    // never the home folder, also when a second import numbers a loose
+    // instrument. Where that breaks, the preset lands in the home folder
+    // (CFFIXED_USER_HOME on macOS when set, otherwise HOME) and is removed.
+    const File tilde = archive.getSiblingFile("Tilde.atb");
+    const File home_file = File::getSpecialLocation(File::userHomeDirectory).getChildFile("Atlas tilde test.atp");
+    {
+      ZipFile::Builder builder;
+      builder.addFile(bank.getChildFile("b.atp"), 9, "Tilde/Presets/~/Atlas tilde test.atp");
+      builder.addFile(data.getChildFile("User/Wavetables/Alpha/w.att"), 9, "Tilde/Samples/~Atlas tilde test.wav");
+      builder.addFile(data.getChildFile("User/Wavetables/Alpha/w.att"), 9, "Tilde/Multisamples/~Atlas tilde test.sfz");
+      FileOutputStream output(tilde);
+      expect(output.openedOk() && builder.writeToStream(output, nullptr), "an archive with ~ names is written");
+    }
+    imported = lib::importBankArchive(tilde, lib::Library::kThirdParty, other, "Tilde");
+    const lib::ImportResult again = lib::importBankArchive(tilde, lib::Library::kThirdParty, other, "Tilde");
+    expect(imported.ok() && again.ok(), "an archive with ~ names imports, twice: " + imported.error.toStdString() + " " +
+                                            again.error.toStdString());
+    expectLayout(other, { "Third Party/Banks/Tilde/~/Atlas tilde test.atp", "Third Party/Samples/Tilde/~Atlas tilde test.wav",
+                          "Third Party/Multisamples/~Atlas tilde test.sfz",
+                          "Third Party/Multisamples/~Atlas tilde test 2.sfz" },
+                 "after the archive with ~ names");
+    expect(!home_file.exists(), "nothing lands in the home folder");
+    home_file.deleteFile();
+
+    // Nor is a bank or pack named after one, off Windows, where ~ is a
+    // character like any other.
+#if JUCE_WINDOWS
+    const String sketches = "~Sketches";
+#else
+    const String sketches = "Sketches";
+    expect(lib::legalName("~", "Bank") == "Bank" &&
+               lib::bankDirectory(lib::Library::kThirdParty, "~", other) == other.getChildFile("Third Party/Banks/My Bank"),
+           "a bank named ~ stays in its library");
+#endif
+    const String accented = String::fromUTF8("Été 夜");
+    expect(lib::legalName("~Sketches", "Bank") == sketches && lib::legalName(" . " + accented, "Bank") == accented &&
+               lib::legalName("Lo~Fi", "Bank") == "Lo~Fi" &&
+               lib::packDirectory(lib::Library::kThirdParty, lib::Kind::kWavetables, "~Sketches", other) ==
+                   other.getChildFile("Third Party/Wavetables").getChildFile(sketches),
+           "a name keeps its letters, and a leading ~ only where it is a character: " +
+               lib::legalName("~Sketches", "Bank").toStdString());
+
     // A pack exports and imports as a pack.
     const File tables_archive = archive.getSiblingFile("Alpha Tables.atb");
     const lib::ArchiveResult tables = lib::writeBankArchive(data.getChildFile("User/Wavetables/Alpha"), tables_archive);
@@ -568,7 +655,7 @@ namespace {
     const lib::ArchiveResult empty = lib::writeBankArchive(other.getChildFile("Nothing"), archive.getSiblingFile("Nothing.atb"));
     expect(!empty.ok(), "a missing folder is refused");
 
-    for (const auto& made : { archive, rootless, evil, tables_archive, loose_archive })
+    for (const auto& made : { archive, rootless, evil, linked_pack_archive, linked, tilde, tables_archive, loose_archive })
       made.deleteFile();
     other.deleteRecursively();
   }
@@ -577,6 +664,7 @@ namespace {
   // and Next; LFO presets the same way; FX bus presets apart; and the FX and
   // LFO presets groups a screen reader enters.
   void testPresetBrowsersFilterAndLoad() {
+    QuietSpeech quiet;
     LayoutTestLibrary library;
     if (!library.isolated())
       return;
@@ -671,6 +759,7 @@ namespace {
   // taken in. Every folder is a temporary one.
   void testLibraryMoves() {
     using Outcome = lib::Relocation::Outcome;
+    QuietSpeech quiet;
     LayoutTestLibrary library(lib::kLayoutVersion);
     expect(library.isolated(), "the test's Atlas folder is its own temporary folder");
     if (!library.isolated())

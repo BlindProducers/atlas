@@ -73,6 +73,36 @@ namespace {
     return file.hasFileExtension(vital::kPresetExtension) || file.hasFileExtension(vital::kLegacyPresetExtension);
   }
 
+  // `name` below `folder`, taken literally: getChildFile reads a name
+  // starting with '~' as a home folder. For a name made by legalName, or a
+  // name or relative path listed from a folder, which never leads out of it.
+  juce::File childNamed(const juce::File& folder, const juce::String& name) {
+    return juce::File::createFileWithoutCheckingPath(juce::File::addTrailingSeparator(folder.getFullPathName()) + name);
+  }
+
+  // A free name beside `file`, numbered as freeInstrumentFolder numbers a
+  // folder and joined literally: getNonexistentSibling reads a name starting
+  // with '~' as a home folder.
+  juce::File freeSibling(const juce::File& file) {
+    const juce::File folder = file.getParentDirectory();
+    const juce::String stem = file.getFileNameWithoutExtension();
+    const juce::String extension = file.getFileExtension();
+    juce::File candidate = file;
+    for (int n = 2; candidate.exists(); ++n)
+      candidate = childNamed(folder, stem + " " + juce::String(n) + extension);
+    return candidate;
+  }
+
+  // A relative path read from a preset or a manifest, below `folder`; none
+  // when it is absolute or leads out of it. getChildFile takes what follows
+  // a leading "./" literally, so a name starting with '~' is a name.
+  juce::File fileBelow(const juce::File& folder, const juce::String& relative) {
+    if (relative.isEmpty() || (juce::File::isAbsolutePath(relative) && !relative.startsWithChar('~')))
+      return {};
+    const juce::File file = folder.getChildFile("./" + relative);
+    return file.isAChildOf(folder) ? file : juce::File();
+  }
+
   // Everything under `from` goes to `to`, merging folders that are both
   // there. Two files of one name: `replace` puts the new one in place of the
   // old (and counts it), otherwise both are kept. Each rename is recorded.
@@ -80,6 +110,12 @@ namespace {
                  bool replace = false, int* replaced = nullptr) {
     if (from == to)
       return true;
+    // A link is only ever renamed: merging or replacing through it would
+    // move or delete the files it points at.
+    if (from.isSymbolicLink() && to.exists()) {
+      problems.add("Left the link " + from.getFullPathName() + " where it is");
+      return false;
+    }
     if (!to.exists()) {
       if (!to.getParentDirectory().createDirectory()) {
         problems.add("Could not create " + to.getParentDirectory().getFullPathName());
@@ -95,7 +131,7 @@ namespace {
     if (from.isDirectory() && to.isDirectory()) {
       bool ok = true;
       for (const auto& child : contentOf(from))
-        ok = mergeMove(child, to.getChildFile(child.getFileName()), moves, problems, replace, replaced) && ok;
+        ok = mergeMove(child, childNamed(to, child.getFileName()), moves, problems, replace, replaced) && ok;
       // What is left is hidden (.DS_Store); the folder goes with it.
       juce::Array<juce::File> left;
       from.findChildFiles(left, juce::File::findFilesAndDirectories, false);
@@ -117,7 +153,7 @@ namespace {
       problems.add("Could not replace " + to.getFullPathName());
       return false;
     }
-    const juce::File alternative = to.getNonexistentSibling(false);
+    const juce::File alternative = freeSibling(to);
     if (from.moveFileTo(alternative)) {
       moves.push_back({ from, alternative });
       problems.add(to.getFullPathName() + " was there already, so " + from.getFileName() + " became " +
@@ -336,7 +372,12 @@ namespace {
     const juce::File bank = bankDirectory(library, name, data_directory);
     for (const auto& child : contentOf(root)) {
       Kind kind;
-      if (child.isDirectory() && kindFromFolderName(child.getFileName(), kind)) {
+      if (child.isSymbolicLink()) {
+        // Filing a link would move what it points at.
+        if (!importing)
+          lines.add("Left " + child.getRelativePathFrom(data_directory) + " where it is");
+      }
+      else if (child.isDirectory() && kindFromFolderName(child.getFileName(), kind)) {
         if (kind == Kind::kPresets) {
           move(child, bank);
           result.presets = true;
@@ -350,11 +391,11 @@ namespace {
                                                          libraryDirectory(library, data_directory)) != juce::File())
                 continue;   // the library has it; the copy goes with the staging folder
             }
-            juce::File target = instruments.getChildFile(instrument.getFileName());
+            juce::File target = childNamed(instruments, instrument.getFileName());
             if (target.exists()) {
               // Two instruments are never merged into one folder.
               target = instrument.isDirectory() ? freeInstrumentFolder(instruments, instrument.getFileName())
-                                                : target.getNonexistentSibling(false);
+                                                : freeSibling(target);
             }
             move(instrument, target);
           }
@@ -367,7 +408,7 @@ namespace {
         }
       }
       else if (!child.isDirectory() && isPresetFile(child)) {
-        move(child, bank.getChildFile(child.getFileName()));
+        move(child, childNamed(bank, child.getFileName()));
         result.presets = true;
       }
       else if (!importing) {
@@ -485,11 +526,11 @@ juce::File kindDirectory(Library library, Kind kind, const juce::File& data_dire
 }
 
 juce::File bankDirectory(Library library, const juce::String& bank, const juce::File& data_directory) {
-  return kindDirectory(library, Kind::kPresets, data_directory).getChildFile(legalName(bank, kDefaultBankFallback));
+  return childNamed(kindDirectory(library, Kind::kPresets, data_directory), legalName(bank, kDefaultBankFallback));
 }
 
 juce::File packDirectory(Library library, Kind kind, const juce::String& pack, const juce::File& data_directory) {
-  return kindDirectory(library, kind, data_directory).getChildFile(legalName(pack, "Pack"));
+  return childNamed(kindDirectory(library, kind, data_directory), legalName(pack, "Pack"));
 }
 
 std::vector<juce::File> bankFolders(Library library, const juce::File& data_directory) {
@@ -535,11 +576,17 @@ juce::String legalName(const juce::String& name, const juce::String& fallback) {
   juce::String legal = juce::File::createLegalFileName(name.trim()).removeCharacters("\\/:*?\"<>|");
   while (legal.contains(".."))
     legal = legal.replace("..", ".");
-  legal = legal.trimCharactersAtStart(". ").trimCharactersAtEnd(". ");
+  // Off Windows a leading '~' goes too: a path starting with one is a home folder.
+#if JUCE_WINDOWS
+  const char* const leading = ". ";
+#else
+  const char* const leading = ". ~";
+#endif
+  legal = legal.trimCharactersAtStart(leading).trimCharactersAtEnd(". ");
   // As Windows takes a name: control characters become spaces and a device
   // name (CON, AUX, NUL, COM1 and the like) gets an underscore, so a bank
   // typed as "Aux" is the folder Aux_. Nothing changes elsewhere.
-  legal = atlas::community::systemFileName(legal).trimCharactersAtStart(". ").trimCharactersAtEnd(". ");
+  legal = atlas::community::systemFileName(legal).trimCharactersAtStart(leading).trimCharactersAtEnd(". ");
   return legal.isNotEmpty() ? legal : fallback;
 }
 
@@ -702,11 +749,11 @@ MigrationReport migrate(const juce::File& data_directory) {
           if (entry.isDirectory()) {
             if (library == Library::kFactory) {
               if (entry.getFileName() == kAtlasFactoryPresets)
-                target = bankDirectory(library, kAtlasFactoryBank, data_directory).getChildFile(entry.getFileName());
+                target = childNamed(bankDirectory(library, kAtlasFactoryBank, data_directory), entry.getFileName());
               else if (entry.getFileName() == kVitalFactoryBank)
                 target = bankDirectory(library, kVitalFactoryBank, data_directory);
               else
-                target = bankDirectory(library, kVitalFactoryBank, data_directory).getChildFile(entry.getFileName());
+                target = childNamed(bankDirectory(library, kVitalFactoryBank, data_directory), entry.getFileName());
             }
             else
               target = bankDirectory(library, entry.getFileName(), data_directory);
@@ -716,7 +763,7 @@ MigrationReport migrate(const juce::File& data_directory) {
                                     : library == Library::kFactory ? juce::String(kVitalFactoryBank)
                                     : library == Library::kCommunity ? juce::String("Unknown uploader")
                                                                      : juce::String("Imported");
-            target = bankDirectory(library, bank, data_directory).getChildFile(entry.getFileName());
+            target = childNamed(bankDirectory(library, bank, data_directory), entry.getFileName());
           }
           else {
             lines.add("Left " + entry.getRelativePathFrom(data_directory) + " where it is");
@@ -814,8 +861,16 @@ ImportResult importBankArchive(const juce::File& archive, Library library, const
     if (skip)
       continue;
     const juce::File destination = staging.getChildFile(parts.joinIntoString("/"));
+    // Off Windows, a first part starting with '~' is a home folder, which
+    // isAChildOf refuses too.
     if (!destination.isAChildOf(staging)) {
       result.error = "The bank file holds an entry outside its folder: " + zip.getEntry(i)->filename;
+      staging.deleteRecursively();
+      return result;
+    }
+    // Filing the bank would follow it.
+    if (zip.getEntry(i)->isSymbolicLink) {
+      result.error = "The bank file holds a link: " + zip.getEntry(i)->filename;
       staging.deleteRecursively();
       return result;
     }
@@ -904,7 +959,7 @@ namespace {
         const auto spec = vital::multisample::InstrumentSpec::fromJson(item.value());
         juce::File entry;
         if (!spec.library_instrument.empty())
-          entry = instrumentsDirectory(library_directory).getChildFile(juce::String(spec.library_instrument));
+          entry = fileBelow(instrumentsDirectory(library_directory), juce::String(spec.library_instrument));
         if (!entry.existsAsFile())
           entry = findInstrumentAnywhere(spec.hash, data_directory);
         if (!entry.existsAsFile())
@@ -946,7 +1001,17 @@ ArchiveResult writeBankArchive(const juce::File& source, const juce::File& desti
         return;
       }
     }
-    zip.addFile(file, compressionFor(file), bank_name + "/" + stored_path);
+    if (file.isSymbolicLink()) {
+      // addFile would store the link, which no import takes: the file it
+      // leads to goes in its place, and a link to anything else stays out.
+      if (!file.existsAsFile())
+        return;
+      zip.addEntry(std::make_unique<juce::FileInputStream>(file), compressionFor(file), bank_name + "/" + stored_path,
+                   file.getLastModificationTime());
+    }
+    else {
+      zip.addFile(file, compressionFor(file), bank_name + "/" + stored_path);
+    }
     total_bytes += file.getSize();
     ++result.added;
   };
@@ -971,7 +1036,7 @@ ArchiveResult writeBankArchive(const juce::File& source, const juce::File& desti
     // A bank: its presets, the packs of its name and the instruments its presets play.
     addFolder(source, archiveFolderName(Kind::kPresets));
     for (Kind kind : { Kind::kWavetables, Kind::kSamples, Kind::kLfos, Kind::kFx, Kind::kImpulseResponses }) {
-      const juce::File pack = kindDirectory(location.library, kind, data_directory).getChildFile(location.bank);
+      const juce::File pack = childNamed(kindDirectory(location.library, kind, data_directory), location.bank);
       if (pack.isDirectory())
         addFolder(pack, archiveFolderName(kind));
     }
@@ -1124,7 +1189,7 @@ juce::File instrumentFolderOf(const juce::File& file, const juce::File& data_dir
   const Location location = locate(file, data_directory);
   if (!location.in_kind || location.kind != Kind::kMultisamples || location.pack.isEmpty())
     return {};
-  return kindDirectory(location.library, Kind::kMultisamples, data_directory).getChildFile(location.pack);
+  return childNamed(kindDirectory(location.library, Kind::kMultisamples, data_directory), location.pack);
 }
 
 juce::File findInstrumentByHash(const std::string& hash, const juce::File& library_directory) {
@@ -1133,7 +1198,7 @@ juce::File findInstrumentByHash(const std::string& hash, const juce::File& libra
   for (const auto& folder : contentOf(instrumentsDirectory(library_directory), juce::File::findDirectories)) {
     const auto manifest = readInstrumentManifest(folder);
     if (manifest.valid && manifest.hash == juce::String(hash)) {
-      const juce::File entry = folder.getChildFile(manifest.entry);
+      const juce::File entry = fileBelow(folder, manifest.entry);
       if (entry.existsAsFile())
         return entry;
     }
@@ -1179,7 +1244,7 @@ juce::File placeInstrument(const juce::File& library_directory, const juce::Stri
   if (in_place && entry_file.existsAsFile()) {
     const juce::File folder = instrumentFolderOf(entry_file, library_directory.getParentDirectory());
     const auto manifest = folder != juce::File() ? readInstrumentManifest(folder) : InstrumentManifest();
-    if (manifest.valid && folder.getChildFile(manifest.entry) == entry_file && manifest.hash != juce::String(hash)) {
+    if (manifest.valid && fileBelow(folder, manifest.entry) == entry_file && manifest.hash != juce::String(hash)) {
       std::vector<vital::multisample::FileInfo> relative_to_folder = files;
       for (auto& info : relative_to_folder)
         info.relative = info.file.getRelativePathFrom(folder).replaceCharacter('\\', '/').toStdString();
@@ -1195,6 +1260,11 @@ juce::File placeInstrument(const juce::File& library_directory, const juce::Stri
     return existing;
 
   const juce::File folder = freeInstrumentFolder(instruments, name);
+  const juce::File placed_entry = fileBelow(folder, juce::String(entry));
+  if (placed_entry == juce::File()) {
+    error = "The instrument has unsafe paths.";
+    return {};
+  }
   const juce::File partial = placingFolder(folder);
   partial.deleteRecursively();
   std::string place_error;
@@ -1205,7 +1275,7 @@ juce::File placeInstrument(const juce::File& library_directory, const juce::Stri
   }
   if (!completeInstrumentFolder(partial, folder, manifestFor(name, hash, entry, format, files, path_overrides), error))
     return {};
-  return folder.getChildFile(juce::String(entry));
+  return placed_entry;
 }
 
 bool adoptContainerPreset(const juce::File& preset, const juce::File& data_directory, juce::String& error) {
@@ -1246,6 +1316,11 @@ bool adoptContainerPreset(const juce::File& preset, const juce::File& data_direc
     juce::File entry = findInstrumentByHash(spec.hash, library_directory);
     if (entry == juce::File()) {
       const juce::File folder = freeInstrumentFolder(instrumentsDirectory(library_directory), juce::String(spec.name));
+      entry = fileBelow(folder, juce::String(spec.entry));
+      if (entry == juce::File()) {
+        error = "The instrument has unsafe paths.";
+        return false;
+      }
       const juce::File partial = placingFolder(folder);
       std::string extract_error;
       if (!ms::container::extractTo(preset, spec.hash, spec.files, partial, {}, extract_error)) {
@@ -1260,7 +1335,6 @@ bool adoptContainerPreset(const juce::File& preset, const juce::File& data_direc
                                                 spec.path_overrides),
                                     error))
         return false;
-      entry = folder.getChildFile(juce::String(spec.entry));
     }
     spec.library_instrument = libraryInstrumentPath(entry, library_directory).toStdString();
     spec.path = entry.getFullPathName().toStdString();
@@ -1387,7 +1461,7 @@ namespace {
       std::set<juce::String> present;
       for (const auto& entry : entries) {
         const juce::String relative = entry.getRelativePathFrom(from);
-        const juce::File target = staging.getChildFile(relative);
+        const juce::File target = childNamed(staging, relative);
         if (entry.isDirectory()) {
           if (!target.isDirectory() && !target.createDirectory()) {
             error = "Could not create " + target.getFullPathName();
@@ -1423,7 +1497,7 @@ namespace {
           ++it;
           continue;
         }
-        staging.getChildFile(it->first).deleteFile();
+        childNamed(staging, it->first).deleteFile();
         it = copied.erase(it);
         ++changes;
       }
@@ -1581,7 +1655,7 @@ namespace {
     juce::Array<juce::File> children;
     from.findChildFiles(children, juce::File::findFilesAndDirectories, false);
     for (const auto& child : children) {
-      const juce::File target = to.getChildFile(child.getFileName());
+      const juce::File target = childNamed(to, child.getFileName());
       if (child.isDirectory())
         ok = takeIn(child, target, files) && ok;
       else if (isHiddenName(child.getFileName()) || child.isHidden())
