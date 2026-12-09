@@ -260,23 +260,21 @@ bool readMidiFileContents(const void* bytes, size_t size, double max_seconds, do
     else
       contents.seconds_per_quarter = tempos.front().microseconds / 1.0e6;
   }
-  // Ticks only grow within a track, so each track walks the map forwards once.
-  auto secondsAt = [&](uint64_t tick, size_t& index) {
-    while (index + 1 < stretches.size() && stretches[index + 1].tick <= tick)
-      ++index;
-    const Stretch& stretch = stretches[index];
+  // The last stretch starting at or before `tick`, found by bisection, so
+  // that many tracks cost no more than one.
+  auto secondsAt = [&](uint64_t tick) {
+    const auto after = std::upper_bound(stretches.begin(), stretches.end(), tick,
+                                        [](uint64_t at, const Stretch& stretch) { return at < stretch.tick; });
+    const Stretch& stretch = *std::prev(after);
     return (stretch.seconds + static_cast<double>(tick - stretch.tick) * stretch.tick_seconds) * scale;
   };
 
-  size_t first_index = 0;
-  const double end_seconds = first_note == std::numeric_limits<uint64_t>::max()
-                                 ? max_seconds
-                                 : secondsAt(first_note, first_index) + max_seconds;
+  const double end_seconds =
+      first_note == std::numeric_limits<uint64_t>::max() ? max_seconds : secondsAt(first_note) + max_seconds;
   for (const auto& [begin, end] : tracks) {
-    size_t index = 0;
     walkTrack(data, begin, end,
               [&](uint64_t tick, uint8_t status, uint8_t data1, uint8_t data2, int count) {
-                const double seconds = secondsAt(tick, index);
+                const double seconds = secondsAt(tick);
                 if (seconds >= end_seconds) {
                   contents.cut = true;
                   return false;
@@ -338,6 +336,11 @@ juce::String Renderer::readMidiFile(const juce::File& file, int transpose, doubl
   const double start = first_note->getTimeStamp();
   std::set<std::pair<int, int>> sounding;   // channel and note
   std::set<int> sustained;                  // channels with the sustain pedal down
+  // render() places each event in its block's buffer by a search of the
+  // ones before it: a block keeps no more events than real music puts in it.
+  static constexpr int kMaxEventsPerBlock = 1024;
+  juce::int64 block = -1;
+  int block_events = 0;
   seconds_ = 0.0;
   for (auto message : messages) {
     const double at = std::max(0.0, message.getTimeStamp() - start);
@@ -345,6 +348,13 @@ juce::String Renderer::readMidiFile(const juce::File& file, int transpose, doubl
       seconds_ = kMaxMidiSeconds;
       break;
     }
+    const juce::int64 message_block = std::llround(at * kSampleRate) / kBlockSamples;
+    if (message_block != block) {
+      block = message_block;
+      block_events = 0;
+    }
+    if (++block_events > kMaxEventsPerBlock)
+      continue;
     const int channel = message.getChannel();
     if (message.isNoteOn())
       sounding.insert({ channel, message.getNoteNumber() });

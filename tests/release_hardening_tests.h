@@ -869,6 +869,21 @@ namespace {
     expect(dense_read && contents.messages.size() == 100000 && !contents.cut && seconds < 0.5,
            "a MIDI file of 100,000 notes and 11,500 tempos reads in moments (" + std::to_string(seconds) + " s)");
 
+    // One note in each of 100,000 tracks, after 200,000 tempo events.
+    std::vector<std::string> many_tracks(1);
+    for (int i = 0; i < 200000; ++i)
+      tempo(many_tracks[0], 1, 500000);
+    for (int i = 0; i < 100000; ++i) {
+      many_tracks.emplace_back();
+      note(many_tracks.back(), 300000, 100);
+    }
+    const std::string spread = midiFile(many_tracks);
+    start = std::chrono::steady_clock::now();
+    const bool spread_read = readMidiFileContents(spread.data(), spread.size(), 60.0, 1.0, contents);
+    seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    expect(spread_read && contents.messages.size() == 100000 && seconds < 0.5,
+           "100,000 MIDI tracks after 200,000 tempo events read in moments (" + std::to_string(seconds) + " s)");
+
     std::string hostile("\x00\x90\x3c\x64", 4);
     for (int i = 1; i < 1000000; ++i)
       hostile += std::string("\x00\x3c\x64", 3);
