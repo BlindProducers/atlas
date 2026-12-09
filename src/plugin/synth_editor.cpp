@@ -26080,8 +26080,11 @@ AccessibleSectionHeader* SynthEditor::addButtonGroup(const String& title, const 
     button_ptr->setExplicitFocusOrder(focusOrder++);
     auto action = entry.action;
     button_ptr->onClick = [action, button_ptr] {
-      if (action)
-        action(*button_ptr);
+      // Run a copy: an action that rebuilds the rows (a loaded FX preset that
+      // changes a filter model) deletes this button and this lambda, and with
+      // them the values the action captured and still reads.
+      if (auto run = action)
+        run(*button_ptr);
     };
     button_ptr->setBounds(10, group_y, jmax(200, width - 20), 38);
     group_ptr->addAndMakeVisible(button_ptr);
