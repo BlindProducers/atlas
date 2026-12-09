@@ -70,6 +70,8 @@ namespace vital {
   class ConvolutionReverbModule : public SynthModule {
     public:
       static constexpr float kMaxIrSeconds = 30.0f;
+      // The largest .atpir readIrFile reads: 30 s at 768 kHz stereo is about 123 MB.
+      static constexpr juce::int64 kMaxIrFileBytes = 128 * 1024 * 1024;
       static constexpr int kMaxFilterPoles = 8;
 
       // Raw impulse response audio, before any shaping is applied.

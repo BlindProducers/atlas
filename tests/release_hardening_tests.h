@@ -406,16 +406,40 @@ namespace {
     expect(result == Module::IrLoadResult::failed && !module.hasCustomIr(),
            "an IR file nested 20000 levels deep fails to load");
 
-    // The String oscillator's body reads IR files through the same reader.
+    // The String oscillator's body reads IR files through the same reader, so
+    // it has the same limits. On a thread with the scan's stack, the deep file
+    // crashes any reader without the depth check.
     Module::IrData ir;
     ir.sample_rate = 48000;
     ir.left.resize(8192);
     ir.left[640] = 1.0f;
+    const std::string ir_text = Module::irToJson(ir).dump();
     TemporaryFile body("." + String(vital::kIrExtension));
-    body.getFile().replaceWithText(Module::irToJson(ir).dump());
+    body.getFile().replaceWithText(ir_text);
+    // The same IR padded with spaces to one byte over the size limit.
+    TemporaryFile oversized("." + String(vital::kIrExtension));
+    {
+      FileOutputStream out(oversized.getFile());
+      out.write(ir_text.data(), ir_text.size());
+      const std::string spaces(1 << 20, ' ');
+      for (juce::int64 left = Module::kMaxIrFileBytes + 1 - juce::int64(ir_text.size()); left > 0;) {
+        const size_t chunk = size_t(std::min<juce::int64>(left, juce::int64(spaces.size())));
+        out.write(spaces.data(), chunk);
+        left -= juce::int64(chunk);
+      }
+    }
     SynthPlugin synth;
-    expect(synth.loadStringBodyFile(0, body.getFile()) && !synth.loadStringBodyFile(0, file.getFile()),
-           "a String body loads an IR file and refuses one nested 20000 levels deep");
+    bool loads_valid = false;
+    bool loads_deep = true;
+    bool loads_oversized = true;
+    std::thread load([&] {
+      loads_valid = synth.loadStringBodyFile(0, body.getFile());
+      loads_deep = synth.loadStringBodyFile(0, file.getFile());
+      loads_oversized = synth.loadStringBodyFile(0, oversized.getFile());
+    });
+    load.join();
+    expect(loads_valid && !loads_deep && !loads_oversized,
+           "a String body loads an IR file and refuses one nested 20000 levels deep or over the size limit");
   }
 
   // Line Sources saved before 0.7.7 give their point count, which the loader

@@ -555,13 +555,22 @@ namespace vital {
     std::shared_ptr<IrData> ir;
     try {
       if (file.getFileExtension().toLowerCase() == String(".") + String(vital::kIrExtension)) {
-        if (file.getSize() > 128 * 1024 * 1024) return nullptr;
-        // IR packs come from shared banks: text nested too deeply would
-        // overflow this worker thread's stack in the parser.
-        const std::string text = file.loadFileAsString().toStdString();
-        if (!atlas::json_scan::depthWithinLimit(text))
-          return nullptr;
-        json data = json::parse(text, nullptr, false);
+        json data;
+        {
+          // The bytes go to the parser as they are: a juce::String in between
+          // would hold several more copies, and JUCE writes each invalid
+          // UTF-8 byte as three. They are freed before the IR is decoded.
+          juce::FileInputStream stream(file);
+          const juce::int64 size = stream.openedOk() ? stream.getTotalLength() : 0;
+          if (size <= 0 || size > kMaxIrFileBytes) return nullptr;
+          std::string text(static_cast<size_t>(size), '\0');
+          if (stream.read(text.data(), static_cast<int>(size)) != static_cast<int>(size)) return nullptr;
+          // IR packs come from shared banks: text nested too deeply would
+          // overflow a thread's stack in the parser.
+          if (!atlas::json_scan::depthWithinLimit(text))
+            return nullptr;
+          data = json::parse(text, nullptr, false);
+        }
         if (data.is_discarded())
           return nullptr;
         ir = irFromJson(data);
