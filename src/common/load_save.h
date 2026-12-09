@@ -17,7 +17,6 @@
 #pragma once
 
 #include "JuceHeader.h"
-#include "json_scan.h"
 #include "midi_manager.h"
 #include "nlohmann/json.hpp"
 
@@ -109,9 +108,9 @@ class LoadSave {
     static json updateFromOldVersion(json state);
     static bool jsonToState(SynthBase* synth, std::map<std::string, String>& save_info, json state);
 
-    // json::parse(text, nullptr, allow_exceptions), refusing text nested
-    // deeper than atlas::json_scan::kMaxDepth as it refuses invalid text: a
-    // json::parse_error with exceptions, a discarded value without.
+    // json::parse(text, nullptr, allow_exceptions), refusing text nested too
+    // deeply (json_scan.h) as it refuses invalid text: a json::parse_error
+    // with exceptions, a discarded value without.
     static json parseJsonText(const std::string& text, bool allow_exceptions = false);
 
     // These return valid UTF-8 only, and empty when the file's text is not.
@@ -119,6 +118,10 @@ class LoadSave {
     static String getStyleFromFile(const File& file);
     static String getTagsFromFile(const File& file);
     static String getPresetNameFromFile(const File& file);
+    // A preset's top-level string field. Atlas and Vital sort their keys, so
+    // metadata sits before "settings" in the first bytes; a preset whose
+    // first bytes don't settle it is parsed whole.
+    static String getPresetStringField(const File& file, const std::string& key);
     static std::string getAuthor(json file);
     static std::string getLicense(json state);
 

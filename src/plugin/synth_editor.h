@@ -494,8 +494,6 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     // Tests: what moving a preset to Trash does to its file (a test
     // deletes the presets it made instead). Empty for the real move.
     static std::function<bool(const File&)>& trashFileForTesting();
-    // The comments the preset scan reads for a preset's row.
-    static String presetCommentsForTesting(const File& preset);
     // Tests: the Preset menu's Save patch as default and Initialize patch.
     void savePatchAsDefaultForTesting() { savePatchAsDefault(); }
     bool chooseDefaultPatchForTesting(const File& preset) { return chooseDefaultPatch(preset, nullptr); }

@@ -23,6 +23,7 @@
 #include "sound_engine.h"
 #include "prepared_effect_module.h"
 #include "load_save.h"
+#include "json_scan.h"
 #include "convolution_reverb_module.h"
 #include "synth_strings.h"
 #include "multisample_manager.h"

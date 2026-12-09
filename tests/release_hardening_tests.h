@@ -5,6 +5,7 @@
 // view of changes. Included into macro_modulation_tests.cpp.
 
 #include "load_save.h"
+#include "json_scan.h"
 #include "wave_line_source.h"
 #include "wavetable_group.h"
 #include "convolution_reverb_module.h"
@@ -347,12 +348,14 @@ namespace {
 
     const String author = String(CharPointer_UTF8("Zo\xc3\xab \xe6\x9d\xb1\xe4\xba\xac"));
     const std::string utf8_author = author.toStdString();
-    auto legit = presetFile("{\"author\":\"" + utf8_author + "\",\"preset_name\":\"Caf\\u00e9 \\\"Lead\\\"\"," +
+    auto legit = presetFile("{\"author\":\"" + utf8_author + "\",\"comments\":\"" + utf8_author + "\"," +
+                            "\"preset_name\":\"Caf\\u00e9 \\\"Lead\\\"\"," +
                             "\"preset_style\":\"Bass\",\"preset_tags\":[\"Warm\", \"" + utf8_author + "\"]" + padding);
     expect(LoadSave::getAuthorFromFile(legit->getFile()) == author &&
            LoadSave::getPresetNameFromFile(legit->getFile()) == String(CharPointer_UTF8("Caf\xc3\xa9 \"Lead\"")) &&
            LoadSave::getStyleFromFile(legit->getFile()) == "Bass" &&
-           LoadSave::getTagsFromFile(legit->getFile()) == "Warm, " + author,
+           LoadSave::getTagsFromFile(legit->getFile()) == "Warm, " + author &&
+           LoadSave::getPresetStringField(legit->getFile(), "comments") == author,
            "accented and non-Latin preset metadata reads as written");
 
     auto author_later = presetFile("{\"comments\":\"\",\"author\":\"" + utf8_author + "\"" + padding);
@@ -375,7 +378,7 @@ namespace {
     // A std::thread has the scan thread's stack.
     std::thread scan([&] {
       author = LoadSave::getAuthorFromFile(file.getFile());
-      comments = SynthEditor::presetCommentsForTesting(file.getFile());
+      comments = LoadSave::getPresetStringField(file.getFile(), "comments");
       loaded = synth.loadFromFile(file.getFile(), error);
     });
     scan.join();

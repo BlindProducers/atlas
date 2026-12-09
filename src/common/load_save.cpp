@@ -15,6 +15,7 @@
  */
 
 #include "load_save.h"
+#include "json_scan.h"
 #include "library_layout.h"
 #include "multisample_container.h"
 #include "multisample_manager.h"
@@ -1953,11 +1954,15 @@ namespace {
 
   // Where the value of the first "key" in text starts, or npos.
   size_t jsonValueStart(const std::string& text, const std::string& key) {
+    static constexpr const char* kWhitespace = " \t\r\n";
     const std::string quoted_key = "\"" + key + "\"";
     const size_t key_index = text.find(quoted_key);
     if (key_index == std::string::npos)
       return std::string::npos;
-    return text.find_first_not_of(" \t\r\n:", key_index + quoted_key.size());
+    const size_t colon = text.find_first_not_of(kWhitespace, key_index + quoted_key.size());
+    if (colon == std::string::npos || text[colon] != ':')
+      return std::string::npos;
+    return text.find_first_not_of(kWhitespace, colon + 1);
   }
 
   // The string value of the first "key" in text, or empty.
@@ -2050,11 +2055,37 @@ String LoadSave::getTagsFromFile(const File& file) {
 }
 
 String LoadSave::getPresetNameFromFile(const File& file) {
-  static constexpr int kMetadataScanSize = 16384;
+  return getPresetStringField(file, "preset_name");
+}
+
+String LoadSave::getPresetStringField(const File& file, const std::string& key) {
+  static constexpr int kHeadSize = 65536;
   std::unique_ptr<InputStream> stream = openPresetStream(file);
   if (stream == nullptr)
     return "";
-  return jsonStringField(readPresetHead(*stream, kMetadataScanSize), "preset_name");
+
+  const std::string head = readPresetHead(*stream, kHeadSize);
+  const size_t settings = head.find("\"settings\"");
+  const size_t value_start = jsonValueStart(head, key);
+  if (value_start != std::string::npos && (settings == std::string::npos || value_start < settings)) {
+    String value;
+    // A value that isn't a string answers too; an unfinished or invalid one
+    // is left to the parser.
+    if (head[value_start] != '"' || readJsonString(head, value_start, value))
+      return value;
+  }
+  else if (settings != std::string::npos) {
+    // Sorted keys: none before "settings" means the preset has none.
+    return "";
+  }
+
+  try {
+    const json data = parseJsonText(loadPresetText(file));
+    if (data.is_object() && data.count(key) && data[key].is_string())
+      return String::fromUTF8(data[key].get_ref<const std::string&>().c_str());
+  }
+  catch (const json::exception&) { }
+  return "";
 }
 
 std::string LoadSave::getAuthor(json data) {

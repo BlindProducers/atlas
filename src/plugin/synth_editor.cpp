@@ -1416,62 +1416,6 @@ namespace {
     return tags;
   }
 
-  // Presets are written with sorted top-level keys, so metadata such as
-  // "comments" sits before "settings" in the first kilobytes. Read it from
-  // there instead of parsing a file that can be megabytes of settings.
-  String presetHeadStringField(const File& preset, const char* field, bool& found_answer) {
-    static constexpr int kHeadSize = 65536;
-    found_answer = false;
-    std::string head;
-    if (!vital::multisample::container::readPresetText(preset, head, kHeadSize))
-      return {};
-    const std::string key = "\"" + std::string(field) + "\"";
-    const size_t settings = head.find("\"settings\"");
-    const size_t at = head.find(key);
-    if (at == std::string::npos || (settings != std::string::npos && settings < at)) {
-      // Sorted keys: no field before settings means the preset has none.
-      found_answer = settings != std::string::npos;
-      return {};
-    }
-    size_t cursor = head.find(':', at + key.size());
-    if (cursor == std::string::npos)
-      return {};
-    ++cursor;
-    while (cursor < head.size() && std::isspace(static_cast<unsigned char>(head[cursor])))
-      ++cursor;
-    if (cursor >= head.size() || head[cursor] != '"') {
-      found_answer = cursor < head.size();
-      return {};
-    }
-    const size_t end = atlas::json_scan::stringEnd(head, cursor);
-    if (end == std::string::npos)
-      return {};
-    try {
-      const json value = json::parse(head.substr(cursor, end - cursor + 1));
-      found_answer = true;
-      return value.is_string() ? String::fromUTF8(value.get<std::string>().c_str()) : String();
-    }
-    catch (const json::exception&) {
-      return {};
-    }
-  }
-
-  String presetJsonStringField(const File& preset, const char* field) {
-    bool found_answer = false;
-    const String head_value = presetHeadStringField(preset, field, found_answer);
-    if (found_answer)
-      return head_value;
-    try {
-      std::string text;
-      vital::multisample::container::readPresetText(preset, text);
-      const json data = LoadSave::parseJsonText(text);
-      if (!data.is_discarded() && data.count(field) && data[field].is_string())
-        return String(data[field].get<std::string>());
-    }
-    catch (const json::exception&) { }
-    return {};
-  }
-
   bool writePresetMetadata(const File& preset, const String& name, const String& author,
                            const String& category, const String& tags, const String& comments) {
     try {
@@ -1507,7 +1451,7 @@ namespace {
                                                : item.style.isNotEmpty() ? item.style : "Uncategorized";
     item.tags = presetTagNames(preset);
     item.author = LoadSave::getAuthorFromFile(preset);
-    item.comments = presetJsonStringField(preset, "comments");
+    item.comments = LoadSave::getPresetStringField(preset, "comments");
     item.label = preset.getFileNameWithoutExtension() + " - " + item.library + " - " + item.bank;
     if (item.category.isNotEmpty() && item.category != "Uncategorized")
       item.label += " - " + item.category;
@@ -13923,10 +13867,6 @@ void SynthEditor::updateDownloadProgress() {
   postPresetActionAnnouncement(download_progress_->spokenPercent(), AccessibilityHandler::AnnouncementPriority::medium);
 }
 
-String SynthEditor::presetCommentsForTesting(const File& preset) {
-  return presetJsonStringField(preset, "comments");
-}
-
 int SynthEditor::downloadProgressPercentForTesting() const {
   return community_downloads_.empty() ? -1 : download_progress_->percent();
 }
@@ -14723,7 +14663,7 @@ void SynthEditor::renameSelectedPreset() {
     const String author = item != nullptr ? item->author : LoadSave::getAuthorFromFile(file);
     const String category = item != nullptr ? item->style : LoadSave::getStyleFromFile(file);
     const String tags = item != nullptr ? item->tags.joinIntoString(", ") : LoadSave::getTagsFromFile(file);
-    const String comments = item != nullptr ? item->comments : presetJsonStringField(file, "comments");
+    const String comments = item != nullptr ? item->comments : LoadSave::getPresetStringField(file, "comments");
     if (!file.moveFileTo(destination)) {
       safe_this->showWarningBox("Unable to rename preset", "Atlas could not move the preset file.");
       postPresetActionAnnouncement("Unable to rename preset", AccessibilityHandler::AnnouncementPriority::high);
@@ -14777,7 +14717,7 @@ void SynthEditor::showPresetMetadataDialog() {
   const String path_category = presetPathCategoryName(file);
   save_patch_category_.setText(path_category.isNotEmpty() ? path_category : LoadSave::getStyleFromFile(file), false);
   save_patch_tags_.setText(item != nullptr ? item->tags.joinIntoString(", ") : LoadSave::getTagsFromFile(file), false);
-  save_patch_comments_.setText(item != nullptr ? item->comments : presetJsonStringField(file, "comments"), false);
+  save_patch_comments_.setText(item != nullptr ? item->comments : LoadSave::getPresetStringField(file, "comments"), false);
   save_patch_prompt_.setText("Edit preset metadata. Category controls the folder and sound type; tags are independent searchable labels.",
                              dontSendNotification);
   save_patch_prompt_.setTitle("Edit preset metadata");
