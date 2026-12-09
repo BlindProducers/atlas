@@ -54,44 +54,60 @@ endforeach()
 
 # Atlas's changes to JUCE, applied to the submodule's working tree. A copy of
 # each applied patch is kept in the checkout's untracked .atlas-applied
-# folder. When the patches are those copies and all in place, nothing
-# happens. Otherwise (a patch changed, added or removed, or the tree changed
-# by hand) every JUCE file any copy or patch touches is restored and every
-# patch applied again in order, all or nothing. third_party/README.atlas.md
-# says what each one does.
+# folder. When a patch was changed, added or removed since, every JUCE file
+# any copy or patch touches is restored with git and every patch applied
+# again in order. Otherwise a patch not in place is applied, and one that
+# neither applies nor is in place (JUCE edited by hand) stops the configure.
+# third_party/README.atlas.md says what each patch does.
 find_package(Git REQUIRED)
 set(ATLAS_JUCE_APPLIED "${ATLAS_JUCE_SOURCE}/.atlas-applied")
 file(GLOB ATLAS_JUCE_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/juce8-*.patch")
 file(GLOB ATLAS_JUCE_APPLIED_COPIES "${ATLAS_JUCE_APPLIED}/juce8-*.patch")
 
-set(atlas_juce_patches_current TRUE)
+set(atlas_juce_patch_set_changed FALSE)
 foreach(patch ${ATLAS_JUCE_PATCHES})
   get_filename_component(patch_name "${patch}" NAME)
   set(applied_copy "${ATLAS_JUCE_APPLIED}/${patch_name}")
   if(NOT EXISTS "${applied_copy}")
-    set(atlas_juce_patches_current FALSE)
+    set(atlas_juce_patch_set_changed TRUE)
   else()
     file(SHA256 "${patch}" patch_hash)
     file(SHA256 "${applied_copy}" applied_hash)
-    execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${patch}"
-                    WORKING_DIRECTORY "${ATLAS_JUCE_SOURCE}" RESULT_VARIABLE in_place OUTPUT_QUIET ERROR_QUIET)
-    if(NOT patch_hash STREQUAL applied_hash OR NOT in_place EQUAL 0)
-      set(atlas_juce_patches_current FALSE)
+    if(NOT patch_hash STREQUAL applied_hash)
+      set(atlas_juce_patch_set_changed TRUE)
     endif()
   endif()
 endforeach()
 foreach(applied_copy ${ATLAS_JUCE_APPLIED_COPIES})
   get_filename_component(patch_name "${applied_copy}" NAME)
   if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/${patch_name}")
-    set(atlas_juce_patches_current FALSE)
+    set(atlas_juce_patch_set_changed TRUE)
   endif()
 endforeach()
 
-if(NOT atlas_juce_patches_current)
-  # Every file any old copy or current patch changes.
+# Restoring needs JUCE to be a git checkout of its own; a copy of JUCE
+# without one only has missing patches applied.
+execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --show-toplevel
+                WORKING_DIRECTORY "${ATLAS_JUCE_SOURCE}" OUTPUT_VARIABLE juce_toplevel
+                OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE toplevel_result ERROR_QUIET)
+get_filename_component(juce_source_real "${ATLAS_JUCE_SOURCE}" REALPATH)
+if(toplevel_result EQUAL 0)
+  get_filename_component(juce_toplevel "${juce_toplevel}" REALPATH)
+endif()
+if(NOT toplevel_result EQUAL 0 OR NOT juce_toplevel STREQUAL juce_source_real)
+  if(ATLAS_JUCE_APPLIED_COPIES AND atlas_juce_patch_set_changed)
+    message(FATAL_ERROR "Atlas's JUCE patches changed, and ${ATLAS_JUCE_SOURCE} is not a git checkout to restore. "
+                        "Fetch it again with: git submodule update --init --force third_party/JUCE8")
+  endif()
+  set(atlas_juce_patch_set_changed FALSE)
+endif()
+
+if(atlas_juce_patch_set_changed)
+  # Every file any old copy or current patch changes, and those a patch creates.
   set(atlas_juce_patched_files)
+  set(atlas_juce_created_files)
   foreach(patch ${ATLAS_JUCE_APPLIED_COPIES} ${ATLAS_JUCE_PATCHES})
-    execute_process(COMMAND "${GIT_EXECUTABLE}" apply --numstat "${patch}"
+    execute_process(COMMAND "${GIT_EXECUTABLE}" apply --numstat --summary "${patch}"
                     WORKING_DIRECTORY "${ATLAS_JUCE_SOURCE}" OUTPUT_VARIABLE numstat RESULT_VARIABLE numstat_result
                     ERROR_VARIABLE numstat_error)
     if(NOT numstat_result EQUAL 0)
@@ -99,41 +115,48 @@ if(NOT atlas_juce_patches_current)
     endif()
     string(REGEX MATCHALL "[^\n]+" lines "${numstat}")
     foreach(line ${lines})
-      string(REGEX REPLACE "^[0-9-]+\t[0-9-]+\t" "" file "${line}")
-      list(APPEND atlas_juce_patched_files "${file}")
+      if(line MATCHES "^[0-9-]+\t[0-9-]+\t(.+)$")
+        list(APPEND atlas_juce_patched_files "${CMAKE_MATCH_1}")
+      elseif(line MATCHES "^ create mode [0-7]+ (.+)$")
+        list(APPEND atlas_juce_created_files "${CMAKE_MATCH_1}")
+      endif()
     endforeach()
   endforeach()
   list(REMOVE_DUPLICATES atlas_juce_patched_files)
-  # Files JUCE tracks are checked out; any a patch added are removed.
-  execute_process(COMMAND "${GIT_EXECUTABLE}" ls-files -- ${atlas_juce_patched_files}
-                  WORKING_DIRECTORY "${ATLAS_JUCE_SOURCE}" OUTPUT_VARIABLE tracked_output)
-  string(REGEX MATCHALL "[^\n]+" tracked_files "${tracked_output}")
-  foreach(file ${atlas_juce_patched_files})
-    if(NOT file IN_LIST tracked_files)
-      file(REMOVE "${ATLAS_JUCE_SOURCE}/${file}")
-    endif()
-  endforeach()
-  if(tracked_files)
-    execute_process(COMMAND "${GIT_EXECUTABLE}" checkout -- ${tracked_files}
+  if(atlas_juce_created_files)
+    list(REMOVE_ITEM atlas_juce_patched_files ${atlas_juce_created_files})
+  endif()
+  if(atlas_juce_patched_files)
+    execute_process(COMMAND "${GIT_EXECUTABLE}" checkout -- ${atlas_juce_patched_files}
                     WORKING_DIRECTORY "${ATLAS_JUCE_SOURCE}" RESULT_VARIABLE checkout_result
                     ERROR_VARIABLE checkout_error)
     if(NOT checkout_result EQUAL 0)
       message(FATAL_ERROR "Could not restore JUCE's files in ${ATLAS_JUCE_SOURCE}:\n${checkout_error}")
     endif()
   endif()
+  foreach(file ${atlas_juce_created_files})
+    file(REMOVE "${ATLAS_JUCE_SOURCE}/${file}")
+  endforeach()
   file(REMOVE_RECURSE "${ATLAS_JUCE_APPLIED}")
   list(LENGTH atlas_juce_patched_files restored_count)
-  message(STATUS "Restored ${restored_count} JUCE files to apply Atlas's patches again")
-  foreach(patch ${ATLAS_JUCE_PATCHES})
+  message(STATUS "Atlas's JUCE patches changed: restored ${restored_count} JUCE files")
+endif()
+
+foreach(patch ${ATLAS_JUCE_PATCHES})
+  get_filename_component(patch_name "${patch}" NAME)
+  execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${patch}"
+                  WORKING_DIRECTORY "${ATLAS_JUCE_SOURCE}" RESULT_VARIABLE in_place OUTPUT_QUIET ERROR_QUIET)
+  if(NOT in_place EQUAL 0)
     execute_process(COMMAND "${GIT_EXECUTABLE}" apply "${patch}"
                     WORKING_DIRECTORY "${ATLAS_JUCE_SOURCE}" RESULT_VARIABLE patch_result ERROR_VARIABLE patch_error)
     if(NOT patch_result EQUAL 0)
-      message(FATAL_ERROR "Could not apply ${patch} to ${ATLAS_JUCE_SOURCE}:\n${patch_error}")
+      message(FATAL_ERROR "${patch_name} neither applies to JUCE nor is in place: a file it changes was edited "
+                          "by hand.\n${patch_error}")
     endif()
-    message(STATUS "Applied ${patch}")
-    file(COPY "${patch}" DESTINATION "${ATLAS_JUCE_APPLIED}")
-  endforeach()
-endif()
+    message(STATUS "Applied ${patch_name}")
+  endif()
+  file(COPY "${patch}" DESTINATION "${ATLAS_JUCE_APPLIED}")
+endforeach()
 add_subdirectory("${ATLAS_JUCE_SOURCE}" JUCE)
 
 # espeak-ng (GPL-3.0-or-later) speaks the Speech oscillator's text: its

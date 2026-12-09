@@ -180,8 +180,12 @@ struct ImportResult {
 // top folder, or `fallback_name`. Files already there are replaced and the
 // rest stay. An entry that would land outside refuses the archive; links
 // and macOS resource forks are skipped, and a name Windows cannot take is
-// made legal there. Setting `cancelled` while it unpacks stops it with the
-// error "Cancelled" and nothing filed.
+// made legal there. Nothing is written through a link below a kind folder:
+// a bank or pack folder that is or holds one refuses the archive before it
+// is unpacked, as does a linked kind folder that leads nowhere. Setting
+// `cancelled` stops it with the error "Cancelled": while it unpacks with
+// nothing filed, while it files into a kind folder linked to another disk
+// with the files moved so far in place.
 ImportResult importBankArchive(const juce::File& archive, Library library, const juce::File& data_directory,
                                const juce::String& fallback_name, const std::atomic<bool>* cancelled = nullptr);
 // The bank folder importBankArchive files `archive`'s presets into; none when
@@ -204,9 +208,10 @@ struct ArchiveResult {
 // Audio, SF2 and container presets are stored uncompressed. Runs on any
 // thread; the archive is written beside its target and replaces it only when
 // complete. Setting `cancelled` stops it with the error "Cancelled" and
-// nothing written. With `sharing` (an upload) nothing from outside the Atlas
-// folder goes in, its links included; otherwise the User library's links are
-// followed to files Atlas loads. Links and folders left out are counted.
+// nothing written. A link is read through only to a library's kind folder,
+// wherever the user linked that folder, and below a folder link only files
+// Atlas loads are taken; a share is refused for a folder outside the Atlas
+// folder. Links and folders left out are counted.
 ArchiveResult writeBankArchive(const juce::File& source, const juce::File& destination,
                                const std::atomic<bool>* cancelled = nullptr, bool sharing = false);
 // The most a bank archive may hold: JUCE's zip writer has no ZIP64, and its
@@ -307,9 +312,12 @@ struct Relocation {
   juce::String error;              // why it failed
   int favourites = 0;              // favourites rewritten
   bool old_folder_left = false;    // moved, but the old folder could not be removed
+  juce::File old_folder;           // what is left of it: `from`, or the hidden folder it was renamed to
 };
 // Moves the library in `from` to `to`, which must be missing, empty or hold a
-// library, and never inside `from`. Two libraries are never merged.
+// library, and never inside `from`. Two libraries are never merged. On one
+// disk the folder is renamed, links and all; to another it is copied, which
+// a link in it stops before anything is copied, naming it.
 // `cancelled` is asked before each file and `progress` told the part copied,
 // from 0 to 1. Runs on the calling thread.
 Relocation relocate(const juce::File& from, const juce::File& to, const std::function<bool()>& cancelled = {},

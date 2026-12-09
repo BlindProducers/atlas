@@ -12157,7 +12157,7 @@ void SynthEditor::pollLibraryMove() {
     case Outcome::kMoved:
       postPresetActionAnnouncement("Library moved to " + result.to.getFullPathName() +
                                        (result.old_folder_left
-                                            ? ". The old folder could not be removed: " + result.from.getFullPathName()
+                                            ? ". The old folder could not be removed: " + result.old_folder.getFullPathName()
                                             : String()),
                                    kHigh);
       break;

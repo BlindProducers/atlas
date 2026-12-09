@@ -304,10 +304,14 @@ namespace {
     file("User/Serum/Samples/s.wav");
     const bool drums_link = File::createSymbolicLink(data.getChildFile("User/Serum/Samples/Drums"),
                                                      data.getChildFile("Factory/Atlas/Samples").getFullPathName(), true);
-    // A linked Multisamples folder: each instrument in it is linked where
-    // presets look, and nothing leaves through it.
+    // A linked Multisamples folder moves as a link into the library's
+    // Multisamples, where a lookup by hash finds its instruments.
     const File keys = data.getSiblingFile(data.getFileName() + " keys");
+    lib::InstrumentManifest keys_manifest;
+    keys_manifest.hash = "keys";
+    keys_manifest.entry = "k.sfz";
     const bool keys_link = writeLayoutFile(keys.getChildFile("Keys/k.sfz")) &&
+                           lib::writeInstrumentManifest(keys.getChildFile("Keys"), keys_manifest) &&
                            File::createSymbolicLink(data.getChildFile("User/Serum/Multisamples"), keys.getFullPathName(), true);
     preset("User/Default.atp", "");
     preset("Third Party/VR/Presets/v.atp", "VR");
@@ -351,10 +355,11 @@ namespace {
            "the favourite follows its preset");
     expect(!drums_link || data.getChildFile("User/Samples/Serum/Drums").isSymbolicLink(),
            "the user's own folder link moves with its folder, as a link");
-    expect(!keys_link || (data.getChildFile("User/Multisamples/Keys").isSymbolicLink() &&
-                          data.getChildFile("User/Multisamples/Keys/k.sfz").existsAsFile() &&
-                          keys.getChildFile("Keys/k.sfz").existsAsFile()),
-           "each instrument in a linked Multisamples folder is linked where presets look, and stays where it is");
+    const File keys_pack = data.getChildFile("User/Multisamples/Serum");
+    expect(!keys_link || (keys_pack.isSymbolicLink() && keys.getChildFile("Keys/k.sfz").existsAsFile() &&
+                          lib::findInstrumentByHash("keys", data.getChildFile("User")) == keys_pack.getChildFile("Keys/k.sfz") &&
+                          lib::instrumentFolderOf(keys_pack.getChildFile("Keys/k.sfz"), data) == keys_pack.getChildFile("Keys")),
+           "a linked Multisamples folder moves as a link, and its instruments are found in it");
     keys.deleteRecursively();
     expect(migrationLog(data).contains("Moved User/Serum/Wavetables to User/Wavetables/Serum"),
            "the log appends to the earlier one");
@@ -561,13 +566,11 @@ namespace {
     expect(!other.getParentDirectory().getChildFile("escaped.atp").exists() && !other.getChildFile("escaped.atp").exists(),
            "nothing lands outside the library");
 
-    // Outside the User library, a link to a file in a library is archived as
-    // that file; a link to a file elsewhere, even the Atlas folder's own
-    // errors.txt, stays out, and a folder link is not followed; each is
-    // counted. In the User library the user's own links are followed. A
-    // link inside an archive is skipped: filing it would merge what it leads
-    // to, here a library into itself, deleting its files. Windows makes links
-    // only in Developer Mode.
+    // A link to a file in a library's kind folder is archived as that file;
+    // a link to anything else, even the Atlas folder's own errors.txt, stays
+    // out, and is counted. A link inside an archive is skipped: filing it
+    // would merge what it leads to, here a library into itself, deleting its
+    // files. Windows makes links only in Developer Mode.
     const File linked_pack = data.getChildFile("Third Party/Wavetables/Linked");
     const File linked_pack_archive = archive.getSiblingFile("Linked pack.atb");
     const File outside = other.getSiblingFile(other.getFileName() + " outside");
@@ -597,34 +600,34 @@ namespace {
                  !arrived.getSiblingFile("log.att").exists() && !arrived.getSiblingFile("Elsewhere").exists(),
              "a link out of the libraries stays out: " + std::to_string(linked_written.added) + " files, " +
                  std::to_string(linked_written.left_out) + " left out");
-      // An export follows them to any file Atlas loads (an Ogg sample too);
-      // a share takes nothing from outside the Atlas folder.
+      // The User library and a share follow the same rule, which also reads
+      // through a kind folder the user linked elsewhere.
       const File own_pack = data.getChildFile("User/Wavetables/Own");
-      expect(writeLayoutFile(own_pack.getChildFile("plain.att")) &&
-                 outside.getChildFile("notes.txt").replaceWithText("private") &&
-                 writeLayoutFile(outside.getChildFile("drum.ogg")) &&
+      const File linked_irs = data.getChildFile("Community/Impulse Responses");
+      expect(writeLayoutFile(own_pack.getChildFile("plain.att")) && !linked_irs.exists() &&
+                 writeLayoutFile(outside.getChildFile("IR/hall.wav")) && linked_irs.getParentDirectory().createDirectory() &&
+                 File::createSymbolicLink(linked_irs, outside.getChildFile("IR").getFullPathName(), true) &&
+                 File::createSymbolicLink(own_pack.getChildFile("hall.wav"),
+                                          linked_irs.getChildFile("hall.wav").getFullPathName(), true) &&
+                 File::createSymbolicLink(own_pack.getChildFile("hall 2.wav"),
+                                          outside.getChildFile("IR/hall.wav").getFullPathName(), true) &&
                  File::createSymbolicLink(own_pack.getChildFile("outside.att"),
                                           outside.getChildFile("secret.att").getFullPathName(), true) &&
-                 File::createSymbolicLink(own_pack.getChildFile("notes.att"),
-                                          outside.getChildFile("notes.txt").getFullPathName(), true) &&
-                 File::createSymbolicLink(own_pack.getChildFile("drum.ogg"),
-                                          outside.getChildFile("drum.ogg").getFullPathName(), true) &&
                  File::createSymbolicLink(own_pack.getChildFile("Elsewhere"), outside.getFullPathName(), true),
              "links in the User library are made");
-      const lib::ArchiveResult own_written = lib::writeBankArchive(own_pack, archive.getSiblingFile("Own.atb"));
-      expect(own_written.ok() && own_written.added == 5 && own_written.left_out == 2,
-             "the User library's own links are followed to files Atlas loads only: " +
-                 std::to_string(own_written.added) + " files, " + std::to_string(own_written.left_out) + " left out");
-      const lib::ArchiveResult shared = lib::writeBankArchive(own_pack, archive.getSiblingFile("Own.atb"), nullptr, true);
-      expect(shared.ok() && shared.added == 1 && shared.left_out == 4,
-             "a share takes nothing from outside the Atlas folder: " + std::to_string(shared.added) + " files, " +
-                 std::to_string(shared.left_out) + " left out");
+      for (const bool share : { false, true }) {
+        const lib::ArchiveResult own_written =
+            lib::writeBankArchive(own_pack, archive.getSiblingFile("Own.atb"), nullptr, share);
+        expect(own_written.ok() && own_written.added == 3 && own_written.left_out == 2,
+               std::string(share ? "a share" : "an export") + " reads links into kind folders only: " +
+                   std::to_string(own_written.added) + " files, " + std::to_string(own_written.left_out) + " left out");
+      }
       own_pack.deleteRecursively();
+      linked_irs.deleteFile();
       archive.getSiblingFile("Own.atb").deleteFile();
 
-      // A folder link inside a bank dropped at the top of the Atlas folder
-      // stays where it is while the rest is filed: every scan would follow
-      // it, here round in a circle.
+      // A bank dropped at the top of the Atlas folder is filed with its links,
+      // as links; a linked bank folder there is not filed.
       const File stray = data.getChildFile("Stray");
       const File linked_bank = data.getChildFile("Linked bank");
       expect(writeLayoutPreset(stray.getChildFile("Presets/p.atp"), "Alessio") &&
@@ -638,17 +641,14 @@ namespace {
                  File::createSymbolicLink(linked_bank, outside.getChildFile("Bank").getFullPathName(), true),
              "a stray bank holding links, and a linked bank folder, are made");
       lib::adoptStrayBanks(data);
-      expect(stray.getChildFile("Presets/Gone.atp").isSymbolicLink() &&
-                 stray.getChildFile("Presets/Secret.atp").isSymbolicLink() &&
-                 outside.getChildFile("Bank/Presets/o.atp").existsAsFile() && linked_bank.isSymbolicLink() &&
-                 !data.getChildFile("Third Party/Banks/Linked bank").exists(),
-             "dangling and file links stay, and a linked bank folder is not filed");
-      linked_bank.deleteFile();
       const File filed = data.getChildFile("Third Party/Banks/Stray");
-      expect(filed.getChildFile("p.atp").existsAsFile() && !filed.getChildFile("Loop").isSymbolicLink() &&
-                 !filed.getChildFile("Loop").exists() && stray.getChildFile("Presets/Loop").isSymbolicLink(),
-             "the stray bank is filed and its folder link stays where it was");
-      stray.deleteRecursively();
+      expect(filed.getChildFile("p.atp").existsAsFile() && filed.getChildFile("Loop").isSymbolicLink() &&
+                 filed.getChildFile("Gone.atp").isSymbolicLink() && filed.getChildFile("Secret.atp").isSymbolicLink() &&
+                 !stray.exists() && outside.getChildFile("Bank/Presets/o.atp").existsAsFile() &&
+                 linked_bank.isSymbolicLink() && !data.getChildFile("Third Party/Banks/Linked bank").exists(),
+             "a stray bank is filed with its links as links, and a linked bank folder is not filed");
+      linked_bank.deleteFile();
+      filed.deleteRecursively();
 
       expect(File::createSymbolicLink(link, other.getChildFile("Third Party").getFullPathName(), true),
              "a link to the Third Party library is made");
@@ -677,7 +677,8 @@ namespace {
                "a bank folder linked out of the library is made");
       }
       imported = lib::importBankArchive(through_archive, lib::Library::kThirdParty, other, "Through");
-      expect(imported.error == "The bank folder Through is a link" && !outside.getChildFile("t.atp").exists() &&
+      expect(imported.error == "The folder " + through.getRelativePathFrom(other) + " is a link" &&
+                 !outside.getChildFile("t.atp").exists() &&
                  through.isSymbolicLink(),
              "nothing is filed through a link in the library: " + imported.error.toStdString());
       through.deleteFile();
@@ -687,7 +688,8 @@ namespace {
                  File::createSymbolicLink(deep.getChildFile("Pads"), outside.getFullPathName(), true),
              "a bank folder holding a link is made");
       imported = lib::importBankArchive(through_archive, lib::Library::kThirdParty, other, "Through");
-      expect(imported.error == "The bank folder Through holds a link" && !outside.getChildFile("t.atp").exists() &&
+      expect(imported.error == "The folder " + deep.getRelativePathFrom(other) + " holds a link" &&
+                 !outside.getChildFile("t.atp").exists() &&
                  !deep.getChildFile("t.atp").exists(),
              "nothing is filed into a bank folder holding a link: " + imported.error.toStdString());
       deep.deleteRecursively();
@@ -705,6 +707,12 @@ namespace {
                    File::createSymbolicLink(linked_samples, samples_elsewhere.getFullPathName(), true),
                "a linked Samples folder is made");
       }
+      // Not while it leads nowhere.
+      samples_elsewhere.deleteFile();
+      imported = lib::importBankArchive(kick_archive, lib::Library::kThirdParty, other, "Kicks");
+      expect(imported.error == "The Samples folder is a link to a missing folder",
+             "a linked Samples folder leading nowhere refuses the bank: " + imported.error.toStdString());
+      samples_elsewhere.createDirectory();
       imported = lib::importBankArchive(kick_archive, lib::Library::kThirdParty, other, "Kicks");
       expect(imported.ok() && samples_elsewhere.getChildFile("Kicks/k.wav").existsAsFile() && linked_samples.isSymbolicLink(),
              "a bank imports into a linked Samples folder: " + imported.error.toStdString());
@@ -1092,16 +1100,28 @@ namespace {
                LoadSave::getDataDirectory() == home,
            "a cancelled move leaves the library where it was and nothing beside the new place");
 
-    // Copied, as onto another disk: every file and empty folder arrives, the
-    // old folder goes and the records follow. A folder link arrives as a link,
-    // not as copies of what it points at.
+    // Copied, as onto another disk: a link in the library stops it before
+    // anything is copied, named.
     const File outside = root.getSiblingFile(root.getFileName() + " outside");
     Cleanup outside_cleanup { outside };
-    const bool made_link = writeLayoutFile(outside.getChildFile("secret.txt")) &&
-                           File::createSymbolicLink(home.getChildFile("User/Samples/Linked"), outside.getFullPathName(), true);
+    const File linked_samples = home.getChildFile("User/Samples/Linked");
+    if (writeLayoutFile(outside.getChildFile("secret.txt")) &&
+        File::createSymbolicLink(linked_samples, outside.getFullPathName(), true)) {
+      const auto refused = lib::relocate(home, first);
+      expect(refused.outcome == Outcome::kFailed &&
+                 refused.error == linked_samples.getRelativePathFrom(home) +
+                                      " is a link. Move its target or remove the link, then try again." &&
+                 !first.exists() && root.getNumberOfChildFiles(File::findFilesAndDirectories) == 1 &&
+                 LoadSave::getDataDirectory() == home,
+             "a link stops a move to another disk: " + refused.error.toStdString());
+      linked_samples.deleteFile();
+    }
 #if !JUCE_WINDOWS
-    expect(made_link, "a folder link in the library is made");
+    else
+      expect(false, "a folder link in the library is made");
 #endif
+    // Then every file and empty folder arrives, the old folder goes and the
+    // records follow.
     const int generation = lib::locationGeneration();
     const auto moved = lib::relocate(home, first);
     expect(moved.outcome == Outcome::kMoved && !moved.old_folder_left && !home.exists(),
@@ -1109,9 +1129,6 @@ namespace {
     expectLayout(first, { preset, sample, "Third Party/Banks" }, "after the copy");
     expect(first.getChildFile(sample).getSize() == 20000 && root.getNumberOfChildFiles(File::findFilesAndDirectories) == 2,
            "the sample arrives whole and no copy folder is left");
-    expect(!made_link || (first.getChildFile("User/Samples/Linked").isSymbolicLink() &&
-                          outside.getChildFile("secret.txt").existsAsFile()),
-           "the folder link arrives as a link and what it points at stays");
     expect(LoadSave::getDataDirectory() == first && LoadSave::getLibraryLocation() == first &&
                lib::locationGeneration() == generation + 1,
            "the config names the new folder");

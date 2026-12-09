@@ -24,16 +24,6 @@
 #include <sys/stat.h>
 #endif
 
-#if JUCE_WINDOWS
-namespace juce {
-  // juce8-windows-reparse-links.patch: a symbolic link, or a junction for a
-  // folder on a local drive, made without privilege; and a link's target as
-  // it is stored, with whether the link calls it relative.
-  bool juce_createWindowsLink(const File& link, const String& nativePathOfTarget, bool isDirectory);
-  bool juce_readWindowsLink(const File& link, String& target, bool& relative);
-}
-#endif
-
 namespace atlas::library {
 
 juce::File childNamed(const juce::File& folder, const juce::String& name) {
@@ -97,82 +87,196 @@ namespace {
     return file.hasFileExtension(vital::kPresetExtension) || file.hasFileExtension(vital::kLegacyPresetExtension);
   }
 
-  // `file` with every link on its path resolved; none when it does not
-  // exist. Not getLinkedTarget, which reads a target starting with '~' as a
-  // home folder where the system reads a name.
-  juce::File realPath(const juce::File& file) {
+  // ---- Links ----
+  // Every rule about links in the Atlas folder. A library, and a library's
+  // kind folder (Samples, Multisamples and the rest), may be a link to a
+  // folder elsewhere: that is the user's setup, and Atlas writes and reads
+  // through it. Below a kind folder Atlas never writes through a link, reads
+  // through one only to what lies in a kind folder, and moves one only as
+  // itself, by a rename on its own disk.
+  namespace links {
+    // `file` with every link on its path resolved; none when it does not
+    // exist. Not getLinkedTarget, which reads a target starting with '~' as a
+    // home folder where the system reads a name.
+    juce::File realPath(const juce::File& file) {
 #if JUCE_WINDOWS
-    // std::filesystem::canonical asks GetFinalPathNameByHandleW: every link,
-    // junction, SUBST drive and short name on the way resolved. None when it
-    // cannot, so a link that leads where it cannot be read never passes.
-    std::error_code error;
-    const auto real = std::filesystem::canonical(std::filesystem::path(file.getFullPathName().toWideCharPointer()), error);
-    if (error)
-      return {};
-    juce::String path(real.wstring().c_str());
-    if (path.startsWith("\\\\?\\UNC\\"))
-      path = "\\\\" + path.substring(8);
-    else if (path.startsWith("\\\\?\\"))
-      path = path.substring(4);
-    return juce::File(path);
-#else
-    char resolved[PATH_MAX];
-    if (realpath(file.getFullPathName().toRawUTF8(), resolved) == nullptr)
-      return {};
-    return juce::File(juce::String::fromUTF8(resolved));
-#endif
-  }
-
-  // Whether `file` lies in a library's kind folder (Banks, Wavetables and
-  // the rest) below `data_directory`, with no hidden folder on the way: not
-  // the Atlas folder's own files (errors.txt, Migration.txt, the preset
-  // index, Downloads.json) or a staging folder.
-  bool isInKindFolder(const juce::File& file, const juce::File& data_directory) {
-    if (!file.isAChildOf(data_directory))
-      return false;
-    const juce::StringArray parts = pathParts(file, data_directory);
-    Library library;
-    Kind kind;
-    if (parts.size() < 3 || !libraryFromName(parts[0], library) || !kindFromFolderName(parts[1], kind) ||
-        parts[1] != kindFolderName(kind))
-      return false;
-    for (const auto& part : parts) {
-      if (isHiddenName(part))
-        return false;
-    }
-    return true;
-  }
-
-  // Whether `file` is a regular file, not a device or a pipe a link may name.
-  bool isRegularFile(const juce::File& file) {
-#if JUCE_WINDOWS
-    return file.existsAsFile();
-#else
-    struct stat info;
-    return stat(file.getFullPathName().toRawUTF8(), &info) == 0 && S_ISREG(info.st_mode);
-#endif
-  }
-
-  // The file a link leads to when it is a regular file in a library's kind
-  // folder (`real_data_directory` is the Atlas folder's real path); none
-  // otherwise. Each link on the way is read as text first and must name a
-  // path in the Atlas folder, so realpath never reaches a path elsewhere,
-  // which under /net would mount a server.
-  juce::File linkedFileIn(const juce::File& link, const juce::File& data_directory,
-                          const juce::File& real_data_directory) {
-#if !JUCE_WINDOWS
-    juce::File hop = link;
-    for (int i = 0; i < 8 && hop.isSymbolicLink(); ++i) {
-      const juce::String target = hop.getNativeLinkedTarget();
-      hop = juce::File(target.startsWithChar('/') ? target : hop.getParentDirectory().getFullPathName() + "/" + target);
-      if (!hop.isAChildOf(data_directory) && !hop.isAChildOf(real_data_directory))
+      // std::filesystem::canonical asks GetFinalPathNameByHandleW: every link,
+      // junction, SUBST drive and short name on the way resolved. None when it
+      // cannot, so a link that leads where it cannot be read never passes.
+      std::error_code error;
+      const auto real = std::filesystem::canonical(std::filesystem::path(file.getFullPathName().toWideCharPointer()), error);
+      if (error)
         return {};
-    }
+      juce::String path(real.wstring().c_str());
+      if (path.startsWith("\\\\?\\UNC\\"))
+        path = "\\\\" + path.substring(8);
+      else if (path.startsWith("\\\\?\\"))
+        path = path.substring(4);
+      return juce::File(path);
+#else
+      char resolved[PATH_MAX];
+      if (realpath(file.getFullPathName().toRawUTF8(), resolved) == nullptr)
+        return {};
+      return juce::File(juce::String::fromUTF8(resolved));
 #endif
-    const juce::File target = realPath(link);
-    if (target == juce::File() || !isInKindFolder(target, real_data_directory))
+    }
+
+    // Whether `file` is a regular file, not a device or a pipe a link may name.
+    bool isRegularFile(const juce::File& file) {
+#if JUCE_WINDOWS
+      return file.existsAsFile();
+#else
+      struct stat info;
+      return stat(file.getFullPathName().toRawUTF8(), &info) == 0 && S_ISREG(info.st_mode);
+#endif
+    }
+
+    // Whether two existing folders are on one disk, so that a rename between
+    // them moves a link as it is.
+    bool sameVolume(const juce::File& a, const juce::File& b) {
+#if JUCE_WINDOWS
+      const juce::File real_a = realPath(a);
+      const juce::File real_b = realPath(b);
+      if (real_a == juce::File() || real_b == juce::File())
+        return false;
+      const std::wstring root_a = std::filesystem::path(real_a.getFullPathName().toWideCharPointer()).root_name().wstring();
+      const std::wstring root_b = std::filesystem::path(real_b.getFullPathName().toWideCharPointer()).root_name().wstring();
+      return juce::String(root_a.c_str()).equalsIgnoreCase(juce::String(root_b.c_str()));
+#else
+      struct stat info_a, info_b;
+      return stat(a.getFullPathName().toRawUTF8(), &info_a) == 0 && stat(b.getFullPathName().toRawUTF8(), &info_b) == 0 &&
+             info_a.st_dev == info_b.st_dev;
+#endif
+    }
+
+    // Whether a link lies anywhere below `folder`.
+    bool holdsLink(const juce::File& folder) {
+      for (const auto& entry : juce::RangedDirectoryIterator(folder, true, "*", juce::File::findFilesAndDirectories,
+                                                             juce::File::FollowSymlinks::no)) {
+        if (entry.getFile().isSymbolicLink())
+          return true;
+      }
+      return false;
+    }
+
+    // The links below `folder`, and `folder` itself when it is one, by their
+    // paths from it; none below a link.
+    juce::StringArray linksIn(const juce::File& folder) {
+      if (folder.isSymbolicLink())
+        return { folder.getFileName() };
+      juce::StringArray found;
+      for (const auto& entry : juce::RangedDirectoryIterator(folder, true, "*", juce::File::findFilesAndDirectories,
+                                                             juce::File::FollowSymlinks::no)) {
+        if (entry.getFile().isSymbolicLink())
+          found.add(entry.getFile().getRelativePathFrom(folder));
+      }
+      found.sort(true);
+      return found;
+    }
+
+    // Whether `folder` is where the user may link a folder elsewhere: a
+    // library, or a library's kind folder.
+    bool isLinkPoint(const juce::File& folder, const juce::File& data_directory) {
+      if (!folder.isAChildOf(data_directory))
+        return false;
+      const juce::StringArray parts = pathParts(folder, data_directory);
+      Library library;
+      Kind kind;
+      return libraryFromName(parts[0], library) &&
+             (parts.size() == 1 ||
+              (parts.size() == 2 && kindFromFolderName(parts[1], kind) && parts[1] == kindFolderName(kind)));
+    }
+
+    // Why Atlas may not write into `folder`, a folder in a library below
+    // `data_directory`, nor (with `contents`) into what is in it already;
+    // empty when it may. A library and its kind folders may be links, leading
+    // to a folder; nothing else on the way may be, nor with `contents`
+    // anything inside.
+    juce::String writeRefusal(const juce::File& folder, const juce::File& data_directory, bool contents) {
+      if (!folder.isAChildOf(data_directory))
+        return folder.getFullPathName() + " is not in the Atlas folder";
+      juce::File step = data_directory;
+      for (const auto& part : pathParts(folder, data_directory)) {
+        step = childNamed(step, part);
+        if (!step.isSymbolicLink())
+          continue;
+        if (!isLinkPoint(step, data_directory))
+          return "The folder " + step.getRelativePathFrom(data_directory) + " is a link";
+        if (!step.isDirectory())
+          return "The " + part + " folder is a link to a missing folder";
+      }
+      if (contents && folder.isDirectory() && holdsLink(folder))
+        return "The folder " + folder.getRelativePathFrom(data_directory) + " holds a link";
       return {};
-    return isRegularFile(target) ? target : juce::File();
+    }
+
+    // What a link may be read through to, for one Atlas folder: a file or
+    // folder in a library's kind folder, wherever the user linked that kind
+    // folder or its library.
+    class Readable {
+     public:
+      // Each kind folder as named, as it really is, and as the user's link to
+      // it or to its library names it.
+      explicit Readable(const juce::File& data_directory) {
+        for (Library library : libraries()) {
+          const juce::File library_directory = libraryDirectory(library, data_directory);
+          for (Kind kind : kinds()) {
+            const juce::File folder = kindDirectory(library, kind, data_directory);
+            for (const juce::File& root : { folder, realPath(folder),
+                                            library_directory.isSymbolicLink()
+                                                ? childNamed(linkedPath(library_directory), kindFolderName(kind))
+                                                : juce::File(),
+                                            folder.isSymbolicLink() ? linkedPath(folder) : juce::File() }) {
+              if (root != juce::File() && std::find(roots_.begin(), roots_.end(), root) == roots_.end())
+                roots_.push_back(root);
+            }
+          }
+        }
+      }
+
+      // Where `link` leads when it may be read through; none otherwise. Each
+      // link on the way is read as text first and must name a path in a kind
+      // folder, so realpath never reaches a path elsewhere, which under /net
+      // would mount a server.
+      juce::File target(const juce::File& link) const {
+#if !JUCE_WINDOWS
+        juce::File hop = link;
+        for (int i = 0; i < 8 && hop.isSymbolicLink(); ++i) {
+          hop = linkedPath(hop);
+          if (!inKindFolder(hop))
+            return {};
+        }
+#endif
+        const juce::File real = realPath(link);
+        return real != juce::File() && inKindFolder(real) ? real : juce::File();
+      }
+
+     private:
+      // The path a link names, read as text, from its folder when relative.
+      static juce::File linkedPath(const juce::File& link) {
+        const juce::String text = link.getNativeLinkedTarget();
+        if (text.isEmpty())
+          return {};
+        return juce::File::isAbsolutePath(text) ? juce::File(text) : link.getParentDirectory().getChildFile(text);
+      }
+
+      // At or below a kind folder, with no hidden folder on the way: not the
+      // Atlas folder's own files or a staging folder.
+      bool inKindFolder(const juce::File& file) const {
+        for (const auto& root : roots_) {
+          if (file != root && !file.isAChildOf(root))
+            continue;
+          bool hidden = false;
+          for (const auto& part : pathParts(file, root))
+            hidden = hidden || isHiddenName(part);
+          if (!hidden)
+            return true;
+        }
+        return false;
+      }
+
+      std::vector<juce::File> roots_;
+    };
   }
 
   // A free name beside `file`, numbered as freeInstrumentFolder numbers a
@@ -207,60 +311,57 @@ namespace {
     return name.isNotEmpty() && !name.startsWithChar('.') && !name.containsAnyOf("/\\") && name.trim() == name;
   }
 
-
-  // Whether a link lies anywhere below `folder`.
-  bool holdsLink(const juce::File& folder) {
-    for (const auto& entry : juce::RangedDirectoryIterator(folder, true, "*", juce::File::findFilesAndDirectories,
-                                                           juce::File::FollowSymlinks::no)) {
-      if (entry.getFile().isSymbolicLink())
-        return true;
-    }
-    return false;
-  }
+  // Where mergeMove files things, and what it records.
+  struct Filing {
+    juce::File data_directory;
+    std::vector<Move>& moves;
+    juce::StringArray& problems;
+    bool replace = false;          // a file of the same name is replaced (and counted), not kept beside it
+    int replaced = 0;
+    std::function<bool()> stop;    // checked between files moved one at a time
+  };
 
   // Everything under `from` goes to `to`, merging folders that are both
   // there. Two files of one name: `replace` puts the new one in place of the
-  // old (and counts it), otherwise both are kept. Each rename is recorded.
-  // With `leave_links`, a link below `from` stays where it is and the rest
-  // moves around it.
-  bool mergeMove(const juce::File& from, const juce::File& to, std::vector<Move>& moves, juce::StringArray& problems,
-                 bool replace = false, int* replaced = nullptr, bool leave_links = false) {
+  // old, otherwise both are kept. Each rename is recorded. A link is never
+  // merged or moved through, only renamed as itself on its own disk; `to`
+  // may be a link only where the user may have one (links::isLinkPoint).
+  bool mergeMove(const juce::File& from, const juce::File& to, Filing& filing) {
     if (from == to)
       return true;
-    // A link is only ever renamed: merging or replacing through it would
-    // move or delete the files it points at, on either side.
-    if (from.isSymbolicLink() && (to.exists() || to.isSymbolicLink() || leave_links)) {
-      problems.add("Left the link " + from.getFullPathName() + " where it is");
+    auto problem = [&filing](const juce::String& text) {
+      filing.problems.add(text);
       return false;
-    }
-    if (to.isSymbolicLink()) {
-      problems.add("Left " + from.getFullPathName() + " where it is: " + to.getFullPathName() + " is a link");
-      return false;
-    }
-    if (leave_links && !to.exists() && from.isDirectory() && holdsLink(from) && !to.createDirectory()) {
-      problems.add("Could not create " + to.getFullPathName());
-      return false;
-    }
+    };
+    if (to.isSymbolicLink() && !(links::isLinkPoint(to, filing.data_directory) && to.isDirectory()))
+      return problem("Left " + from.getFullPathName() + " where it is: " + to.getFullPathName() + " is a link");
+    const bool link = from.isSymbolicLink();
+    if (link && to.exists())
+      return problem("Left the link " + from.getFullPathName() + " where it is: " + to.getFullPathName() +
+                     " is there already");
     if (!to.exists()) {
-      if (!to.getParentDirectory().createDirectory()) {
-        problems.add("Could not create " + to.getParentDirectory().getFullPathName());
-        return false;
-      }
+      if (!to.getParentDirectory().createDirectory())
+        return problem("Could not create " + to.getParentDirectory().getFullPathName());
+      if (link && !links::sameVolume(from.getParentDirectory(), to.getParentDirectory()))
+        return problem("Left the link " + from.getFullPathName() + " where it is: " +
+                       to.getParentDirectory().getFullPathName() + " is on another disk");
       if (from.moveFileTo(to)) {
-        moves.push_back({ from, to });
+        filing.moves.push_back({ from, to });
         return true;
       }
-      // A folder can't be renamed onto another disk on Windows (a kind
-      // folder linked to another drive): its files go one at a time.
-      if (from.isDirectory() && !from.isSymbolicLink() && !to.exists() && to.createDirectory())
-        return mergeMove(from, to, moves, problems, replace, replaced, leave_links);
-      problems.add("Could not move " + from.getFullPathName() + " to " + to.getFullPathName());
-      return false;
+      // A folder can't be renamed onto another disk (a kind folder linked to
+      // one): its files go one at a time.
+      if (!link && from.isDirectory() && to.createDirectory())
+        return mergeMove(from, to, filing);
+      return problem("Could not move " + from.getFullPathName() + " to " + to.getFullPathName());
     }
     if (from.isDirectory() && to.isDirectory()) {
       bool ok = true;
-      for (const auto& child : contentOf(from))
-        ok = mergeMove(child, childNamed(to, child.getFileName()), moves, problems, replace, replaced, leave_links) && ok;
+      for (const auto& child : contentOf(from)) {
+        if (filing.stop && filing.stop())
+          return problem("Cancelled");
+        ok = mergeMove(child, childNamed(to, child.getFileName()), filing) && ok;
+      }
       // What is left is hidden (.DS_Store); the folder goes with it.
       juce::Array<juce::File> left;
       from.findChildFiles(left, juce::File::findFilesAndDirectories, false);
@@ -272,25 +373,22 @@ namespace {
         from.deleteRecursively();
       return ok;
     }
-    if (replace && !from.isDirectory() && !to.isDirectory()) {
+    if (filing.replace && !from.isDirectory() && !to.isDirectory()) {
       if (to.deleteFile() && from.moveFileTo(to)) {
-        moves.push_back({ from, to });
-        if (replaced != nullptr)
-          ++*replaced;
+        filing.moves.push_back({ from, to });
+        ++filing.replaced;
         return true;
       }
-      problems.add("Could not replace " + to.getFullPathName());
-      return false;
+      return problem("Could not replace " + to.getFullPathName());
     }
     const juce::File alternative = freeSibling(to);
     if (from.moveFileTo(alternative)) {
-      moves.push_back({ from, alternative });
-      problems.add(to.getFullPathName() + " was there already, so " + from.getFileName() + " became " +
-                   alternative.getFileName());
+      filing.moves.push_back({ from, alternative });
+      filing.problems.add(to.getFullPathName() + " was there already, so " + from.getFileName() + " became " +
+                          alternative.getFileName());
       return true;
     }
-    problems.add("Could not move " + from.getFullPathName() + " to " + alternative.getFullPathName());
-    return false;
+    return problem("Could not move " + from.getFullPathName() + " to " + alternative.getFullPathName());
   }
 
   // Deletes a folder that holds nothing but hidden files.
@@ -406,8 +504,8 @@ namespace {
   }
 
   // Whether `folder` is in the shape of a bank archive: a kind folder of
-  // either naming inside it. A link is none, since dissolve leaves it: a
-  // folder holding one would be filed again before every scan.
+  // either naming inside it. A link is none: a folder holding only a link
+  // that can't be moved would be filed again before every scan.
   bool hasKindFolders(const juce::File& folder) {
     for (const auto& child : contentOf(folder, juce::File::findDirectories)) {
       Kind kind;
@@ -485,16 +583,8 @@ namespace {
   struct Dissolved {
     bool presets = false;
     juce::StringArray packs;
-    int replaced = 0;
   };
 
-  // Files `root`, a folder in the shape of a bank archive, into `library`:
-  // Presets becomes the bank `name`, every other kind folder a pack of that
-  // name (or its contents go straight into the kind folder when `flat`), and
-  // each instrument in Multisamples the library's. `importing` replaces files
-  // already there and leaves out an instrument the library has by hash;
-  // otherwise both are kept, numbered. Loose presets join the bank; anything
-  // else stays where it is.
   // Deletes `folder` and everything below it a file at a time, never
   // through a link, until `stop` says so. True once it is gone.
   bool deleteStoppably(const juce::File& folder, const std::function<bool()>& stop) {
@@ -509,6 +599,10 @@ namespace {
     for (const auto& entry : entries) {
       if (stop && stop())
         return false;
+#if JUCE_WINDOWS
+      if (!entry.isSymbolicLink())
+        entry.setReadOnly(false);   // Windows deletes no read-only file
+#endif
       entry.deleteFile();
     }
     return folder.deleteFile();
@@ -519,14 +613,10 @@ namespace {
   constexpr const char* kImportFolderPrefix = ".Atlas import ";
   constexpr const char* kMoveFolderPrefix = ".Atlas move ";
   constexpr const char* kOldFolderPrefix = ".Atlas old ";
-  // Such folders a job left when Atlas closed, one path a line, removed when
-  // Atlas next starts rather than while the host waits.
+  // Each such folder, one path a line, written before the job makes or
+  // takes it and taken out once the job is done with it: whatever a crash or
+  // Atlas closing leaves goes at the next start (removeLeftovers).
   constexpr const char* kLeftoversName = ".Atlas leftovers";
-
-  bool isJobFolderName(const juce::String& name) {
-    return name.startsWith(kImportFolderPrefix) || name.startsWith(kMoveFolderPrefix) ||
-           name.startsWith(kOldFolderPrefix);
-  }
 
   // The leftovers list is read and written by one thread at a time.
   std::mutex& leftoversMutex() {
@@ -542,15 +632,33 @@ namespace {
     return lines;
   }
 
-  void leaveForLater(const juce::File& folder, const juce::File& data_directory) {
+  void writeLeftovers(const juce::File& list, const juce::StringArray& lines) {
+    if (lines.isEmpty())
+      list.deleteFile();
+    else
+      list.replaceWithText(lines.joinIntoString("\n") + "\n");
+  }
+
+  // Lists a job's folder in `data_directory`'s leftovers before the job
+  // starts on it.
+  void recordJobFolder(const juce::File& folder, const juce::File& data_directory) {
     std::lock_guard<std::mutex> lock(leftoversMutex());
     childNamed(data_directory, kLeftoversName).appendText(folder.getFullPathName() + "\n");
   }
 
-  // Removes the listed folders, keeping a line whose disk is away, then any
-  // job folder at the top of the library a day old (one a job cut short
-  // before the list was kept; a day, since another process may be using
-  // one). Stops once `stop` says so.
+  // Takes a job's folder off the list once the job is done with it.
+  void forgetJobFolder(const juce::File& folder, const juce::File& data_directory) {
+    std::lock_guard<std::mutex> lock(leftoversMutex());
+    const juce::File list = childNamed(data_directory, kLeftoversName);
+    juce::StringArray lines = readLeftovers(list);
+    lines.removeString(folder.getFullPathName());
+    writeLeftovers(list, lines);
+  }
+
+  // Removes the listed folders a job left, never through a link and never
+  // anything not named as a job names its folders. Kept for later: one whose
+  // disk is away, and an unpacking or a copy changed within a day, which
+  // another Atlas may still be making. Stops once `stop` says so.
   void removeLeftovers(const juce::File& data_directory, const std::function<bool()>& stop) {
     const juce::File list = childNamed(data_directory, kLeftoversName);
     juce::StringArray listed;
@@ -558,124 +666,74 @@ namespace {
       std::lock_guard<std::mutex> lock(leftoversMutex());
       listed = readLeftovers(list);
     }
+    const juce::Time day_ago = juce::Time::getCurrentTime() - juce::RelativeTime::days(1);
     juce::StringArray handled;
     for (const auto& line : listed) {
       if (stop && stop())
         break;
-      // Only what a job named so: never anything else the file may list.
       const juce::File folder = juce::File::isAbsolutePath(line) ? juce::File(line) : juce::File();
-      if (folder == juce::File() || !isJobFolderName(folder.getFileName())) {
+      const juce::String name = folder.getFileName();
+      const bool old_library = name.startsWith(kOldFolderPrefix);
+      if (folder == juce::File() || folder.isSymbolicLink() ||
+          !(old_library || name.startsWith(kImportFolderPrefix) || name.startsWith(kMoveFolderPrefix))) {
         handled.add(line);
         continue;
       }
       if (!folder.getParentDirectory().isDirectory())
         continue;   // its disk is away
-      if (deleteStoppably(folder, stop) || !folder.exists())
+      if (!folder.exists()) {
         handled.add(line);
-    }
-    const juce::Time day_ago = juce::Time::getCurrentTime() - juce::RelativeTime::days(1);
-    juce::Array<juce::File> top;
-    data_directory.findChildFiles(top, juce::File::findDirectories, false, "*");
-    for (const auto& folder : top) {
-      if (stop && stop())
-        break;
-      if (isJobFolderName(folder.getFileName()) && !folder.isSymbolicLink() &&
-          folder.getLastModificationTime() < day_ago && !listed.contains(folder.getFullPathName()))
-        deleteStoppably(folder, stop);
+        continue;
+      }
+      if (!old_library && folder.getLastModificationTime() > day_ago)
+        continue;
+      if (deleteStoppably(folder, stop))
+        handled.add(line);
     }
     std::lock_guard<std::mutex> lock(leftoversMutex());
     juce::StringArray left = readLeftovers(list);
     for (const auto& line : handled)
       left.removeString(line);
-    if (left.isEmpty())
-      list.deleteFile();
-    else
-      list.replaceWithText(left.joinIntoString("\n") + "\n");
+    writeLeftovers(list, left);
   }
 
-  // A link at `link` to `target_path`, a folder's or a file's.
-  bool makeLinkTo(const juce::File& link, const juce::String& target_path, bool folder) {
-#if JUCE_WINDOWS
-    return juce::juce_createWindowsLink(link, target_path, folder) && link.isSymbolicLink();
-#else
-    juce::ignoreUnused(folder);
-    return juce::File::createSymbolicLink(link, target_path, false) && link.isSymbolicLink();
-#endif
-  }
-
-  // Links each instrument in the linked folder `linked` into `instruments`,
-  // under a free name, to where it really is. False, with nothing made, when
-  // a folder's link fails; a loose file whose link can't be made (Windows
-  // without Developer Mode) is left out with a line.
-  bool linkInstrumentsOf(const juce::File& linked, const juce::File& instruments, juce::StringArray& lines,
-                         const juce::File& data_directory) {
-    const juce::File real = realPath(linked);
-    if (real == juce::File() || !instruments.createDirectory())
-      return false;
-    std::vector<juce::File> made;
-    juce::StringArray made_lines;
-    for (const auto& instrument : contentOf(real)) {
-      const juce::File link = instrument.isDirectory() ? freeInstrumentFolder(instruments, instrument.getFileName())
-                                                       : freeSibling(childNamed(instruments, instrument.getFileName()));
-      if (!makeLinkTo(link, instrument.getFullPathName(), instrument.isDirectory())) {
-        if (!instrument.isDirectory()) {
-          made_lines.add("Left " + instrument.getFullPathName() + " out of Multisamples: it could not be linked");
-          continue;
-        }
-        for (const auto& undo : made)
-          undo.deleteFile();
-        return false;
-      }
-      made.push_back(link);
-      made_lines.add("Linked " + link.getRelativePathFrom(data_directory) + " to " + instrument.getFullPathName());
-    }
-    lines.addArray(made_lines);
-    return true;
-  }
-
-  void dissolve(const juce::File& root, const juce::String& name, Library library, const juce::File& data_directory,
-                bool flat, bool importing, bool leave_links, std::vector<Move>& moves, juce::StringArray& lines,
-                juce::StringArray& problems, Dissolved& result) {
+  // Files `root`, a folder in the shape of a bank archive, into `library`:
+  // Presets becomes the bank `name`, every other kind folder a pack of that
+  // name (or its contents go straight into the kind folder when `flat`), and
+  // each instrument in Multisamples the library's. `importing` (with
+  // filing.replace) leaves out an instrument the library has by hash;
+  // otherwise both are kept, numbered. Loose presets join the bank; anything
+  // else stays where it is. A link moves as itself: a linked Multisamples
+  // folder becomes a folder of instruments in the library's Multisamples,
+  // named after the bank, which instrument lookups search too.
+  void dissolve(const juce::File& root, const juce::String& name, Library library, bool flat, bool importing,
+                Filing& filing, juce::StringArray& lines, Dissolved& result) {
     if (root.isSymbolicLink())
       return;
+    const juce::File& data_directory = filing.data_directory;
     auto move = [&](const juce::File& from, const juce::File& to) {
-      const size_t before = moves.size();
-      // With `leave_links` (a folder dropped in from elsewhere), a link stays
-      // where it is and the rest moves around it: filing it would bring into
-      // the library what it leads to, which scans follow. The user's own
-      // folders take their links along, as links.
-      if (mergeMove(from, to, moves, problems, importing, &result.replaced, leave_links) && moves.size() > before &&
-          !importing)
+      const size_t before = filing.moves.size();
+      if (mergeMove(from, to, filing) && filing.moves.size() > before && !importing)
         lines.add("Moved " + from.getRelativePathFrom(data_directory) + " to " + to.getRelativePathFrom(data_directory));
     };
     const juce::File bank = bankDirectory(library, name, data_directory);
+    const juce::File instruments = kindDirectory(library, Kind::kMultisamples, data_directory);
     for (const auto& child : contentOf(root)) {
-      Kind kind;
-      if (child.isSymbolicLink() && leave_links) {
-        if (!importing)
-          lines.add("Left " + child.getRelativePathFrom(data_directory) + " where it is");
+      if (filing.stop && filing.stop()) {
+        filing.problems.add("Cancelled");
+        return;
       }
-      else if (child.isDirectory() && kindFromFolderName(child.getFileName(), kind)) {
+      Kind kind;
+      if (child.isDirectory() && kindFromFolderName(child.getFileName(), kind)) {
         if (kind == Kind::kPresets) {
           move(child, bank);
           result.presets = true;
         }
         else if (kind == Kind::kMultisamples && child.isSymbolicLink()) {
-          // The user's own linked folder of instruments: each instrument in
-          // it gets a link of its own in the library's Multisamples, where
-          // presets look for it, and nothing is moved out through it. Where
-          // one can't be made, the folder link stays where it is.
-          if (linkInstrumentsOf(child, kindDirectory(library, Kind::kMultisamples, data_directory), lines,
-                                data_directory)) {
-            child.deleteFile();
-            result.packs.addIfNotAlreadyThere(kindFolderName(kind));
-          }
-          else
-            problems.add("Left " + child.getRelativePathFrom(data_directory) +
-                         " where it is: its instruments could not be linked into Multisamples");
+          move(child, freeInstrumentFolder(instruments, name));
+          result.packs.addIfNotAlreadyThere(kindFolderName(kind));
         }
         else if (kind == Kind::kMultisamples) {
-          const juce::File instruments = kindDirectory(library, Kind::kMultisamples, data_directory);
           for (const auto& instrument : contentOf(child)) {
             if (importing && instrument.isDirectory()) {
               const auto incoming = readInstrumentManifest(instrument);
@@ -753,13 +811,12 @@ namespace {
                                                                                         : Library::kThirdParty;
       const size_t before = moves.size();
       juce::StringArray folder_lines, folder_problems;
+      Filing filing { data_directory, moves, folder_problems };
       Dissolved dissolved;
-      dissolve(folder, folder.getFileName(), target, data_directory, false, false, true, moves, folder_lines,
-               folder_problems, dissolved);
+      dissolve(folder, folder.getFileName(), target, false, false, filing, folder_lines, dissolved);
       if (moves.size() == before) {
-        // A folder left with only what cannot move (a link where its
-        // target's name is taken) comes back at every scan: its problems
-        // are logged once.
+        // A folder left with only what cannot move (a link whose name is
+        // taken) comes back at every scan: its problems are logged once.
         for (const auto& problem : folder_problems) {
           if (!alreadyLogged(problem))
             problems.add(problem);
@@ -1060,9 +1117,10 @@ MigrationReport migrate(const juce::File& data_directory) {
   std::vector<Move> moves;
   juce::StringArray& lines = report.lines;
   juce::StringArray& problems = report.problems;
+  Filing filing { data_directory, moves, problems };
   auto move = [&](const juce::File& from, const juce::File& to) {
     const size_t before = moves.size();
-    if (mergeMove(from, to, moves, problems) && moves.size() > before)
+    if (mergeMove(from, to, filing) && moves.size() > before)
       lines.add("Moved " + from.getRelativePathFrom(data_directory) + " to " + to.getRelativePathFrom(data_directory));
   };
 
@@ -1139,7 +1197,7 @@ MigrationReport migrate(const juce::File& data_directory) {
         // User bank held loose files, which go straight into the kind folders.
         const bool flat = library == Library::kFactory || (library == Library::kUser && name == default_bank);
         Dissolved dissolved;
-        dissolve(folder, name, library, data_directory, flat, false, false, moves, lines, problems, dissolved);
+        dissolve(folder, name, library, flat, false, filing, lines, dissolved);
       }
       else
         lines.add("Left " + folder.getRelativePathFrom(data_directory) + " where it is");
@@ -1317,43 +1375,63 @@ ImportResult importBankArchive(const juce::File& archive, Library library, const
     return result;
   }
 
-  // Where it goes, checked before anything is unpacked: filing never merges
-  // through a link, so a bank or pack folder that is or holds one stops it
-  // here. The library's own kind folders may be links (Samples on another
-  // disk): a bank is filed into them as into any folder.
+  // Where it goes, checked before anything is unpacked (links::writeRefusal),
+  // with the free space of each kind folder linked to another disk.
   const juce::String top = archiveBankName(zip);
   result.name = legalName(top.isNotEmpty() ? top : fallback_name, "Imported bank");
-  auto linkIn = [](const juce::File& folder) -> juce::String {
-    if (folder.isSymbolicLink())
-      return " is a link";
-    return folder.isDirectory() && holdsLink(folder) ? " holds a link" : juce::String();
-  };
-  juce::String linked = linkIn(bankDirectory(library, result.name, data_directory));
-  if (linked.isNotEmpty()) {
-    result.error = "The bank folder " + result.name + linked;
-    return result;
+  // Bytes for each kind folder; without one, the whole archive is the bank.
+  std::map<Kind, juce::int64> kind_bytes;
+  juce::int64 loose_presets = 0;
+  juce::int64 loose_other = 0;
+  const int kind_part = top.isNotEmpty() ? 1 : 0;
+  for (int i = 0; i < zip.getNumEntries(); ++i) {
+    bool skip = false;
+    const juce::StringArray parts = entryParts(*zip.getEntry(i), skip);
+    const juce::int64 bytes = zip.getEntry(i)->uncompressedSize;
+    Kind kind;
+    if (skip || zip.getEntry(i)->isSymbolicLink)
+      continue;
+    if (parts.size() > kind_part + 1 && kindFromFolderName(parts[kind_part], kind))
+      kind_bytes[kind] += bytes;
+    else
+      (isPresetFile(childNamed(data_directory, parts[parts.size() - 1])) ? loose_presets : loose_other) += bytes;
   }
-  for (Kind kind : { Kind::kWavetables, Kind::kSamples, Kind::kLfos, Kind::kFx, Kind::kImpulseResponses }) {
-    linked = linkIn(packDirectory(library, kind, result.name, data_directory));
-    if (linked.isNotEmpty()) {
-      result.error = "The " + kindFolderName(kind) + " folder " + result.name + linked;
+  if (kind_bytes.empty())
+    kind_bytes[Kind::kPresets] = loose_presets + loose_other;
+  else if (loose_presets > 0)
+    kind_bytes[Kind::kPresets] += loose_presets;
+  for (const auto& [kind, bytes] : kind_bytes) {
+    const juce::File folder = kind == Kind::kPresets       ? bankDirectory(library, result.name, data_directory)
+                            : kind == Kind::kMultisamples ? kindDirectory(library, kind, data_directory)
+                                                          : packDirectory(library, kind, result.name, data_directory);
+    const juce::String refusal = links::writeRefusal(folder, data_directory, kind != Kind::kMultisamples);
+    if (refusal.isNotEmpty()) {
+      result.error = refusal;
+      return result;
+    }
+    const juce::int64 free_there = folder.getBytesFreeOnVolume();
+    if (free_there > 0 && bytes > free_there) {
+      result.error = "Not enough free space in " + kindFolderName(kind) + ". It takes " +
+                     juce::File::descriptionOfSizeInBytes(bytes);
       return result;
     }
   }
 
   // Unpacked beside the libraries first, so that filing it is a rename.
   const juce::File staging = data_directory.getChildFile(kImportFolderPrefix + juce::Uuid().toString());
+  recordJobFolder(staging, data_directory);
   if (!staging.createDirectory()) {
+    forgetJobFolder(staging, data_directory);
     result.error = "The folder " + staging.getFullPathName() + " could not be created";
     return result;
   }
-  // Removed, or once Atlas closes left for its next start (removeLeftovers),
+  // Removed, or once cancelled (Atlas closing too) left for the next start,
   // so the host does not wait for it.
   auto discardStaging = [&] {
     if (cancelled != nullptr && cancelled->load())
-      leaveForLater(staging, data_directory);
-    else
-      staging.deleteRecursively();
+      return;
+    staging.deleteRecursively();
+    forgetJobFolder(staging, data_directory);
   };
   // What each unpacked file was, so an exact second copy is skipped.
   std::map<juce::String, std::pair<juce::int64, juce::uint32>> unpacked;
@@ -1374,7 +1452,7 @@ ImportResult importBankArchive(const juce::File& archive, Library library, const
     const juce::File destination = entryDestination(staging, parts);
     if (destination == juce::File()) {
       result.error = "The bank file holds an entry outside its folder: " + entry.filename;
-      staging.deleteRecursively();
+      discardStaging();
       return result;
     }
     // Left out: filing the bank would follow it. Older builds stored a
@@ -1423,16 +1501,18 @@ ImportResult importBankArchive(const juce::File& archive, Library library, const
   const juce::File root = top.isNotEmpty() ? childNamed(staging, diskName(top)) : staging;
   std::vector<Move> moves;
   juce::StringArray lines, problems;
+  Filing filing { data_directory, moves, problems, true };
+  filing.stop = [cancelled] { return cancelled != nullptr && cancelled->load(); };
   Dissolved dissolved;
   if (hasKindFolders(root))
-    dissolve(root, result.name, library, data_directory, false, true, true, moves, lines, problems, dissolved);
+    dissolve(root, result.name, library, false, true, filing, lines, dissolved);
   else {
     // A folder of presets with no Presets folder: the whole of it is the bank.
-    mergeMove(root, bankDirectory(library, result.name, data_directory), moves, problems, true, &dissolved.replaced);
+    mergeMove(root, bankDirectory(library, result.name, data_directory), filing);
     dissolved.presets = true;
   }
   discardStaging();
-  result.replaced = dissolved.replaced;
+  result.replaced = filing.replaced;
   // In the order a library lists its folders.
   for (Kind kind : kinds()) {
     if (dissolved.packs.contains(kindFolderName(kind)))
@@ -1569,20 +1649,16 @@ ArchiveResult writeBankArchive(const juce::File& source, const juce::File& desti
   const juce::String bank_name = legalName(destination.getFileNameWithoutExtension(), "Atlas Bank");
   const juce::File data_directory = LoadSave::getDataDirectory();
   const Location location = locate(source, data_directory);
-  // A link goes as the file it leads to (addFile would store the link, which
-  // no import takes). In the User library the links are the user's own, so
-  // an export follows them to files Atlas loads wherever those are; a link
-  // to anything else, private files included, stays out. Elsewhere, for
-  // instruments outside User and for a share, only a link to a file in a
-  // library's kind folder is followed, so a bank someone else made, or one
-  // uploaded, never carries a file from outside the Atlas folder. Every link
-  // left out is counted.
+  // A link is read through only to a library's kind folder
+  // (links::Readable), so neither an export nor a share carries a file from
+  // elsewhere; below a link only files Atlas loads are taken. A file link
+  // goes as the file it leads to (addFile would store the link, which no
+  // import takes). Every link left out is counted.
   if (sharing && !location.in_library) {
     result.error = "Only a bank in the Atlas folder can be shared.";
     result.spoken = "Unable to share bank";
     return result;
   }
-  const bool own_links = !sharing && location.in_kind && location.library == Library::kUser;
   const juce::String atlas_files = vital::kPresetExtensionsList + ";*." + vital::kWavetableExtension +
                                    ";*." + vital::kLegacyWavetableExtension + ";" + vital::kSampleExtensionsList +
                                    ";" + vital::kLfoExtensionsList + ";*." + vital::kFxExtension +
@@ -1595,7 +1671,7 @@ ArchiveResult writeBankArchive(const juce::File& source, const juce::File& desti
     }
     return false;
   };
-  const juce::File real_data_directory = realPath(data_directory);
+  const links::Readable readable(data_directory);
   juce::ZipFile::Builder zip;
   juce::int64 total_bytes = 0;
   // Cancelled, or past what a bank holds: nothing more is listed.
@@ -1619,116 +1695,114 @@ ArchiveResult writeBankArchive(const juce::File& source, const juce::File& desti
     }
     return free;
   };
-  auto add = [&](const juce::File& file, const juce::String& stored_path, bool follow) {
-    juce::File content = file;
-    if (file.isSymbolicLink()) {
-      content = follow ? realPath(file) : linkedFileIn(file, data_directory, real_data_directory);
-      if (content == juce::File() || !isRegularFile(content) || (follow && !isAtlasFile(content))) {
+  auto add = [&](const juce::File& file, const juce::String& stored_path) {
+    // Out of memory, or anything else a large preset throws, leaves the
+    // file out of the archive.
+    try {
+      const juce::File content = file.isSymbolicLink() ? readable.target(file) : file;
+      if (content == juce::File() || !links::isRegularFile(content)) {
         ++result.left_out;
         return;
       }
-    }
-    if (stored_path.startsWith(archiveFolderName(Kind::kPresets) + "/") && isPresetFile(content))
-      presets.push_back(content);
-    // A preset goes without the paths on this computer it may name, read as
-    // a load reads it, whatever its size. One that is not plain JSON (a
-    // container) goes as it is; a damaged one too, except in a share, which
-    // leaves it out.
-    if (file.hasFileExtension(juce::String(".") + vital::kPresetExtension) &&
-        stored_path.startsWith(archiveFolderName(Kind::kPresets) + "/") &&
-        !vital::multisample::container::isContainer(content)) {
-      // Out of memory, or anything else a preset this large throws, leaves
-      // it out of the archive.
-      std::string text;
-      bool stripped = false;
-      try {
-        std::string preset_text;
+      const bool in_presets = stored_path.startsWith(archiveFolderName(Kind::kPresets) + "/");
+      if (in_presets && isPresetFile(content))
+        presets.push_back(content);
+      // A preset goes without the paths on this computer it may name, read
+      // as a load reads it, whatever its size. One that is not plain JSON (a
+      // container) goes as it is; a damaged one too, except in a share,
+      // which leaves it out.
+      if (in_presets && file.hasFileExtension(juce::String(".") + vital::kPresetExtension) &&
+          !vital::multisample::container::isContainer(content)) {
+        std::string text;
         json data;
-        if (vital::multisample::container::readPresetText(content, preset_text))
-          data = LoadSave::parseJsonText(preset_text);
-        preset_text = {};
+        if (vital::multisample::container::readPresetText(content, text))
+          data = LoadSave::parseJsonText(text);
+        text = {};
         if (!data.is_object() && sharing) {
           ++result.left_out;
           return;
         }
         if (data.is_object() && LoadSave::stripPrivatePaths(data)) {
           text = LoadSave::dumpState(data);
-          stripped = true;
+          data = {};
+          zip.addEntry(std::make_unique<juce::MemoryInputStream>(text.data(), text.size(), true), 6,
+                       bank_name + "/" + freePath(stored_path), content.getLastModificationTime());
+          total_bytes += static_cast<juce::int64>(text.size());
+          ++result.added;
+          return;
         }
       }
-      catch (const std::exception&) {
-        ++result.left_out;
-        return;
-      }
-      if (stripped) {
-        zip.addEntry(new juce::MemoryInputStream(text.data(), text.size(), true), 6,
-                     bank_name + "/" + freePath(stored_path), content.getLastModificationTime());
-        total_bytes += static_cast<juce::int64>(text.size());
-        ++result.added;
-        return;
-      }
+      zip.addEntry(std::make_unique<StoppableFileInput>(content, cancelled), compressionFor(content),
+                   bank_name + "/" + freePath(stored_path), content.getLastModificationTime());
+      total_bytes += content.getSize();
+      ++result.added;
     }
-    zip.addEntry(new StoppableFileInput(content, cancelled), compressionFor(content),
-                 bank_name + "/" + freePath(stored_path), content.getLastModificationTime());
-    total_bytes += content.getSize();
-    ++result.added;
+    catch (const std::exception&) {
+      ++result.left_out;
+    }
   };
   // Every file in `folder`, stored under `prefix` at its path below it.
-  // With `follow`, folder links are walked too, each real folder once and
-  // never deeper than any bank goes, and below a link only Atlas files are
-  // taken.
+  // Readable folder links are walked too, each real folder once and never
+  // deeper than any bank goes.
   LoadSave::FolderWalker walker;
   // The walk ended by its limit on entries, not by Cancel or size.
   bool too_many_files = false;
-  auto addFolder = [&](const juce::File& folder, const juce::String& prefix, bool follow) {
+  auto addFolder = [&](const juce::File& folder, const juce::String& prefix) {
+    if (folder.isSymbolicLink() && readable.target(folder) == juce::File()) {
+      ++result.left_out;
+      return;
+    }
     LoadSave::FolderWalker::Options options;
-    options.follow_links = follow;
     options.stop = stopped;
     options.order = naturalPathLess;
-    options.skip = [](const juce::File& child) { return isHiddenName(child.getFileName()); };
-    options.on_skipped_link = [&](const juce::File&) { ++result.left_out; };
+    options.skip = [&](const juce::File& child) {
+      if (isHiddenName(child.getFileName()))
+        return true;
+      if (child.isSymbolicLink() && readable.target(child) == juce::File()) {
+        ++result.left_out;
+        return true;
+      }
+      return false;
+    };
     options.on_skipped_folder = [&](const juce::File&) { ++result.left_out; };
     const bool whole = walker.walk(folder, options, [&](const juce::File& file, bool below_link) {
       if (below_link && !isAtlasFile(file)) {
         ++result.left_out;
         return;
       }
-      add(file, prefix + "/" + file.getRelativePathFrom(folder).replaceCharacter('\\', '/'), follow);
+      add(file, prefix + "/" + file.getRelativePathFrom(folder).replaceCharacter('\\', '/'));
     });
     too_many_files = too_many_files || (!whole && !stopped());
   };
 
   if (location.in_kind && location.kind == Kind::kPresets && location.bank.isNotEmpty() && location.folders.isEmpty()) {
     // A bank: its presets, the packs of its name and the instruments its presets play.
-    addFolder(source, archiveFolderName(Kind::kPresets), own_links);
+    addFolder(source, archiveFolderName(Kind::kPresets));
     for (Kind kind : { Kind::kWavetables, Kind::kSamples, Kind::kLfos, Kind::kFx, Kind::kImpulseResponses }) {
       const juce::File pack = childNamed(kindDirectory(location.library, kind, data_directory), location.bank);
       if (pack.isDirectory())
-        addFolder(pack, archiveFolderName(kind), own_links);
+        addFolder(pack, archiveFolderName(kind));
     }
     const juce::File library_directory = libraryDirectory(location.library, data_directory);
     std::sort(presets.begin(), presets.end(), naturalPathLess);
     // Two instruments of one name from two libraries go in two folders.
     std::set<juce::String> instrument_names;
     for (const auto& instrument : instrumentsOfBank(presets, library_directory, data_directory)) {
-      // An instrument found in Third Party or Community keeps their rule.
-      const Location placed = locate(instrument, data_directory);
-      const bool follow = own_links && placed.in_library && placed.library == Library::kUser;
       const juce::String prefix = archiveFolderName(Kind::kMultisamples);
       if (instrument.isDirectory()) {
         juce::String name = instrument.getFileName();
         for (int number = 2; !instrument_names.insert(name.toLowerCase()).second; ++number)
           name = instrument.getFileName() + " " + juce::String(number);
-        addFolder(instrument, prefix + "/" + name, follow);
+        addFolder(instrument, prefix + "/" + name);
       }
       else
-        add(instrument, prefix + "/" + instrument.getFileName(), follow);
+        add(instrument, prefix + "/" + instrument.getFileName());
     }
   }
   else if (location.in_kind && location.kind != Kind::kPresets && location.pack.isNotEmpty() &&
            location.folders.isEmpty()) {
     // A pack: its files, under its kind.
-    addFolder(source, archiveFolderName(location.kind), own_links);
+    addFolder(source, archiveFolderName(location.kind));
   }
   else {
     // Any other folder: its Atlas files sorted into kinds by extension, below
@@ -1762,7 +1836,7 @@ ArchiveResult writeBankArchive(const juce::File& source, const juce::File& desti
       juce::StringArray stored;
       for (int i = kind_index >= 0 ? kind_index + 1 : 0; i < parts.size(); ++i)
         stored.add(parts[i]);
-      add(file, archiveFolderName(kind) + "/" + stored.joinIntoString("/"), own_links);
+      add(file, archiveFolderName(kind) + "/" + stored.joinIntoString("/"));
     }
   }
 
@@ -1884,23 +1958,47 @@ bool writeInstrumentManifest(const juce::File& folder, const InstrumentManifest&
   return folder.getChildFile(kInstrumentManifestName).replaceWithText(juce::String(data.dump(2)));
 }
 
+namespace {
+  // A linked folder in Multisamples without a manifest: a bank's linked
+  // Multisamples folder, moved there as a link. Its folders are instruments.
+  bool isLinkedInstrumentPack(const juce::File& folder) {
+    return folder.isSymbolicLink() && folder.isDirectory() &&
+           !childNamed(folder, kInstrumentManifestName).existsAsFile();
+  }
+}
+
 juce::File instrumentFolderOf(const juce::File& file, const juce::File& data_directory) {
   const Location location = locate(file, data_directory);
   if (!location.in_kind || location.kind != Kind::kMultisamples || location.pack.isEmpty())
     return {};
-  return childNamed(kindDirectory(location.library, Kind::kMultisamples, data_directory), location.pack);
+  const juce::File folder = childNamed(kindDirectory(location.library, Kind::kMultisamples, data_directory), location.pack);
+  if (!location.folders.isEmpty() && isLinkedInstrumentPack(folder)) {
+    const juce::File instrument = childNamed(folder, location.folders[0]);
+    if (childNamed(instrument, kInstrumentManifestName).existsAsFile())
+      return instrument;
+  }
+  return folder;
 }
 
 juce::File findInstrumentByHash(const std::string& hash, const juce::File& library_directory) {
   if (hash.empty())
     return {};
-  for (const auto& folder : contentOf(instrumentsDirectory(library_directory), juce::File::findDirectories)) {
+  auto entryIn = [&hash](const juce::File& folder) {
     const auto manifest = readInstrumentManifest(folder);
-    if (manifest.valid && manifest.hash == juce::String(hash)) {
-      const juce::File entry = fileBelow(folder, manifest.entry);
-      if (entry.existsAsFile())
-        return entry;
+    const juce::File entry = manifest.valid && manifest.hash == juce::String(hash) ? fileBelow(folder, manifest.entry)
+                                                                                     : juce::File();
+    return entry.existsAsFile() ? entry : juce::File();
+  };
+  for (const auto& folder : contentOf(instrumentsDirectory(library_directory), juce::File::findDirectories)) {
+    juce::File entry = entryIn(folder);
+    if (entry == juce::File() && isLinkedInstrumentPack(folder)) {
+      for (const auto& instrument : contentOf(folder, juce::File::findDirectories)) {
+        if ((entry = entryIn(instrument)) != juce::File())
+          break;
+      }
     }
+    if (entry != juce::File())
+      return entry;
   }
   return {};
 }
@@ -2127,65 +2225,17 @@ namespace {
 
   enum class CopyEnd { kDone, kCancelled, kFailed };
 
-  // What `link` leads to when a copy can stand in for it: a file, or a
-  // folder with no link below it, in the library being moved (`real_from` is
-  // its real path). None otherwise.
-  juce::File copyableTarget(const juce::File& link, const juce::File& real_from) {
-    const juce::File real = realPath(link);
-    if (real == juce::File() || !real.isAChildOf(real_from))
-      return {};
-    return isRegularFile(real) || (real.isDirectory() && !holdsLink(real)) ? real : juce::File();
-  }
-
-  // Copies what `link` leads to into `target`, when copyableTarget allows.
-  bool copyLinkedContent(const juce::File& link, const juce::File& real_from, const juce::File& target) {
-    const juce::File real = copyableTarget(link, real_from);
-    if (real == juce::File())
-      return false;
-    if (isRegularFile(real))
-      return real.copyFileTo(target);
-    if (!target.createDirectory())
-      return false;
-    for (const auto& entry : juce::RangedDirectoryIterator(real, true, "*", juce::File::findFiles,
-                                                           juce::File::FollowSymlinks::no)) {
-      const juce::File copy = childNamed(target, entry.getFile().getRelativePathFrom(real));
-      if (!copy.getParentDirectory().createDirectory() || !entry.getFile().copyFileTo(copy))
-        return false;
-    }
-    return true;
-  }
-
-  // Makes `link` in staging as `source_link` is in the library; true once it
-  // is a link. False when the source's target can't be read, so the caller
-  // copies what it leads to or stops. On Windows its kind comes from the
-  // source, since its target may not be copied yet; a folder link the source
-  // calls relative names where that target will be (`final_link` is the
-  // link's path once staging is the library), as a junction must; and an
-  // absolute link must lead where the source does.
-  bool makeLinkLike(const juce::File& source_link, const juce::File& link, const juce::File& final_link) {
-    if (!link.getParentDirectory().createDirectory())
-      return false;
-#if JUCE_WINDOWS
-    juce::String target;
-    bool relative = false;
-    if (!juce::juce_readWindowsLink(source_link, target, relative))
-      return false;
-    const bool folder = source_link.isDirectory();
-    if (folder && relative)
-      target = final_link.getParentDirectory().getChildFile(target).getFullPathName();
-    if (!juce::juce_createWindowsLink(link, target, folder) || !link.isSymbolicLink())
-      return false;
-    const juce::File reached = realPath(source_link);
-    if (!relative && reached != juce::File() && realPath(link) != reached) {
-      link.deleteFile();
-      return false;
-    }
-    return true;
-#else
-    juce::ignoreUnused(final_link);
-    const juce::String native = source_link.getNativeLinkedTarget();
-    return native.isNotEmpty() && juce::File::createSymbolicLink(link, native, false) && link.isSymbolicLink();
-#endif
+  // What a move to another disk says of the links in the library, which it
+  // does not make again there: the first few, by their paths in it.
+  juce::String linksRefusal(const juce::StringArray& found) {
+    if (found.size() == 1)
+      return found[0] + " is a link. Move its target or remove the link, then try again.";
+    juce::String list;
+    if (found.size() <= 3)
+      list = found.joinIntoString(", ", 0, found.size() - 1) + " and " + found[found.size() - 1];
+    else
+      list = found.joinIntoString(", ", 0, 3) + " and " + juce::String(found.size() - 3) + " more";
+    return list + " are links. Move their targets or remove the links, then try again.";
   }
 
   // Copies `source` to `target`. A large file goes a megabyte at a time and
@@ -2231,18 +2281,17 @@ namespace {
   };
   using CopiedFiles = std::map<juce::String, Stamp>;
 
-  CopyEnd copyLibrary(const juce::File& from, const juce::File& staging, const juce::File& to,
-                      const std::function<bool()>& cancelled, const std::function<void(double)>& progress,
-                      CopiedFiles& copied, juce::String& error) {
+  // The library holds no link (moveLibraryFiles checked): one that appears
+  // meanwhile stops the copy. Its leftovers list stays behind: it names
+  // folders beside the old place.
+  CopyEnd copyLibrary(const juce::File& from, const juce::File& staging, const std::function<bool()>& cancelled,
+                      const std::function<void(double)>& progress, CopiedFiles& copied, juce::String& error) {
     if (!staging.createDirectory()) {
       error = "Could not write to " + staging.getParentDirectory().getFullPathName();
       return CopyEnd::kFailed;
     }
-    const juce::File real_from = realPath(from);
     for (int pass = 0; pass < kMaxCopyPasses; ++pass) {
       juce::Array<juce::File> entries;
-      // A link is copied as a link, as a rename on one disk keeps it: never
-      // what it points at, which may be anywhere.
       from.findChildFiles(entries, juce::File::findFilesAndDirectories, true, "*", juce::File::FollowSymlinks::no);
       juce::int64 total = 0;
       if (pass == 0) {
@@ -2256,38 +2305,17 @@ namespace {
                   " and that disk has " + juce::File::descriptionOfSizeInBytes(free_bytes) + " free";
           return CopyEnd::kFailed;
         }
-        // Links first: each is made again as a link (on Windows a folder's
-        // as a junction where no symbolic link can be made), or must lead to
-        // what a copy can stand for, so one that cannot go stops the move
-        // before anything is copied.
-        for (const auto& entry : entries) {
-          if (!entry.isSymbolicLink())
-            continue;
-          if (cancelled && cancelled())
-            return CopyEnd::kCancelled;
-          const juce::String relative = entry.getRelativePathFrom(from);
-          const juce::File target = childNamed(staging, relative);
-          const bool made = makeLinkLike(entry, target, childNamed(to, relative));
-          if (!made && copyableTarget(entry, real_from) == juce::File()) {
-            error = "The link " + relative + " cannot be made on that disk";
-            return CopyEnd::kFailed;
-          }
-        }
       }
       juce::int64 done = 0;
       int changes = 0;
       std::set<juce::String> present;
       for (const auto& entry : entries) {
+        if (entry == childNamed(from, kLeftoversName))
+          continue;
         const juce::String relative = entry.getRelativePathFrom(from);
         const juce::File target = childNamed(staging, relative);
         if (entry.isSymbolicLink()) {
-          // Made above, or copied once here; one that came later is made now.
-          if (target.isSymbolicLink() || target.exists())
-            continue;
-          if (makeLinkLike(entry, target, childNamed(to, relative)) ||
-              (target.getParentDirectory().createDirectory() && copyLinkedContent(entry, real_from, target)))
-            continue;
-          error = "The link " + relative + " cannot be made on that disk";
+          error = linksRefusal({ relative });
           return CopyEnd::kFailed;
         }
         if (entry.isDirectory()) {
@@ -2396,24 +2424,31 @@ namespace {
       result.outcome = Outcome::kCancelled;
       return plan;
     }
-    // On the same volume the folder is renamed, all at once. `to` holds
-    // hidden files at most. Across volumes, or with a file of the library open
-    // on Windows, the rename is refused and the library is copied instead.
+    // On the same volume the folder is renamed, all at once, links and all.
+    // `to` holds hidden files at most. Across volumes, or with a file of the
+    // library open on Windows, the rename is refused and the library is
+    // copied instead, which stops at a link rather than make it again there.
     if (to.isDirectory())
       to.deleteRecursively();
     if (copiesForTesting().load() || !from.moveFileTo(to)) {
+      const juce::StringArray linked = links::linksIn(from);
+      if (!linked.isEmpty())
+        return fail(linksRefusal(linked));
       const juce::File staging = to.getSiblingFile(kMoveFolderPrefix + juce::Uuid().toString());
+      recordJobFolder(staging, from);
       juce::String error;
-      const CopyEnd copied = copyLibrary(from, staging, to, cancelled, progress, plan.copied, error);
+      const CopyEnd copied = copyLibrary(from, staging, cancelled, progress, plan.copied, error);
       if (copied == CopyEnd::kDone && !staging.moveFileTo(to)) {
         staging.deleteRecursively();
+        forgetJobFolder(staging, from);
         return fail("Could not create " + to.getFullPathName());
       }
+      // Renamed into place, or removed now unless Atlas is closing: then at the next start.
+      if (copied == CopyEnd::kDone || closing == nullptr || !closing->load()) {
+        staging.deleteRecursively();
+        forgetJobFolder(staging, from);
+      }
       if (copied != CopyEnd::kDone) {
-        if (closing != nullptr && closing->load())
-          leaveForLater(staging, from);
-        else
-          staging.deleteRecursively();
         if (copied == CopyEnd::kCancelled) {
           result.outcome = Outcome::kCancelled;
           return plan;
@@ -2476,28 +2511,36 @@ namespace {
     locationCounter().fetch_add(1);
   }
 
-  // Removes the folder a copy moved out of, unless a file there is not the
-  // one copied: a save or a download after the last pass. That folder stays.
-  // Stops, leaving the rest, once `stop` says so.
+  // Removes the folder a copy moved out of, unless a file or link there is
+  // not one copied (a save or a download after the last pass): then it stays.
+  // It is renamed first, on its own volume, so it stops being a library at
+  // once, and listed in the new library's leftovers before, so what Atlas
+  // closing (`stop`) leaves of it goes at the next start. One that can't be
+  // renamed stays as it is. `old_folder` names what is left.
   void removeOldFolder(Relocation& result, const CopiedFiles& copied, const std::function<bool()>& stop = nullptr) {
+    auto leave = [&result](const juce::File& folder) {
+      result.old_folder_left = true;
+      result.old_folder = folder;
+    };
     for (const auto& entry : juce::RangedDirectoryIterator(result.from, true, "*", juce::File::findFiles,
                                                            juce::File::FollowSymlinks::no)) {
       const juce::File& file = entry.getFile();
-      if (file.isSymbolicLink() || isHiddenName(file.getFileName()))
+      if (!file.isSymbolicLink() && isHiddenName(file.getFileName()))
         continue;
       const auto found = copied.find(file.getRelativePathFrom(result.from));
-      if (found == copied.end() || !(found->second == Stamp(file))) {
-        result.old_folder_left = true;
-        return;
-      }
+      if (file.isSymbolicLink() || found == copied.end() || !(found->second == Stamp(file)))
+        return leave(result.from);
     }
-    // Renamed first, on its own volume, so it stops being a library at once;
-    // what Atlas closing leaves of it goes at the next start.
     const juce::File old = result.from.getSiblingFile(kOldFolderPrefix + juce::Uuid().toString());
-    const juce::File removing = result.from.moveFileTo(old) ? old : result.from;
-    if (!deleteStoppably(removing, stop) && removing == old)
-      leaveForLater(old, result.to);
-    result.old_folder_left = result.from.exists();
+    recordJobFolder(old, result.to);
+    if (!result.from.moveFileTo(old)) {
+      forgetJobFolder(old, result.to);
+      return leave(result.from);
+    }
+    if (deleteStoppably(old, stop))
+      forgetJobFolder(old, result.to);
+    else if (!(stop && stop()))
+      leave(old);
   }
 
   // Moves a folder's files into another across volumes too, replacing files
