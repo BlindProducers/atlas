@@ -3083,8 +3083,13 @@ void LoadSave::getAllFilesOfTypeInDirectories(Array<File>& files, const String& 
                                               const std::vector<File>& directories) {
   files.clear();
   for (const File& directory : directories) {
+    // Links to folders elsewhere are followed, since people link sample and
+    // IR folders on other drives into the library. A link to a folder the
+    // scan has already visited is not: a bank unpacked from an archive can
+    // carry links to '.', and two of them made the scan endless.
     if (directory.exists() && directory.isDirectory())
-      directory.findChildFiles(files, File::findFiles | File::ignoreHiddenFiles, true, extensions);
+      directory.findChildFiles(files, File::findFiles | File::ignoreHiddenFiles, true, extensions,
+                               File::FollowSymlinks::noCycles);
   }
 }
 

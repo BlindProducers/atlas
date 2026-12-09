@@ -11,6 +11,7 @@
 #include "screen_reader_speech.h"
 #include "../src/synthesis/utilities/value_switch.h"
 
+#include <filesystem>
 #include <thread>
 
 namespace {
@@ -442,6 +443,36 @@ namespace {
            "a String body loads an IR file and refuses one nested 20000 levels deep or over the size limit");
   }
 
+  // A bank unpacked into the library can carry folder links to '.', and the
+  // scans followed them for ever. Links to folders elsewhere still count.
+  void testLibraryScanSkipsLinkCycles() {
+    const File root = File::getSpecialLocation(File::tempDirectory)
+                          .getNonexistentChildFile("atlas-link-cycles", {}, false);
+    const File library = root.getChildFile("Library");
+    const File elsewhere = root.getChildFile("Elsewhere");
+    library.createDirectory();
+    elsewhere.createDirectory();
+    library.getChildFile("Here.atp").replaceWithText("{}");
+    elsewhere.getChildFile("There.atp").replaceWithText("{}");
+    // An absolute link and, as an unpacked archive leaves one, a relative
+    // link to '.'.
+    std::error_code link_error;
+    std::filesystem::create_directory_symlink(".", library.getChildFile("Loop B").getFullPathName().toStdString(),
+                                              link_error);
+    const bool linked = library.createSymbolicLink(library.getChildFile("Loop A"), false) && !link_error &&
+                        elsewhere.createSymbolicLink(library.getChildFile("Linked"), false);
+    Array<File> found;
+    LoadSave::getAllFilesOfTypeInDirectories(found, "*.atp", { library });
+    StringArray names;
+    for (const File& file : found)
+      names.add(file.getFileName());
+    names.sort(false);
+    expect(linked && names.joinIntoString(",") == "Here.atp,There.atp",
+           "the library scan skips folder links back into it and follows links elsewhere (" +
+               names.joinIntoString(",").toStdString() + ")");
+    root.deleteRecursively(false);
+  }
+
   // Line Sources saved before 0.7.7 give their point count, which the loader
   // trusted: 99 or more wrote past LineGenerator's arrays and 0 threw an
   // exception no caller caught.
@@ -500,6 +531,7 @@ namespace {
     testPresetMetadataReadsOnlyValidUtf8();
     testDeeplyNestedPresetIsRefused();
     testDeeplyNestedIrIsRefused();
+    testLibraryScanSkipsLinkCycles();
     testOldLineSourcePointCountIsChecked();
     if (failures == 0)
       std::cout << "Atlas release hardening tests passed\n";
