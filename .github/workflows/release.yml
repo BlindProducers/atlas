@@ -181,6 +181,29 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # A test build (build_only) also builds the test programs that cover the
+  # library, multi-sample and preview code on Windows and runs their tests,
+  # without the ones that open an editor and the CPU benchmarks.
+  windows-tests:
+    name: Windows x64 tests
+    if: ${{ inputs.build_only }}
+    runs-on: windows-2022
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Fetch submodules
+        run: git submodule update --init --jobs 4
+
+      - name: Configure
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DATLAS_MSVC_COMPILE_JOBS=3 -DATLAS_BUILD_TIMING_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 1 --target AtlasMacroTests AtlasMultiSampleTests AtlasPreparedEffectTests AtlasSourceSlotTests AtlasStringTests AtlasAnalogueTests
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure -E editor -LE cpu -R 'atlas_library_layout|atlas_release_hardening|atlas_multisample_|atlas_convolution_threading|atlas_ir_switching|atlas_state_round_trip|atlas_source_slots$|atlas_source_slot_regression|atlas_string_body|atlas_analogue_presets'
+
   publish:
     name: Publish the release
     needs: [macos, windows]
