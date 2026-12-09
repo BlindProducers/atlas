@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "JuceHeader.h"
+#include <atomic>
 #include <functional>
 #include <map>
 #include <string>
@@ -90,6 +91,16 @@ juce::String legalName(const juce::String& name, const juce::String& fallback);
 // read a name starting with '~' as a home folder. For a name made by
 // legalName, or one listed from a folder.
 juce::File childNamed(const juce::File& folder, const juce::String& name);
+// The folder for `name` in `folder`: one already there of that exact name,
+// of legalName's, or of the name builds before 2.1 gave it, so nothing on
+// disk is renamed; else legalName's, to be made, or none when nothing is
+// left of `name` and `fallback` is empty. Bank and pack folders and preset
+// categories are found this way.
+juce::File namedFolder(const juce::File& folder, const juce::String& name, const juce::String& fallback);
+// `name` for a file in `folder` with `extension` (".atp"): as it is when
+// that file is there, else legalName's.
+juce::String fileNameIn(const juce::File& folder, const juce::String& name, const juce::String& extension,
+                        const juce::String& fallback);
 
 // The default bank, in User: the bank last saved into, kept in the config, and
 // "My Bank" while there is none. Scan Downloads and a first Save patch use it.
@@ -166,9 +177,10 @@ struct ImportResult {
 // there by hash is not added again). The bank is named after the archive's
 // top folder, or `fallback_name`. Files already there are replaced and the
 // rest stay. Entries that would land outside are refused, and macOS resource
-// forks are skipped.
+// forks are skipped. Setting `cancelled` while it unpacks stops it with the
+// error "Cancelled" and nothing filed.
 ImportResult importBankArchive(const juce::File& archive, Library library, const juce::File& data_directory,
-                               const juce::String& fallback_name);
+                               const juce::String& fallback_name, const std::atomic<bool>* cancelled = nullptr);
 // The bank folder importBankArchive files `archive`'s presets into; none when
 // the archive cannot be read.
 juce::File archiveBankDirectory(const juce::File& archive, Library library, const juce::File& data_directory,

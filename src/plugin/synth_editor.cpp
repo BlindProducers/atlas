@@ -1253,8 +1253,11 @@ namespace {
       if (!root.isDirectory())
         continue;
 
+      // Linked folders (samples on another drive) are followed, but never
+      // round in a circle.
       for (const auto& entry : RangedDirectoryIterator(root, subfolders, wildcard,
-                                                       File::findFiles | File::ignoreHiddenFiles)) {
+                                                       File::findFiles | File::ignoreHiddenFiles,
+                                                       File::FollowSymlinks::noCycles)) {
         if (cancelled && cancelled->load(std::memory_order_relaxed)) return;
         cache.push_back(entry.getFile());
       }
@@ -1352,16 +1355,16 @@ namespace {
     return parts;
   }
 
-  // Each folder of a category is joined literally (childNamed), so a name
-  // starting with '~' stays a name.
+  // Each folder of a category is one already there of that name (made in
+  // Finder, or by an older build), else legalName's.
   File presetCategoryDirectory(File base, String category) {
     category = category.replaceCharacter('\\', '/');
     StringArray parts;
     parts.addTokens(category, "/", "");
     for (const auto& part : parts) {
-      const String name = atlas::library::legalName(part, {});
-      if (name.isNotEmpty())
-        base = atlas::library::childNamed(base, name);
+      const File folder = atlas::library::namedFolder(base, part, {});
+      if (folder != File())
+        base = folder;
     }
     return base;
   }
@@ -14698,6 +14701,11 @@ void SynthEditor::renameSelectedPreset() {
                                    AccessibilityHandler::AnnouncementPriority::high);
       return;
     }
+    // Unchanged, the name stays as it is, even one legalName would change.
+    if (value == file.getFileNameWithoutExtension() || value.trim() == file.getFileNameWithoutExtension()) {
+      postPresetActionAnnouncement("Preset name unchanged", AccessibilityHandler::AnnouncementPriority::medium);
+      return;
+    }
     const String name = atlas::library::legalName(value, file.getFileNameWithoutExtension());
     const File destination = atlas::library::childNamed(file.getParentDirectory(), name + file.getFileExtension());
     if (destination == file) {
@@ -15319,16 +15327,26 @@ void SynthEditor::chooseBankFile() {
 }
 
 void SynthEditor::importBankFile(const File& file) {
+  // One at a time: two imports of one bank would file into the same folders.
+  if (bank_import_running_) {
+    postPresetActionAnnouncement("Already importing a bank", AccessibilityHandler::AnnouncementPriority::high);
+    return;
+  }
+  bank_import_running_ = true;
   const File data_directory = LoadSave::getDataDirectory();
   data_directory.createDirectory();
   postPresetActionAnnouncement("Importing bank " + file.getFileNameWithoutExtension(),
                                AccessibilityHandler::AnnouncementPriority::medium);
   // Unpacked on a background thread, as a community bank is: a big archive
-  // takes a while.
+  // takes a while. Closing the editor cancels it while it unpacks, so the
+  // close does not wait, and leaves nothing filed.
   Component::SafePointer<SynthEditor> safe_this(this);
-  runPresetBackgroundTask([safe_this, file, data_directory](const std::shared_ptr<std::atomic<bool>>&) {
+  runPresetBackgroundTask([safe_this, file, data_directory](const std::shared_ptr<std::atomic<bool>>& cancelled) {
     auto imported = std::make_shared<atlas::library::ImportResult>(atlas::library::importBankArchive(
-        file, atlas::library::Library::kThirdParty, data_directory, file.getFileNameWithoutExtension()));
+        file, atlas::library::Library::kThirdParty, data_directory, file.getFileNameWithoutExtension(),
+        cancelled.get()));
+    if (cancelled->load())
+      return;
     MessageManager::callAsync([safe_this, file, imported] {
       if (safe_this != nullptr)
         safe_this->finishBankImport(file, *imported);
@@ -15337,6 +15355,7 @@ void SynthEditor::importBankFile(const File& file) {
 }
 
 void SynthEditor::finishBankImport(const File& file, const atlas::library::ImportResult& imported) {
+  bank_import_running_ = false;
   if (imported.ok()) {
     LoadSave::markPackInstalled(file.getFileNameWithoutExtension().toStdString());
     refreshPresetList();
@@ -16535,6 +16554,10 @@ void SynthEditor::commitSavePresetDialog() {
     File destination_directory = presetCategoryDirectory(userPresetBankDirectory(bank), category);
     const String extension = source.getFileExtension().isNotEmpty() ? source.getFileExtension()
                                                                     : "." + String(vital::kPresetExtension);
+    // An unchanged name stays as it is, even one legalName would change.
+    const String typed_name = save_patch_name_.getText();
+    if (typed_name == source.getFileNameWithoutExtension() || typed_name.trim() == source.getFileNameWithoutExtension())
+      preset_name = source.getFileNameWithoutExtension();
     const File destination = atlas::library::childNamed(destination_directory, preset_name + extension);
     if (destination != source && destination.existsAsFile()) {
       showWarningBox("Unable to save metadata", "A preset with that name already exists in the chosen bank and category.");
@@ -16595,6 +16618,12 @@ void SynthEditor::commitSavePresetDialog() {
     return;
   }
 
+  // Saving over a preset of the exact name finds it; any other name is
+  // legalName's.
+  const File destination_directory = presetCategoryDirectory(userPresetBankDirectory(bank), category);
+  preset_name = atlas::library::fileNameIn(destination_directory, save_patch_name_.getText(),
+                                           "." + String(vital::kPresetExtension), "Untitled");
+
   // The name and details are part of saving, not a step to undo.
   synth_.undoHistory().commitPendingEdits();
   synth_.setPresetName(preset_name);
@@ -16606,8 +16635,7 @@ void SynthEditor::commitSavePresetDialog() {
 
   // Joined with its extension: withFileExtension would read "Lead v1.2" as
   // "Lead v1" with the extension ".2".
-  const File destination = atlas::library::childNamed(presetCategoryDirectory(userPresetBankDirectory(bank), category),
-                                                      preset_name + "." + vital::kPresetExtension);
+  const File destination = atlas::library::childNamed(destination_directory, preset_name + "." + vital::kPresetExtension);
   // The bank saved into is where the next save, Scan Downloads and the LFO
   // and FX Save dialogs go.
   atlas::library::setDefaultBankName(bank);

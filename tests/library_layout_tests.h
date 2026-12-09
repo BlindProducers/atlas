@@ -682,6 +682,21 @@ namespace {
                lib::bankDirectory(lib::Library::kThirdParty, "Pads #3", other) ==
                    other.getChildFile("Third Party/Banks/Pads #3"),
            "existing bank folders keep their names; a new one takes legalName's");
+    const File why = other.getChildFile("Third Party/Banks/Why?");
+    expect(writeLayoutPreset(why.getChildFile("Why?.atp"), "Alessio") &&
+               lib::fileNameIn(why, "Why?", ".atp", "Untitled") == "Why?" &&
+               lib::fileNameIn(why, "How?", ".atp", "Untitled") == "How" &&
+               lib::namedFolder(why, ".", {}) == File(),
+           "a preset of the exact name is found; a new name takes legalName's");
+
+    // A cancelled import stops while it unpacks and files nothing.
+    const std::atomic<bool> stop { true };
+    imported = lib::importBankArchive(drafts_archive, lib::Library::kCommunity, other, "Fallback", &stop);
+    Array<File> staged;
+    other.findChildFiles(staged, File::findDirectories, false, ".Atlas import*");
+    expect(imported.error == "Cancelled" && staged.isEmpty() &&
+               !lib::childNamed(other.getChildFile("Community/Banks"), "~Drafts").exists(),
+           "a cancelled import files nothing: " + imported.error.toStdString());
 
     // An entry whose bytes do not match its CRC is refused.
     const File damaged = archive.getSiblingFile("Damaged.atb");

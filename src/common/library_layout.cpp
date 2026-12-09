@@ -180,18 +180,6 @@ namespace {
     return name.isNotEmpty() && !name.startsWithChar('.') && !name.containsAnyOf("/\\") && name.trim() == name;
   }
 
-  // The folder for `name` in `kind_directory`: one already there of that
-  // exact name, of legalName's, or of the name an older build gave it, so
-  // nothing on disk is renamed; else legalName's, to be made.
-  juce::File namedFolder(const juce::File& kind_directory, const juce::String& name, const juce::String& fallback) {
-    if (isPlainName(name) && childNamed(kind_directory, name).isDirectory())
-      return childNamed(kind_directory, name);
-    const juce::File legal = childNamed(kind_directory, legalName(name, fallback));
-    if (legal.isDirectory())
-      return legal;
-    const juce::File older = childNamed(kind_directory, olderLegalName(name, fallback));
-    return older.isDirectory() ? older : legal;
-  }
 
   // Everything under `from` goes to `to`, merging folders that are both
   // there. Two files of one name: `replace` puts the new one in place of the
@@ -657,6 +645,26 @@ juce::File kindDirectory(Library library, Kind kind, const juce::File& data_dire
   return libraryDirectory(library, data_directory).getChildFile(kindFolderName(kind));
 }
 
+juce::File namedFolder(const juce::File& folder, const juce::String& name, const juce::String& fallback) {
+  if (isPlainName(name) && childNamed(folder, name).isDirectory())
+    return childNamed(folder, name);
+  const juce::String legal_name = legalName(name, fallback);
+  if (legal_name.isEmpty())
+    return {};
+  const juce::File legal = childNamed(folder, legal_name);
+  if (legal.isDirectory())
+    return legal;
+  const juce::File older = childNamed(folder, olderLegalName(name, fallback));
+  return older.isDirectory() ? older : legal;
+}
+
+juce::String fileNameIn(const juce::File& folder, const juce::String& name, const juce::String& extension,
+                        const juce::String& fallback) {
+  if (isPlainName(name) && childNamed(folder, name + extension).existsAsFile())
+    return name;
+  return legalName(name, fallback);
+}
+
 juce::File bankDirectory(Library library, const juce::String& bank, const juce::File& data_directory) {
   return namedFolder(kindDirectory(library, Kind::kPresets, data_directory), bank, kDefaultBankFallback);
 }
@@ -993,7 +1001,8 @@ namespace {
   // Unpacks entry `index` to `destination`, never past the size the central
   // directory lists, and checks that size and the CRC-32. The error, or
   // nothing once it is unpacked.
-  juce::String unpackEntry(juce::ZipFile& zip, int index, const juce::File& destination) {
+  juce::String unpackEntry(juce::ZipFile& zip, int index, const juce::File& destination,
+                           const std::atomic<bool>* cancelled) {
     const juce::ZipFile::ZipEntry& entry = *zip.getEntry(index);
     const juce::String failed = "Could not unpack " + entry.filename;
     std::unique_ptr<juce::InputStream> in(zip.createStreamForEntry(index));
@@ -1006,6 +1015,8 @@ namespace {
     juce::int64 written = 0;
     juce::uint32 crc = 0;
     for (int read; (read = in->read(buffer.data(), static_cast<int>(buffer.size()))) > 0;) {
+      if (cancelled != nullptr && cancelled->load())
+        return "Cancelled";
       written += read;
       if (written > entry.uncompressedSize)
         return "The bank file is damaged: " + entry.filename;
@@ -1023,7 +1034,7 @@ namespace {
 }
 
 ImportResult importBankArchive(const juce::File& archive, Library library, const juce::File& data_directory,
-                               const juce::String& fallback_name) {
+                               const juce::String& fallback_name, const std::atomic<bool>* cancelled) {
   ImportResult result;
   juce::FileInputStream input(archive);
   if (!input.openedOk()) {
@@ -1078,7 +1089,7 @@ ImportResult importBankArchive(const juce::File& archive, Library library, const
       staging.deleteRecursively();
       return result;
     }
-    const juce::String unpack_error = unpackEntry(zip, i, destination);
+    const juce::String unpack_error = unpackEntry(zip, i, destination, cancelled);
     if (unpack_error.isNotEmpty()) {
       result.error = unpack_error;
       staging.deleteRecursively();
