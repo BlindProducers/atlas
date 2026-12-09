@@ -19,6 +19,9 @@
 #include "JuceHeader.h"
 #include "spectral_common/shared_fft.h"
 
+#include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <functional>
 #include <vector>
 
@@ -57,6 +60,41 @@ namespace vital {
       };
       FramePair framePair(double position) const noexcept;
 
+      // std::remainder(value, 2 pi) to the bit, without the library call: on
+      // Windows remainderf was two fifths of what a Spectral frame costs, and
+      // every voice of a chord makes its frames in the same block. While
+      // value / 2 pi is small, value - n * 2 pi is exact in double precision,
+      // so with n the nearest whole number it is the IEEE remainder itself.
+      // Half a turn or more means n was a tie or the wrong neighbour, and the
+      // sign of a zero is the library's to give: those, large values and
+      // non-numbers still go to the library. It stays a call, as the library's
+      // was, so the fast-math loops around it compile as they did.
+     #if defined(_MSC_VER)
+      __declspec(noinline)
+     #else
+      __attribute__((noinline))
+     #endif
+      static float remainderTwoPi(float value) noexcept {
+        static constexpr float kTwoPi = juce::MathConstants<float>::twoPi;
+        // The float nearest 2 pi, written out: MSVC with /fp:fast folds a double
+        // made from the float constant to 2 pi itself, 1.7e-7 below the number
+        // std::remainder is given, and the results then differ.
+        static constexpr double kTurn = 6.283185482025146484375;
+        static constexpr double kTurnsPerRadian = 1.0 / kTurn;
+        static constexpr uint32_t kLargeBits = 0x49800000;  // 2^20 as a float
+
+        uint32_t bits = 0;
+        std::memcpy(&bits, &value, sizeof(bits));
+        if ((bits & 0x7fffffff) < kLargeBits) {
+          const double turns = value * kTurnsPerRadian;
+          const int whole_turns = static_cast<int>(turns + (turns < 0.0 ? -0.5 : 0.5));
+          const double result = value - whole_turns * kTurn;
+          if (result != 0.0 && result < 0.5 * kTurn && result > -0.5 * kTurn)
+            return static_cast<float>(result);
+        }
+        return std::remainder(value, kTwoPi);
+      }
+
       static float interpolatedPhase(const FramePair& frames, int bin) noexcept {
         if (frames.frame_0 == nullptr)
           return 0.0f;
@@ -64,9 +102,9 @@ namespace vital {
           return frames.frame_0->phase[static_cast<size_t>(bin)];
         const float phase_0 = frames.frame_0->phase[static_cast<size_t>(bin)];
         const float expected = frames.frame_1->true_freq[static_cast<size_t>(bin)] * kHop;
-        const float delta = expected + std::remainder(frames.frame_1->phase[static_cast<size_t>(bin)] -
-            phase_0 - expected, juce::MathConstants<float>::twoPi);
-        return std::remainder(phase_0 + frames.t * delta, juce::MathConstants<float>::twoPi);
+        const float delta = expected + remainderTwoPi(frames.frame_1->phase[static_cast<size_t>(bin)] -
+            phase_0 - expected);
+        return remainderTwoPi(phase_0 + frames.t * delta);
       }
 
       int numFrames() const noexcept { return static_cast<int>(frames_.size()); }
