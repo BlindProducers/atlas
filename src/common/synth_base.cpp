@@ -719,22 +719,13 @@ void SynthBase::resetSpeechControl(const std::string& name) {
 bool SynthBase::loadStringBodyFile(int slot, const File& file) {
   if (slot < 0 || slot >= vital::kNumOscillators || !file.existsAsFile())
     return false;
-  std::shared_ptr<vital::ConvolutionReverbModule::IrData> ir;
-  if (file.hasFileExtension(vital::kIrExtension.c_str())) {
-    try {
-      ir = vital::ConvolutionReverbModule::irFromJson(LoadSave::parseJsonText(file.loadFileAsString().toStdString(), true));
-    }
-    catch (const json::exception&) {
-      return false;
-    }
-    if (ir != nullptr && ir->name.empty())
-      ir->name = file.getFileNameWithoutExtension().toStdString();
-  }
-  else {
-    ir = vital::ConvolutionReverbModule::irFromAudioFile(file);
-  }
+  // The reverb's reader, so both apply the same size and depth limits.
+  const std::shared_ptr<vital::ConvolutionReverbModule::IrData> ir =
+      vital::ConvolutionReverbModule::readIrFile(file);
   if (ir == nullptr || ir->length() <= 0)
     return false;
+  if (ir->name.empty())
+    ir->name = file.getFileNameWithoutExtension().toStdString();
   const std::vector<float> trimmed = atlas::string_synth::trimBody(ir->left.data(),
                                                                    ir->stereo() ? ir->right.data() : nullptr,
                                                                    ir->length(), ir->sample_rate);

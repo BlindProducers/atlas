@@ -24,7 +24,6 @@
 #include <map>
 #include <set>
 #include <string>
-#include <string_view>
 
 using json = nlohmann::json;
 
@@ -110,13 +109,9 @@ class LoadSave {
     static json updateFromOldVersion(json state);
     static bool jsonToState(SynthBase* synth, std::map<std::string, String>& save_info, json state);
 
-    // Text nested deeper than this is refused: the JSON parser recurses once
-    // per level.
-    static constexpr int kMaxJsonDepth = atlas::json_scan::kMaxDepth;
-    static bool jsonDepthWithinLimit(std::string_view text);
-    // json::parse(text, nullptr, allow_exceptions), refusing text nested deeper
-    // than kMaxJsonDepth as it refuses invalid text: a json::parse_error with
-    // exceptions, a discarded value without.
+    // json::parse(text, nullptr, allow_exceptions), refusing text nested
+    // deeper than atlas::json_scan::kMaxDepth as it refuses invalid text: a
+    // json::parse_error with exceptions, a discarded value without.
     static json parseJsonText(const std::string& text, bool allow_exceptions = false);
 
     // These return valid UTF-8 only, and empty when the file's text is not.

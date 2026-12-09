@@ -1922,12 +1922,8 @@ namespace {
   }
 }
 
-bool LoadSave::jsonDepthWithinLimit(std::string_view text) {
-  return atlas::json_scan::depthWithinLimit(text);
-}
-
 json LoadSave::parseJsonText(const std::string& text, bool allow_exceptions) {
-  if (!jsonDepthWithinLimit(text)) {
+  if (!atlas::json_scan::depthWithinLimit(text)) {
     if (allow_exceptions)
       throw json::parse_error::create(101, 0, "JSON nested too deeply");
     return json(json::value_t::discarded);

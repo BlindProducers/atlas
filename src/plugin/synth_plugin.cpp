@@ -1175,7 +1175,7 @@ void SynthPlugin::setStateInformation(const void* data, int size_in_bytes) {
       --size;
     // State from another project or machine is no more trusted than a
     // preset: text nested too deeply is refused, like invalid text.
-    if (size > 0 && LoadSave::jsonDepthWithinLimit({ text, size }))
+    if (size > 0 && atlas::json_scan::depthWithinLimit({ text, size }))
       json_data = json::parse(text, text + size, nullptr, false);
     if (json_data.is_discarded()) {
       // Not plain UTF-8: read it the way JUCE reads text.

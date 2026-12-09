@@ -382,9 +382,9 @@ namespace {
     expect(!loaded && error == "Preset file is corrupted.", "loading a preset nested 20000 levels deep fails cleanly");
 
     const auto nested = [](int depth) { return std::string(depth, '[') + std::string(depth, ']'); };
-    expect(LoadSave::jsonDepthWithinLimit(nested(LoadSave::kMaxJsonDepth)) &&
-           !LoadSave::jsonDepthWithinLimit(nested(LoadSave::kMaxJsonDepth + 1)) &&
-           LoadSave::jsonDepthWithinLimit("[\"" + std::string(500, '[') + "\\\"\"]"),
+    expect(atlas::json_scan::depthWithinLimit(nested(atlas::json_scan::kMaxDepth)) &&
+           !atlas::json_scan::depthWithinLimit(nested(atlas::json_scan::kMaxDepth + 1)) &&
+           atlas::json_scan::depthWithinLimit("[\"" + std::string(500, '[') + "\\\"\"]"),
            "the depth check counts brackets outside strings only");
   }
 
@@ -405,6 +405,17 @@ namespace {
     }
     expect(result == Module::IrLoadResult::failed && !module.hasCustomIr(),
            "an IR file nested 20000 levels deep fails to load");
+
+    // The String oscillator's body reads IR files through the same reader.
+    Module::IrData ir;
+    ir.sample_rate = 48000;
+    ir.left.resize(8192);
+    ir.left[640] = 1.0f;
+    TemporaryFile body("." + String(vital::kIrExtension));
+    body.getFile().replaceWithText(Module::irToJson(ir).dump());
+    SynthPlugin synth;
+    expect(synth.loadStringBodyFile(0, body.getFile()) && !synth.loadStringBodyFile(0, file.getFile()),
+           "a String body loads an IR file and refuses one nested 20000 levels deep");
   }
 
   // Line Sources saved before 0.7.7 give their point count, which the loader

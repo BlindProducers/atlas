@@ -136,6 +136,9 @@ namespace vital {
       static std::shared_ptr<IrData> irFromJson(const json& data);
       static json irToJson(const IrData& ir);
       static std::shared_ptr<IrData> irFromAudioFile(const juce::File& file);
+      // An .atpir or audio file, or null when it is unreadable, too large or
+      // nested too deeply.
+      static std::shared_ptr<IrData> readIrFile(const juce::File& file);
 
     private:
       struct OnePole {
@@ -170,7 +173,6 @@ namespace vital {
       void markIrDirty();
       void rebuildIr();
       void loadRequestedIr();
-      static std::shared_ptr<IrData> readIrFile(const juce::File& file);
       void resetFilters();
 
       friend class ConvolutionIrWorker;

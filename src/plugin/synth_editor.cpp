@@ -1440,10 +1440,8 @@ namespace {
       found_answer = cursor < head.size();
       return {};
     }
-    size_t end = cursor + 1;
-    while (end < head.size() && head[end] != '"')
-      end += head[end] == '\\' ? 2 : 1;
-    if (end >= head.size())
+    const size_t end = atlas::json_scan::stringEnd(head, cursor);
+    if (end == std::string::npos)
       return {};
     try {
       const json value = json::parse(head.substr(cursor, end - cursor + 1));
