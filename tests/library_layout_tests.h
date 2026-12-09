@@ -852,20 +852,21 @@ namespace {
 
     // A bank folder an older build named is found again: one imported as
     // "Pads 2" from "Pads #2" takes the same archive again, and an existing
-    // folder of a name legalName would change is used as it is.
+    // folder of a name legalName would change ("Why..Not", a name every
+    // system takes) is used as it is.
     expect(other.getChildFile("Third Party/Banks/Pads 2").createDirectory().wasOk() &&
-               other.getChildFile("Third Party/Banks/Why?").createDirectory().wasOk(),
-           "banks an older build and Finder named are made");
+               other.getChildFile("Third Party/Banks/Why..Not").createDirectory().wasOk(),
+           "banks an older build and a user named are made");
     expect(lib::bankDirectory(lib::Library::kThirdParty, "Pads #2", other) ==
                    other.getChildFile("Third Party/Banks/Pads 2") &&
-               lib::bankDirectory(lib::Library::kThirdParty, "Why?", other) ==
-                   other.getChildFile("Third Party/Banks/Why?") &&
+               lib::bankDirectory(lib::Library::kThirdParty, "Why..Not", other) ==
+                   other.getChildFile("Third Party/Banks/Why..Not") &&
                lib::bankDirectory(lib::Library::kThirdParty, "Pads #3", other) ==
                    other.getChildFile("Third Party/Banks/Pads #3"),
            "existing bank folders keep their names; a new one takes legalName's");
-    const File why = other.getChildFile("Third Party/Banks/Why?");
-    expect(writeLayoutPreset(why.getChildFile("Why?.atp"), "Alessio") &&
-               lib::fileNameIn(why, "Why?", ".atp", "Untitled") == "Why?" &&
+    const File why = other.getChildFile("Third Party/Banks/Why..Not");
+    expect(writeLayoutPreset(why.getChildFile("Why..Not.atp"), "Alessio") &&
+               lib::fileNameIn(why, "Why..Not", ".atp", "Untitled") == "Why..Not" &&
                lib::fileNameIn(why, "How?", ".atp", "Untitled") == "How" &&
                lib::namedFolder(why, ".", {}) == File(),
            "a preset of the exact name is found; a new name takes legalName's");

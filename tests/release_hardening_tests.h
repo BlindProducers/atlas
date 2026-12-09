@@ -40,6 +40,12 @@ namespace {
     String text() const { return file.getFile().loadFileAsString(); }
   };
 
+  struct TemporaryDirectory {
+    File directory = File::getSpecialLocation(File::tempDirectory).getNonexistentChildFile("atlas-test", {}, false);
+    TemporaryDirectory() { directory.createDirectory(); }
+    ~TemporaryDirectory() { directory.deleteRecursively(); }
+  };
+
   // Each arpeggiator note-off ends its own note. It used to release every
   // voice of that pitch again, restarting tails that were already fading, so
   // they rang many times their Release and filled the voice pool.
@@ -134,6 +140,10 @@ namespace {
     json data = LoadSave::getConfigJson();
     if (!data.is_object())
       data = json::object();
+    // Atlas reads the config only once its library folder exists, which a
+    // machine without Atlas installed lacks.
+    TemporaryDirectory library;
+    data["data_directory"] = library.directory.getFullPathName().toStdString();
     data["midi_learn"] = json::array({
       { { "source", 21 }, { "destinations", json::array({ { { "destination", "sample_level" } } }) } },
       { { "source", 22 }, { "destinations", json::array({ { { "destination", "osc_5_sample_level" } } }) } },
@@ -644,8 +654,10 @@ namespace {
 
   // A crafted DecentSampler preset: one element with 200,000 attributes
   // (read by index, each lookup walked the list from its start), and a
-  // megabyte value every sample inherits. It parses in moments, and a parse
-  // whose load was cancelled stops.
+  // megabyte value every sample inherits. It parses in seconds, not minutes,
+  // and a parse whose load was cancelled stops. Most of what is left is
+  // JUCE pooling 200,000 new attribute names, about 2.7 s on an Apple silicon Mac
+  // and 5 s on a Windows CI runner.
   void testDecentSamplerParseStopsPromptly() {
     std::string text = "<DecentSampler><groups releaseTriggerDecay=\"" + std::string(1 << 20, '0') + "\"";
     for (int i = 0; i < 200000; ++i)
@@ -663,7 +675,7 @@ namespace {
     const auto start = std::chrono::steady_clock::now();
     const auto parsed = DecentSamplerParser::parseText(text, preset);
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    expect(parsed.error.empty() && seconds < 3.0,
+    expect(parsed.error.empty() && seconds < 10.0,
            "a crafted DecentSampler preset parses in moments (" + std::to_string(seconds) + " s, '" +
                parsed.error + "')");
 
