@@ -1652,8 +1652,10 @@ bool SynthBase::writePresetFile(const File& preset, std::string* error) {
     }
     if (into_bank) {
       String place_error;
+      // Someone else's instrument stays confined to its folder in the library.
       const File entry = atlas::library::placeInstrument(library, String(spec.name), result->hash, result->entry,
-                                                         spec.format, files, path_overrides, {}, place_error);
+                                                         spec.format, files, path_overrides,
+                                                         multisample_manager_->isConfined(slot), {}, place_error);
       if (entry != File()) {
         spec.library_instrument = atlas::library::libraryInstrumentPath(entry, library).toStdString();
         spec.path = entry.getFullPathName().toStdString();

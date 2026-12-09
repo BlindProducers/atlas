@@ -189,7 +189,12 @@ namespace multisample {
           document.setParseLimits(kMaxXmlDepth, kMaxXmlElements, kMaxXmlAttributes);
           std::unique_ptr<juce::XmlElement> root = document.getDocumentElement();
           if (root == nullptr) {
-            result_.error = "The DecentSampler preset is not valid XML: " + document.getLastParseError().toStdString();
+            // The parse limits' errors (juce8-xml-parse-limits.patch).
+            const juce::String error = document.getLastParseError();
+            const bool too_large = error == "too many elements" || error == "too many attributes" ||
+                                   error == "elements nested too deeply";
+            result_.error = too_large ? std::string(kTooLargeError)
+                                      : "The DecentSampler preset is not valid XML: " + error.toStdString();
             return std::move(result_);
           }
           if (!root->hasTagName("DecentSampler")) {

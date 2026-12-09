@@ -59,6 +59,10 @@ namespace multisample {
       return path.startsWith("//") || path.startsWith("\\\\");
     }
 
+    bool isSfzText(const juce::File& file) {
+      return file.hasFileExtension("sfz;sfzh");
+    }
+
     juce::File realPath(const juce::File& file) {
       std::error_code code;
       const std::filesystem::path path =
@@ -424,10 +428,11 @@ namespace multisample {
                   const std::string written = normalizeSlashes(expand(text.substr(i + 1, close - i - 1)));
                   i = close + 1;
                   // Only SFZ text is read, since every file read is stored in
-                  // the presets that use the instrument.
-                  const juce::String name(written);
-                  const bool sfz = name.endsWithIgnoreCase(".sfz") || name.endsWithIgnoreCase(".sfzh");
-                  const juce::File file = sfz ? resolve(written) : juce::File();
+                  // the presets that use the instrument. A link could lead
+                  // from an SFZ name to any file, so both must be SFZ text.
+                  juce::File file = resolve(written);
+                  if (!isSfzText(file) || !isSfzText(realPath(file)))
+                    file = juce::File();
                   if (file == juce::File())
                     refused_.add(written);
                   else

@@ -1206,7 +1206,11 @@ void SynthPlugin::setStateInformation(const void* data, int size_in_bytes) {
       const json fx_automation = has_fx_automation ? std::move(json_data[kFxAutomationStateKey]) : json();
       const json tuning = has_tuning ? std::move(json_data["tuning"]) : json();
       const json browser = has_browser ? std::move(json_data[kPresetBrowserStateKey]) : json();
-      LoadSave::jsonToState(this, save_info_, std::move(json_data));
+      {
+        // The project's own instruments, which may sit on a network share.
+        const vital::multisample::Manager::HostStateRestore host_state(*multisample_manager_);
+        LoadSave::jsonToState(this, save_info_, std::move(json_data));
+      }
       prepareSelectedSources();
 
       if (has_fx_automation)

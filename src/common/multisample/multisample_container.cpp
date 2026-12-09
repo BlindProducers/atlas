@@ -40,13 +40,20 @@ namespace container {
              name.endsWithIgnoreCase(".txt") || name.endsWithIgnoreCase(".json");
     }
 
-    bool finishCacheFolder(const juce::File& partial, const std::string& hash) {
+    // The marker names the hash, then where the instrument came from: "own"
+    // for one of the user's own loads, "shared" for one that came with a
+    // preset. Older builds wrote the hash alone.
+    constexpr const char* kOwnOrigin = "own";
+    constexpr const char* kSharedOrigin = "shared";
+
+    bool finishCacheFolder(const juce::File& partial, const std::string& hash, bool shared) {
       const juce::File folder = cacheFolder(hash);
       if (folder.exists())
         folder.deleteRecursively();
       if (!partial.moveFileTo(folder))
         return false;
-      return folder.getChildFile(kCompleteMarker).replaceWithText(juce::String(hash));
+      return folder.getChildFile(kCompleteMarker)
+          .replaceWithText(juce::String(hash) + "\n" + (shared ? kSharedOrigin : kOwnOrigin));
     }
 
     int64_t folderSize(const juce::File& folder) {
@@ -250,6 +257,15 @@ namespace container {
     return isValidHash(hash) && cacheFolder(hash).getChildFile(kCompleteMarker).existsAsFile();
   }
 
+  bool isShared(const std::string& hash) {
+    if (!isCached(hash))
+      return false;
+    juce::StringArray lines;
+    cacheFolder(hash).getChildFile(kCompleteMarker).readLines(lines);
+    // An entry an older build cached may have come with a preset.
+    return lines.size() < 2 || lines[1].trim() != kOwnOrigin;
+  }
+
   void touch(const std::string& hash) {
     if (isCached(hash))
       cacheFolder(hash).getChildFile(kCompleteMarker).setLastModificationTime(juce::Time::getCurrentTime());
@@ -341,7 +357,7 @@ namespace container {
     const juce::File partial = cacheRoot().getChildFile(juce::String(hash) + ".partial");
     if (!extractTo(container, hash, files, partial, progress, error))
       return false;
-    if (!finishCacheFolder(partial, hash)) {
+    if (!finishCacheFolder(partial, hash, true)) {
       error = "Cannot finish the instrument cache in " + cacheRoot().getFullPathName().toStdString();
       partial.deleteRecursively();
       return false;
@@ -438,7 +454,7 @@ namespace container {
     const juce::File partial = cacheRoot().getChildFile(juce::String(hash) + ".partial");
     partial.deleteRecursively();
     std::string error;
-    if (!placeFiles(files, partial, max_copy_bytes, cancelled, error) || !finishCacheFolder(partial, hash)) {
+    if (!placeFiles(files, partial, max_copy_bytes, cancelled, error) || !finishCacheFolder(partial, hash, false)) {
       partial.deleteRecursively();
       return false;
     }

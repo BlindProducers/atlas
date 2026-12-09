@@ -50,11 +50,15 @@ namespace multisample {
     // True for the loader's own 32-digit hex hashes, the only form that may name a cache folder.
     bool isValidHash(const std::string& hash);
     bool isCached(const std::string& hash);
+    // A cached instrument not recorded as one of the user's own loads: one
+    // that came with a preset, or was cached by an older build.
+    bool isShared(const std::string& hash);
     // Marks a cached instrument as just used (eviction is least recently used first).
     void touch(const std::string& hash);
 
     // Extracts an instrument from a container preset into the cache, checking
-    // each file's CRC. `progress` returns false to cancel.
+    // each file's CRC, and records it as shared. `progress` returns false to
+    // cancel.
     bool extractToCache(const juce::File& container, const std::string& hash, const std::vector<FileInfo>& files,
                         const std::function<bool(float)>& progress, std::string& error);
     // Places an instrument's files in the cache by hard link, or by copy when

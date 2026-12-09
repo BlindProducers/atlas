@@ -24389,9 +24389,12 @@ void SynthEditor::syncInstrumentPresetMenu(int oscillator) {
       instrument_preset_menu_stale_ = true;
       return;
     }
+    // The chosen preset, which may still be building; the spec returns to
+    // the playing one if it fails.
+    const int chosen = manager->spec(oscillator).sf2_index;
     const auto& presets = result->instrument->preset_names;
     for (size_t i = 0; i < presets.size(); ++i) {
-      if (presets[i].index == result->instrument->preset_index && combo->getSelectedId() != static_cast<int>(i) + 1)
+      if (presets[i].index == chosen && combo->getSelectedId() != static_cast<int>(i) + 1)
         combo->setSelectedId(static_cast<int>(i) + 1, dontSendNotification);
     }
   }
@@ -25328,8 +25331,10 @@ void SynthEditor::refreshMultiSampleStatus() {
         message += ". " + String::fromUTF8(status.notice.c_str());
       postPluginAnnouncement(message, AccessibilityHandler::AnnouncementPriority::high);
     }
+    // A preset switch builds while the slot plays the preset before it.
     else if (status.state == vital::multisample::SlotStatus::kFailed &&
-             previous_state == vital::multisample::SlotStatus::kLoading) {
+             (previous_state == vital::multisample::SlotStatus::kLoading ||
+              previous_state == vital::multisample::SlotStatus::kLoaded)) {
       const String error = String::fromUTF8(status.error.c_str());
       showWarningBox("Unable to load instrument", error);
       postPluginAnnouncement(prefix + " failed to load. " + error, AccessibilityHandler::AnnouncementPriority::high);

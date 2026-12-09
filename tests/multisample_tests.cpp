@@ -445,6 +445,14 @@ namespace {
     SfzParser::Result other = SfzParser::parse(root.getChildFile("other.sfz"));
     expect(other.text_files.size() == 1 && other.instrument->regions.size() == 1,
            "an include that is not SFZ text is not read");
+#if !JUCE_WINDOWS
+    expect(root.getChildFile("secret.txt").createSymbolicLink(root.getChildFile("link.sfz"), true),
+           "a link named like SFZ text");
+    writeText(root.getChildFile("linked.sfz"), "#include \"link.sfz\"\n<region> sample=Samples/c.wav\n");
+    SfzParser::Result linked = SfzParser::parse(root.getChildFile("linked.sfz"));
+    expect(linked.text_files.size() == 1 && linked.instrument->regions.size() == 1,
+           "an include that links to other text is not read");
+#endif
     expect(isRegularInstrumentFile(root.getChildFile("other.sfz")) && !isRegularInstrumentFile(root),
            "a folder is not a file to read");
 #if !JUCE_WINDOWS
@@ -1864,14 +1872,14 @@ namespace {
     std::string deep = "<DecentSampler><groups><group><sample path=\"x.wav\"/>";
     for (int i = 0; i < 62; ++i)
       deep += "<a>";
-    expect(juce::String(DecentSamplerParser::parseText(deep, root.getChildFile("deep.dspreset")).error)
-               .contains("nested too deeply"), "nesting past the limit is refused");
+    expect(DecentSamplerParser::parseText(deep, root.getChildFile("deep.dspreset")).error == kTooLargeError,
+           "nesting past the limit is refused");
     std::string wide = "<DecentSampler><groups><group><sample path=\"x.wav\"/>";
     for (int i = 0; i < (1 << 17); ++i)
       wide += "<a/>";
-    expect(juce::String(DecentSamplerParser::parseText(wide + "</group></groups></DecentSampler>",
-                                                       root.getChildFile("wide.dspreset")).error)
-               .contains("too many elements"), "elements past the limit are refused");
+    expect(DecentSamplerParser::parseText(wide + "</group></groups></DecentSampler>",
+                                          root.getChildFile("wide.dspreset")).error == kTooLargeError,
+           "elements past the limit are refused");
     return finish("decentsampler parser");
   }
 
@@ -2462,7 +2470,8 @@ namespace {
              "the instrument's files are in the library's Multisamples folder in their layout");
       const auto manifest = lib::readInstrumentManifest(instrument);
       expect(manifest.valid && manifest.hash == juce::String(hash) && manifest.entry == "Programs/main.sfz" &&
-             manifest.files.size() == 5 && manifest.path_overrides.size() == 1 && manifest.format == "sfz",
+             manifest.files.size() == 5 && manifest.path_overrides.size() == 1 && manifest.format == "sfz" &&
+             !manifest.confined,
              "the manifest records the hash, the entry, the files and the outside sample");
       const juce::String text = preset.loadFileAsString();
       expect(text.contains("\"library_instrument\":\"main/Programs/main.sfz\"") && !text.contains("\"files\":"),
@@ -2598,6 +2607,34 @@ namespace {
       expect(same(renderPhrase(plugin), reference), "and plays the same");
     }
 
+    // Someone else's instrument saved into a User bank stays confined to its
+    // folder there, though the User library confines nothing of the user's.
+    const juce::File kept = lib::bankDirectory(lib::Library::kUser, "Epsilon", data).getChildFile("Kept.atp");
+    {
+      SynthPlugin plugin;
+      preparePlayback(plugin);
+      std::string error;
+      expect(plugin.loadFromFile(elsewhere, error), "the shared preset loads: " + error);
+      settle(plugin);
+      expect(plugin.saveToFile(kept), "and saves into a User bank");
+    }
+    const juce::File placed = user.getChildFile("Multisamples/main");
+    expect(lib::readInstrumentManifest(placed).confined, "its instrument is placed as confined");
+    writeWav(outside.getChildFile("secret.wav"), 440.0, kRate);
+    const juce::File placed_entry = placed.getChildFile("Programs/main.sfz");
+    placed_entry.replaceWithText(placed_entry.loadFileAsString() + "\n<region> sample=" +
+                                 outside.getChildFile("secret.wav").getFullPathName() + " key=70\n");
+    {
+      SynthPlugin plugin;
+      preparePlayback(plugin);
+      std::string error;
+      expect(plugin.loadFromFile(kept, error), "the kept preset loads: " + error);
+      settle(plugin);
+      const auto result = manager(plugin).result(0);
+      expect(result && result->instrument && result->instrument->regions.size() == 3,
+             "and reads nothing outside its folder");
+    }
+
     LoadSave::setConfigFileForTesting({});
     container::setCacheRootForTesting({});
     return finish("bank");
@@ -2648,6 +2685,10 @@ namespace {
       settle(plugin);
       const auto status = manager(plugin).status(0);
       expect(status.state == vital::multisample::SlotStatus::kLoaded, message + ": " + status.error);
+      // The cache's copy of the user's own instrument still reads the sample
+      // its SFZ names by full path, outside the cache.
+      const auto result = manager(plugin).result(0);
+      expect(result && result->instrument && result->instrument->regions.size() == 3, message + ": every region");
       plugin.checkOversampling();
       return std::make_pair(renderPhrase(plugin), status);
     };

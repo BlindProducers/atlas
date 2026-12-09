@@ -350,8 +350,9 @@ namespace {
 
   InstrumentManifest manifestFor(const juce::String& name, const std::string& hash, const std::string& entry,
                                  const std::string& format, const std::vector<vital::multisample::FileInfo>& files,
-                                 const std::map<std::string, std::string>& path_overrides) {
+                                 const std::map<std::string, std::string>& path_overrides, bool confined) {
     InstrumentManifest manifest;
+    manifest.confined = confined;
     manifest.hash = juce::String(hash);
     manifest.entry = juce::String(entry);
     manifest.format = juce::String(format);
@@ -1144,36 +1145,38 @@ InstrumentManifest readInstrumentManifest(const juce::File& folder) {
   const juce::File file = folder.getChildFile(kInstrumentManifestName);
   if (!file.existsAsFile())
     return manifest;
-  json data;
+  // value() throws when a field has another type: a manifest from someone
+  // else's bank must not end the host.
   try {
-    data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
+    const json data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
+    if (data.is_discarded() || !data.is_object())
+      return manifest;
+    manifest.hash = juce::String(data.value("hash", std::string()));
+    manifest.entry = juce::String(data.value("entry", std::string()));
+    manifest.format = juce::String(data.value("format", std::string()));
+    manifest.name = juce::String(data.value("name", std::string()));
+    if (data.count("files") && data["files"].is_array()) {
+      for (const auto& item : data["files"]) {
+        if (!item.is_object() || !item.count("path") || !item["path"].is_string())
+          continue;
+        InstrumentManifest::File info;
+        info.relative = item["path"].get<std::string>();
+        info.size = item.value("size", static_cast<juce::int64>(0));
+        info.crc = item.value("crc", static_cast<juce::uint32>(0));
+        info.text = item.value("text", isInstrumentText(info.relative));
+        manifest.files.push_back(info);
+      }
+    }
+    if (data.count("path_overrides") && data["path_overrides"].is_object()) {
+      for (const auto& entry : data["path_overrides"].items()) {
+        if (entry.value().is_string())
+          manifest.path_overrides[entry.key()] = entry.value().get<std::string>();
+      }
+    }
+    manifest.confined = data.value("confined", false);
   }
   catch (const json::exception&) {
-    return manifest;
-  }
-  if (data.is_discarded() || !data.is_object())
-    return manifest;
-  manifest.hash = juce::String(data.value("hash", std::string()));
-  manifest.entry = juce::String(data.value("entry", std::string()));
-  manifest.format = juce::String(data.value("format", std::string()));
-  manifest.name = juce::String(data.value("name", std::string()));
-  if (data.count("files") && data["files"].is_array()) {
-    for (const auto& item : data["files"]) {
-      if (!item.is_object() || !item.count("path") || !item["path"].is_string())
-        continue;
-      InstrumentManifest::File info;
-      info.relative = item["path"].get<std::string>();
-      info.size = item.value("size", static_cast<juce::int64>(0));
-      info.crc = item.value("crc", static_cast<juce::uint32>(0));
-      info.text = item.value("text", isInstrumentText(info.relative));
-      manifest.files.push_back(info);
-    }
-  }
-  if (data.count("path_overrides") && data["path_overrides"].is_object()) {
-    for (const auto& entry : data["path_overrides"].items()) {
-      if (entry.value().is_string())
-        manifest.path_overrides[entry.key()] = entry.value().get<std::string>();
-    }
+    return InstrumentManifest();
   }
   manifest.valid = manifest.hash.isNotEmpty() && manifest.entry.isNotEmpty();
   return manifest;
@@ -1193,6 +1196,8 @@ bool writeInstrumentManifest(const juce::File& folder, const InstrumentManifest&
   for (const auto& entry : manifest.path_overrides)
     overrides[entry.first] = entry.second;
   data["path_overrides"] = overrides;
+  if (manifest.confined)
+    data["confined"] = true;
   return folder.getChildFile(kInstrumentManifestName).replaceWithText(juce::String(data.dump(2)));
 }
 
@@ -1235,7 +1240,7 @@ juce::String libraryInstrumentPath(const juce::File& entry, const juce::File& li
 juce::File placeInstrument(const juce::File& library_directory, const juce::String& name, const std::string& hash,
                            const std::string& entry, const std::string& format,
                            const std::vector<vital::multisample::FileInfo>& files,
-                           const std::map<std::string, std::string>& path_overrides,
+                           const std::map<std::string, std::string>& path_overrides, bool confined,
                            const std::function<bool()>& cancelled, juce::String& error) {
   if (hash.empty() || entry.empty() || files.empty()) {
     error = "The instrument has no files to keep.";
@@ -1260,7 +1265,8 @@ juce::File placeInstrument(const juce::File& library_directory, const juce::Stri
       for (auto& info : relative_to_folder)
         info.relative = info.file.getRelativePathFrom(folder).replaceCharacter('\\', '/').toStdString();
       writeInstrumentManifest(folder, manifestFor(manifest.name, hash, manifest.entry.toStdString(), format,
-                                                  relative_to_folder, manifest.path_overrides));
+                                                  relative_to_folder, manifest.path_overrides,
+                                                  manifest.confined || confined));
     }
     return entry_file;
   }
@@ -1284,7 +1290,8 @@ juce::File placeInstrument(const juce::File& library_directory, const juce::Stri
     partial.deleteRecursively();
     return {};
   }
-  if (!completeInstrumentFolder(partial, folder, manifestFor(name, hash, entry, format, files, path_overrides), error))
+  if (!completeInstrumentFolder(partial, folder, manifestFor(name, hash, entry, format, files, path_overrides, confined),
+                                error))
     return {};
   return placed_entry;
 }
@@ -1342,8 +1349,9 @@ bool adoptContainerPreset(const juce::File& preset, const juce::File& data_direc
       for (auto& info : files)
         info.text = isInstrumentText(info.relative);
       if (!completeInstrumentFolder(partial, folder,
+                                    // It came inside a preset: someone else's.
                                     manifestFor(juce::String(spec.name), spec.hash, spec.entry, spec.format, files,
-                                                spec.path_overrides),
+                                                spec.path_overrides, true),
                                     error))
         return false;
     }

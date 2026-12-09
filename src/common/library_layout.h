@@ -210,6 +210,9 @@ struct InstrumentManifest {
   };
   std::vector<File> files;
   std::map<std::string, std::string> path_overrides;
+  // Someone else's instrument (from a preset, a download or an imported
+  // bank): it reads only from its own folder, wherever it is kept.
+  bool confined = false;
   bool valid = false;
 };
 // <Library>/Multisamples for a library's folder.
@@ -231,11 +234,12 @@ juce::String libraryInstrumentPath(const juce::File& entry, const juce::File& li
 // already, the copy Atlas placed before (same hash), or a new folder
 // Multisamples/<name> (a numbered sibling when the name is taken) filled by
 // hard link where the volume allows and by copy otherwise, with the manifest
-// written last. None, with `error`, when it cannot.
+// written last. `confined`: someone else's instrument, which stays confined
+// (InstrumentManifest::confined). None, with `error`, when it cannot.
 juce::File placeInstrument(const juce::File& library_directory, const juce::String& name, const std::string& hash,
                            const std::string& entry, const std::string& format,
                            const std::vector<vital::multisample::FileInfo>& files,
-                           const std::map<std::string, std::string>& path_overrides,
+                           const std::map<std::string, std::string>& path_overrides, bool confined,
                            const std::function<bool()>& cancelled, juce::String& error);
 // A preset carrying its instruments inside (a zip container) that sits in a
 // bank: the instruments go into the library's Multisamples once and the

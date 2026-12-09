@@ -35,9 +35,9 @@ namespace multisample {
 
     // The path a preset gives for the instrument: Atlas saves a full path.
     // "~" would be expanded to a home folder. A network path is the user's
-    // own only in host state or a preset of theirs: in a preset from a bank
-    // or a container, which other people share, it would make Windows send
-    // the user's credentials to the server as the preset loads.
+    // own only in host state: Atlas writes no paths into presets outside a
+    // bank, so one in a preset file came from someone else, and would make
+    // Windows send the user's credentials to the server as the preset loads.
     bool isFullPath(const std::string& path, bool allow_network) {
 #if JUCE_WINDOWS
       if (path.size() > 2 && (path[0] == '\\' || path[0] == '/') && path[1] == path[0])
@@ -50,9 +50,21 @@ namespace multisample {
 #endif
     }
 
-    // A cached instrument came with a preset: it reads only from its folder
-    // in the cache and its working copy.
+    // A path a preset or manifest gives, below `folder`; none when it would
+    // lead out of it.
+    juce::File pathBelow(const juce::File& folder, const std::string& relative) {
+      if (!container::isSafeRelativePath(relative))
+        return {};
+      const juce::File file = folder.getChildFile(juce::String(relative));
+      return file.isAChildOf(folder) ? file : juce::File();
+    }
+
+    // A cached instrument that came with a preset reads only from its folder
+    // in the cache and its working copy. A copy of one of the user's own
+    // instruments reads what the original did.
     std::vector<juce::File> cacheBoundary(const std::string& hash) {
+      if (!container::isShared(hash))
+        return {};
       return { container::cacheFolder(hash), container::workingFolder(hash) };
     }
 
@@ -377,11 +389,11 @@ namespace multisample {
       state.pending_rebuild = rebuild;
       if (!rebuild)
         state.status.notice = notice;
-      if (result && result->error.empty()) {
-        state.loaded_file = loaded_file;
-        state.sfz_options = options;
-        state.from_cache = from_cache;
-      }
+      // They become the slot's own when the result is applied: a load or
+      // preset switch started before then must not take them.
+      state.pending_file = loaded_file;
+      state.pending_options = options;
+      state.pending_from_cache = from_cache;
     }
     triggerAsyncUpdate();
   }
@@ -431,6 +443,9 @@ namespace multisample {
           result = nullptr;
         }
         else {
+          state.loaded_file = state.pending_file;
+          state.sfz_options = state.pending_options;
+          state.from_cache = state.pending_from_cache;
           InstrumentSpec& spec = state.spec;
           spec.format = result->instrument->format;
           spec.name = result->instrument->name;
@@ -617,13 +632,33 @@ namespace multisample {
     if (found == nullptr)
       return false;
 
-    if (found->sf2) {
-      const int preset = found->sf2->findPreset(spec.sf2_bank, spec.sf2_program, spec.sf2_name, spec.sf2_index);
-      if (preset != found->instrument->preset_index)
-        found = withSf2Preset(*found, preset);
-      // A preset that does not build loads, and fails, as any other would.
-      if (!found->error.empty() || found->instrument == nullptr)
-        return false;
+    const int preset = found->sf2 ? found->sf2->findPreset(spec.sf2_bank, spec.sf2_program, spec.sf2_name,
+                                                           spec.sf2_index)
+                                  : found->instrument->preset_index;
+    if (preset != found->instrument->preset_index) {
+      // Another preset of a SoundFont a slot plays builds in the background
+      // from its samples, as a preset switch does.
+      Job job;
+      job.slot = slot;
+      job.sf2_source = found;
+      job.sf2_preset = preset;
+      job.load.file = loaded_file;
+      job.load.sfz_options = options;
+      job.from_cache = from_cache;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        Slot& state = slots_[static_cast<size_t>(slot)];
+        state.spec = spec;
+        state.spec.files.clear();
+        state.spec.path_overrides.clear();
+        describePreset(state.spec, found->instrument->preset_names, preset);
+        state.current = nullptr;
+        setStatus(slot, SlotStatus::kLoading, "Loading", 0.0f);
+      }
+      if (apply_)
+        apply_(slot, nullptr, false);
+      start(job);
+      return true;
     }
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -655,7 +690,7 @@ namespace multisample {
     const juce::File folder = atlas::library::instrumentFolderOf(entry, data_directory);
     const atlas::library::InstrumentManifest manifest =
         folder != juce::File() ? atlas::library::readInstrumentManifest(folder) : atlas::library::InstrumentManifest();
-    const bool described = manifest.valid && folder.getChildFile(manifest.entry) == entry;
+    const bool described = manifest.valid && pathBelow(folder, manifest.entry.toStdString()) == entry;
     // A folder Atlas placed an instrument in names it by hash: another
     // instrument that took its name is not the one the preset plays.
     if (described && !job.spec.hash.empty() && manifest.hash != juce::String(job.spec.hash) &&
@@ -664,12 +699,17 @@ namespace multisample {
     job.load.file = entry;
     if (isTextInstrument(entry)) {
       if (described) {
-        for (const auto& path_override : manifest.path_overrides)
-          job.load.sfz_options.path_overrides[path_override.first] = folder.getChildFile(juce::String(path_override.second));
+        for (const auto& path_override : manifest.path_overrides) {
+          const juce::File target = pathBelow(folder, path_override.second);
+          if (target != juce::File())
+            job.load.sfz_options.path_overrides[path_override.first] = target;
+        }
       }
       job.load.sfz_options.control_values = job.spec.control_values;
     }
-    job.load.sfz_options.confine_to = libraryBoundary(entry);
+    // Someone else's instrument, placed in the library, reads only from its folder.
+    job.load.sfz_options.confine_to = described && manifest.confined ? std::vector<juce::File> { folder }
+                                                                     : libraryBoundary(entry);
     // The library's copy is the one the user keeps, and may have edited: it
     // plays as it is, and needs no second copy in the cache.
     job.check_hash = false;
@@ -698,14 +738,13 @@ namespace multisample {
     job.load.sf2_name = spec.sf2_name;
 
     // Where the path leads now: the library may have moved since it was saved.
-    const bool shared_preset = library != juce::File() || container_file != juce::File();
-    const juce::File original = isFullPath(spec.path, !shared_preset)
+    const juce::File original = isFullPath(spec.path, host_state_restores_ > 0)
                                     ? atlas::library::currentPath(juce::File(juce::String(spec.path)))
                                     : juce::File();
     bool found = false;
     // The preset's own library first: the copy it was saved with.
     if (library != juce::File() && !spec.library_instrument.empty())
-      found = libraryJob(job, atlas::library::instrumentsDirectory(library).getChildFile(juce::String(spec.library_instrument)));
+      found = libraryJob(job, pathBelow(atlas::library::instrumentsDirectory(library), spec.library_instrument));
     if (found) {
     }
     else if (container_file != juce::File() && !spec.hash.empty() && !spec.files.empty() && !spec.entry.empty()) {
@@ -760,6 +799,12 @@ namespace multisample {
     if (apply_)
       apply_(slot, nullptr, false);
     start(job);
+  }
+
+  bool Manager::isConfined(int slot) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return slot >= 0 && slot < kNumSlots && slots_[static_cast<size_t>(slot)].current != nullptr &&
+           !slots_[static_cast<size_t>(slot)].sfz_options.confine_to.empty();
   }
 
   InstrumentSpec Manager::spec(int slot) const {
