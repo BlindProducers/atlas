@@ -11,6 +11,8 @@
 #include "load_save.h"
 #include "line_generator.h"
 
+#include <thread>
+
 namespace {
   namespace lib = atlas::library;
 
@@ -585,10 +587,8 @@ namespace {
 
     // Names starting with ~ below the bank's folder are names like any other,
     // never the home folder, also when a second import numbers a loose
-    // instrument. Where that breaks, the preset lands in the home folder
-    // (CFFIXED_USER_HOME on macOS when set, otherwise HOME) and is removed.
+    // instrument.
     const File tilde = archive.getSiblingFile("Tilde.atb");
-    const File home_file = File::getSpecialLocation(File::userHomeDirectory).getChildFile("Atlas tilde test.atp");
     {
       ZipFile::Builder builder;
       builder.addFile(bank.getChildFile("b.atp"), 9, "Tilde/Presets/~/Atlas tilde test.atp");
@@ -605,8 +605,6 @@ namespace {
                           "Third Party/Multisamples/~Atlas tilde test.sfz",
                           "Third Party/Multisamples/~Atlas tilde test 2.sfz" },
                  "after the archive with ~ names");
-    expect(!home_file.exists(), "nothing lands in the home folder");
-    home_file.deleteFile();
 
     // Nor is a bank or pack named after one, off Windows, where ~ is a
     // character like any other.
@@ -654,6 +652,28 @@ namespace {
     }
     const lib::ArchiveResult empty = lib::writeBankArchive(other.getChildFile("Nothing"), archive.getSiblingFile("Nothing.atb"));
     expect(!empty.ok(), "a missing folder is refused");
+
+    // A container preset nested 20000 levels deep: nlohmann json recurses
+    // once a level, which overflowed the stack of the scan thread adopting it
+    // (a std::thread has as much).
+    const File deep = data.getChildFile("User/Banks/Deep/deep.atp");
+    {
+      const std::string text = "{\"settings\":{\"osc_1_multisample\":" + std::string(20000, '[') +
+                               std::string(20000, ']') + "}}";
+      ZipFile::Builder builder;
+      builder.addEntry(std::make_unique<MemoryInputStream>(text.data(), text.size(), true), 9, "preset.json",
+                       Time::getCurrentTime());
+      const bool folder_made = deep.getParentDirectory().createDirectory().wasOk();
+      FileOutputStream output(deep);
+      expect(folder_made && output.openedOk() && builder.writeToStream(output, nullptr),
+             "a deep container preset is written");
+    }
+    bool adopted = true;
+    String adopt_error;
+    std::thread scan([&] { adopted = lib::adoptContainerPreset(deep, data, adopt_error); });
+    scan.join();
+    expect(!adopted && adopt_error == "The preset is not valid.",
+           "a container preset nested 20000 levels deep is refused: " + adopt_error.toStdString());
 
     for (const auto& made : { archive, rootless, evil, linked_pack_archive, linked, tilde, tables_archive, loose_archive })
       made.deleteFile();

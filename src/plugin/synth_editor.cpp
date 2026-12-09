@@ -1367,6 +1367,11 @@ namespace {
     parts.addTokens(category, "/", "");
     for (auto part : parts) {
       part = sanitizePresetPathPart(part, "");
+#if !JUCE_WINDOWS
+      // As legalName does: getChildFile reads a part starting with '~' as a
+      // home folder. Every other part is a name inside the bank's folder.
+      part = part.trimCharactersAtStart("~ ");
+#endif
       if (part.isNotEmpty() && part != ".")
         base = base.getChildFile(part);
     }

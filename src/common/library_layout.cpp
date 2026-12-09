@@ -80,6 +80,21 @@ namespace {
     return juce::File::createFileWithoutCheckingPath(juce::File::addTrailingSeparator(folder.getFullPathName()) + name);
   }
 
+  // The file a link leads to, through at most a few links; none when it is
+  // no file. Not getLinkedTarget, which reads a target starting with '~' as
+  // a home folder where the system reads a name.
+  juce::File linkedFile(juce::File file) {
+    for (int i = 0; i < 8 && file.isSymbolicLink(); ++i) {
+#if JUCE_WINDOWS
+      file = file.getLinkedTarget();
+#else
+      const juce::String target = file.getNativeLinkedTarget();
+      file = target.startsWithChar('/') ? juce::File(target) : file.getParentDirectory().getChildFile("./" + target);
+#endif
+    }
+    return !file.isSymbolicLink() && file.existsAsFile() ? file : juce::File();
+  }
+
   // A free name beside `file`, numbered as freeInstrumentFolder numbers a
   // folder and joined literally: getNonexistentSibling reads a name starting
   // with '~' as a home folder.
@@ -276,11 +291,12 @@ namespace {
   }
 
   // Whether `folder` is in the shape of a bank archive: a kind folder of
-  // either naming inside it.
+  // either naming inside it. A link is none, since dissolve leaves it: a
+  // folder holding one would be filed again before every scan.
   bool hasKindFolders(const juce::File& folder) {
     for (const auto& child : contentOf(folder, juce::File::findDirectories)) {
       Kind kind;
-      if (kindFromFolderName(child.getFileName(), kind))
+      if (!child.isSymbolicLink() && kindFromFolderName(child.getFileName(), kind))
         return true;
     }
     return false;
@@ -945,7 +961,7 @@ namespace {
         continue;
       json data;
       try {
-        data = json::parse(text, nullptr, false);
+        data = LoadSave::parseJsonText(text);
       }
       catch (const json::exception&) {
         continue;
@@ -991,7 +1007,7 @@ ArchiveResult writeBankArchive(const juce::File& source, const juce::File& desti
     if (file.hasFileExtension(juce::String(".") + vital::kPresetExtension) &&
         stored_path.startsWith(archiveFolderName(Kind::kPresets) + "/") &&
         !vital::multisample::container::isContainer(file)) {
-      json data = json::parse(file.loadFileAsString().toStdString(), nullptr, false);
+      json data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
       if (data.is_object() && LoadSave::stripPrivatePaths(data)) {
         const std::string text = LoadSave::dumpState(data);
         zip.addEntry(new juce::MemoryInputStream(text.data(), text.size(), true), 6, bank_name + "/" + stored_path,
@@ -1001,18 +1017,13 @@ ArchiveResult writeBankArchive(const juce::File& source, const juce::File& desti
         return;
       }
     }
-    if (file.isSymbolicLink()) {
-      // addFile would store the link, which no import takes: the file it
-      // leads to goes in its place, and a link to anything else stays out.
-      if (!file.existsAsFile())
-        return;
-      zip.addEntry(std::make_unique<juce::FileInputStream>(file), compressionFor(file), bank_name + "/" + stored_path,
-                   file.getLastModificationTime());
-    }
-    else {
-      zip.addFile(file, compressionFor(file), bank_name + "/" + stored_path);
-    }
-    total_bytes += file.getSize();
+    // addFile would store a link, which no import takes: the file it leads
+    // to goes in its place, and a link to anything else stays out.
+    const juce::File source = file.isSymbolicLink() ? linkedFile(file) : file;
+    if (source == juce::File())
+      return;
+    zip.addFile(source, compressionFor(source), bank_name + "/" + stored_path);
+    total_bytes += source.getSize();
     ++result.added;
   };
   // Every file in `folder`, stored under `prefix` at its path below it.
@@ -1135,7 +1146,7 @@ InstrumentManifest readInstrumentManifest(const juce::File& folder) {
     return manifest;
   json data;
   try {
-    data = json::parse(file.loadFileAsString().toStdString(), nullptr, false);
+    data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
   }
   catch (const json::exception&) {
     return manifest;
@@ -1295,7 +1306,7 @@ bool adoptContainerPreset(const juce::File& preset, const juce::File& data_direc
   }
   json data;
   try {
-    data = json::parse(text, nullptr, false);
+    data = LoadSave::parseJsonText(text);
   }
   catch (const json::exception&) {
     data = json();
@@ -1411,7 +1422,7 @@ namespace {
     if (!index.existsAsFile())
       return;
     try {
-      json data = json::parse(index.loadFileAsString().toStdString(), nullptr, false);
+      json data = LoadSave::parseJsonText(index.loadFileAsString().toStdString());
       if (!data.is_discarded() && followMoves(data, { { from, to } }))
         index.replaceWithText(juce::String(data.dump(2)));
     }
