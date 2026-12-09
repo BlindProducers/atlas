@@ -691,6 +691,25 @@ namespace {
                  !deep.getChildFile("t.atp").exists(),
              "nothing is filed into a bank folder holding a link: " + imported.error.toStdString());
       deep.deleteRecursively();
+      // A library kind folder the user linked to another place takes banks
+      // as any folder does.
+      const File linked_samples = other.getChildFile("Third Party/Samples");
+      const File samples_elsewhere = outside.getChildFile("Samples");
+      const File kick_archive = archive.getSiblingFile("Kicks.atb");
+      {
+        ZipFile::Builder builder;
+        builder.addFile(data.getChildFile("User/Wavetables/Alpha/w.att"), 9, "Kicks/Samples/k.wav");
+        FileOutputStream output(kick_archive);
+        expect(output.openedOk() && builder.writeToStream(output, nullptr) && samples_elsewhere.createDirectory() &&
+                   !linked_samples.exists() &&
+                   File::createSymbolicLink(linked_samples, samples_elsewhere.getFullPathName(), true),
+               "a linked Samples folder is made");
+      }
+      imported = lib::importBankArchive(kick_archive, lib::Library::kThirdParty, other, "Kicks");
+      expect(imported.ok() && samples_elsewhere.getChildFile("Kicks/k.wav").existsAsFile() && linked_samples.isSymbolicLink(),
+             "a bank imports into a linked Samples folder: " + imported.error.toStdString());
+      linked_samples.deleteFile();
+      kick_archive.deleteFile();
       through_archive.deleteFile();
       expectLayout(other, { "Third Party/Banks/Alpha/Bass/a.atp", "Third Party/Wavetables/Alpha/w.att" },
                    "after the archive with a link");

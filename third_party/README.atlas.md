@@ -12,11 +12,9 @@ Fetched by default, needed to build Atlas:
   CMake applies the patches in `patches/juce8-*.patch` to the submodule's
   working tree when it configures (`.gitmodules` ignores the changes they
   leave there). It keeps a copy of each applied patch in the checkout's
-  `.atlas-applied` folder. When a patch file has changed since, it reverses
-  that copy before applying the new version; when there is no copy and the
-  patch neither applies nor is in place, it restores the JUCE files the patch
-  changes and applies every patch that touches them again. A copy whose patch
-  was removed is reversed:
+  `.atlas-applied` folder. When a patch was changed, added or removed since,
+  or one is no longer in place, it restores every JUCE file any copy or patch
+  touches and applies every patch again in order, stopping if one fails:
   - `juce8-colour-id-cache.patch`: a component's colours are properties
     named `jcclr_<id>`, and every `setColour`, `findColour` and
     `isColourSpecified` made that name into an `Identifier`, which searches
@@ -119,7 +117,7 @@ Fetched by default, needed to build Atlas:
     which is what every link check in Atlas and JUCE's directory iterator
     mean; a reparse point whose tag can't be read counts as a link.
     `File::createSymbolicLink` makes an unprivileged symbolic link, or for
-    a folder on a local drive a junction (`juce_createWindowsLink`, which
+    a folder on a local fixed, removable or RAM drive a junction (`juce_createWindowsLink`, which
     Atlas also calls to make a link of a given kind). `juce_readWindowsLink`
     gives a link's stored target with `\??\` resolved (`\??\UNC\` as `\\`)
     and whether the link calls it relative, which

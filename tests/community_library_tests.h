@@ -2021,12 +2021,13 @@ namespace {
            "logged in, Share bank opens the form at once, with the folder and genre");
     expect(folder->hasKeyboardFocus(false) && said("Share bank on 127.0.0.1"), "the folder menu has the focus: " + heard());
     int my_bank = -1;
+    bool only_banks = true;
     for (int i = 0; i < folder->getNumItems(); ++i) {
       if (folder->getItemText(i) == "My Bank (User)")
         my_bank = i;
+      only_banks = only_banks && folder->getItemText(i).endsWithChar(')');
     }
-    expect(my_bank >= 0 && folder->getItemText(folder->getNumItems() - 1) == "Choose another folder...",
-           "the folder menu offers every library's banks, named with their library, and another folder");
+    expect(my_bank >= 0 && only_banks, "the folder menu offers every library's banks, named with their library, and nothing else");
     folder->setSelectedItemIndex(my_bank, sendNotificationSync);
     expect(name->getText() == "My Bank", "choosing a folder names the bank after it");
     spoken.messages.clear();

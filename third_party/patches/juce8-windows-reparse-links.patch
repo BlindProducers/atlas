@@ -1,7 +1,7 @@
 diff --git a/modules/juce_core/native/juce_Files_windows.cpp b/modules/juce_core/native/juce_Files_windows.cpp
 --- a/modules/juce_core/native/juce_Files_windows.cpp
 +++ b/modules/juce_core/native/juce_Files_windows.cpp
-@@ -805,7 +805,140 @@ String File::getVersion() const
+@@ -805,7 +805,145 @@ String File::getVersion() const
  bool File::isSymbolicLink() const
  {
      const auto attributes = WindowsFileHelpers::getAtts (fullPath);
@@ -35,10 +35,15 @@ diff --git a/modules/juce_core/native/juce_Files_windows.cpp b/modules/juce_core
 +        return false;
 +
 +    // A junction leads only to a folder on a local volume named by its drive
-+    // letter: never to a share or a volume GUID path.
++    // letter: never to a share, a mapped network drive or a volume GUID path.
 +    const auto targetPath = link.getSiblingFile (nativePathOfTarget).getFullPathName();
 +
 +    if (targetPath.startsWith ("\\\\") || targetPath.length() < 3 || targetPath[1] != ':')
++        return false;
++
++    const auto driveType = GetDriveTypeW ((targetPath.substring (0, 2) + "\\").toWideCharPointer());
++
++    if (driveType != DRIVE_FIXED && driveType != DRIVE_REMOVABLE && driveType != DRIVE_RAMDISK)
 +        return false;
 +
 +    const std::wstring linkPath (link.getFullPathName().toWideCharPointer());
