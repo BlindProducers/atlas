@@ -304,6 +304,10 @@ namespace {
     file("User/Serum/Samples/s.wav");
     const bool drums_link = File::createSymbolicLink(data.getChildFile("User/Serum/Samples/Drums"),
                                                      data.getChildFile("Factory/Atlas/Samples").getFullPathName(), true);
+    // A linked Multisamples folder goes in as a link; nothing leaves through it.
+    const File keys = data.getSiblingFile(data.getFileName() + " keys");
+    const bool keys_link = writeLayoutFile(keys.getChildFile("Keys/k.sfz")) &&
+                           File::createSymbolicLink(data.getChildFile("User/Serum/Multisamples"), keys.getFullPathName(), true);
     preset("User/Default.atp", "");
     preset("Third Party/VR/Presets/v.atp", "VR");
     file("Third Party/VR/Wavetables/t.wav");
@@ -346,6 +350,11 @@ namespace {
            "the favourite follows its preset");
     expect(!drums_link || data.getChildFile("User/Samples/Serum/Drums").isSymbolicLink(),
            "the user's own folder link moves with its folder, as a link");
+    expect(!keys_link || (data.getChildFile("User/Multisamples/Serum").isSymbolicLink() &&
+                          keys.getChildFile("Keys/k.sfz").existsAsFile() &&
+                          !data.getChildFile("User/Multisamples/Keys").exists()),
+           "a linked Multisamples folder moves as a link, its instruments where they are");
+    keys.deleteRecursively();
     expect(migrationLog(data).contains("Moved User/Serum/Wavetables to User/Wavetables/Serum"),
            "the log appends to the earlier one");
     expect(lib::bankNames(lib::Library::kUser, data) == StringArray { "IDK", "JayLadder" },
@@ -587,18 +596,28 @@ namespace {
                  !arrived.getSiblingFile("log.att").exists() && !arrived.getSiblingFile("Elsewhere").exists(),
              "a link out of the libraries stays out: " + std::to_string(linked_written.added) + " files, " +
                  std::to_string(linked_written.left_out) + " left out");
+      // An export follows them to any file Atlas loads (an Ogg sample too);
+      // a share takes nothing from outside the Atlas folder.
       const File own_pack = data.getChildFile("User/Wavetables/Own");
-      expect(own_pack.createDirectory() && outside.getChildFile("notes.txt").replaceWithText("private") &&
+      expect(writeLayoutFile(own_pack.getChildFile("plain.att")) &&
+                 outside.getChildFile("notes.txt").replaceWithText("private") &&
+                 writeLayoutFile(outside.getChildFile("drum.ogg")) &&
                  File::createSymbolicLink(own_pack.getChildFile("outside.att"),
                                           outside.getChildFile("secret.att").getFullPathName(), true) &&
                  File::createSymbolicLink(own_pack.getChildFile("notes.att"),
                                           outside.getChildFile("notes.txt").getFullPathName(), true) &&
+                 File::createSymbolicLink(own_pack.getChildFile("drum.ogg"),
+                                          outside.getChildFile("drum.ogg").getFullPathName(), true) &&
                  File::createSymbolicLink(own_pack.getChildFile("Elsewhere"), outside.getFullPathName(), true),
              "links in the User library are made");
       const lib::ArchiveResult own_written = lib::writeBankArchive(own_pack, archive.getSiblingFile("Own.atb"));
-      expect(own_written.ok() && own_written.added == 2 && own_written.left_out == 2,
-             "the User library's own links are followed to Atlas files only: " +
+      expect(own_written.ok() && own_written.added == 5 && own_written.left_out == 2,
+             "the User library's own links are followed to files Atlas loads only: " +
                  std::to_string(own_written.added) + " files, " + std::to_string(own_written.left_out) + " left out");
+      const lib::ArchiveResult shared = lib::writeBankArchive(own_pack, archive.getSiblingFile("Own.atb"), nullptr, true);
+      expect(shared.ok() && shared.added == 1 && shared.left_out == 4,
+             "a share takes nothing from outside the Atlas folder: " + std::to_string(shared.added) + " files, " +
+                 std::to_string(shared.left_out) + " left out");
       own_pack.deleteRecursively();
       archive.getSiblingFile("Own.atb").deleteFile();
 
@@ -657,29 +676,43 @@ namespace {
                "a bank folder linked out of the library is made");
       }
       imported = lib::importBankArchive(through_archive, lib::Library::kThirdParty, other, "Through");
-      expect(!imported.ok() && !outside.getChildFile("t.atp").exists() && through.isSymbolicLink(),
-             "nothing is filed through a link in the library");
+      expect(imported.error == "The bank folder Through is a link" && !outside.getChildFile("t.atp").exists() &&
+                 through.isSymbolicLink(),
+             "nothing is filed through a link in the library: " + imported.error.toStdString());
       through.deleteFile();
       through_archive.deleteFile();
       expectLayout(other, { "Third Party/Banks/Alpha/Bass/a.atp", "Third Party/Wavetables/Alpha/w.att" },
                    "after the archive with a link");
     }
 
-    // Two entries for one file refuse the archive: one would replace the other.
+    // Two different files at one path refuse the archive: one would replace
+    // the other. The same file twice is taken once.
     const File twice = archive.getSiblingFile("Twice.atb");
+    const File same = archive.getSiblingFile("Same.atb");
     {
       ZipFile::Builder builder;
       builder.addFile(bank.getChildFile("b.atp"), 9, "Twice/Presets/t.atp");
-      builder.addFile(bank.getChildFile("b.atp"), 9, "Twice/Presets/t.atp");
+      builder.addFile(data.getChildFile("User/Wavetables/Alpha/w.att"), 9, "Twice/Presets/t.atp");
       FileOutputStream output(twice);
-      expect(output.openedOk() && builder.writeToStream(output, nullptr), "an archive naming one file twice is written");
+      ZipFile::Builder same_builder;
+      same_builder.addFile(bank.getChildFile("b.atp"), 9, "Same/Presets/t.atp");
+      same_builder.addFile(bank.getChildFile("b.atp"), 9, "Same/Presets/t.atp");
+      FileOutputStream same_output(same);
+      expect(output.openedOk() && builder.writeToStream(output, nullptr) && same_output.openedOk() &&
+                 same_builder.writeToStream(same_output, nullptr),
+             "archives naming one path twice are written");
     }
     imported = lib::importBankArchive(twice, lib::Library::kThirdParty, other, "Twice");
     expect(imported.error.contains("two files at one path") && !other.getChildFile("Third Party/Banks/Twice").exists(),
-           "an archive naming one file twice is refused: " + imported.error.toStdString());
+           "an archive with two files at one path is refused: " + imported.error.toStdString());
+    imported = lib::importBankArchive(same, lib::Library::kThirdParty, other, "Same");
+    expect(imported.ok() && imported.files == 1 && other.getChildFile("Third Party/Banks/Same/t.atp").existsAsFile(),
+           "an archive with one file twice imports it once: " + imported.error.toStdString());
+    other.getChildFile("Third Party/Banks/Same").deleteRecursively();
+    same.deleteFile();
 
     // Import bank runs on the process's own thread, and its result waits.
-    expect(lib::startImport(twice, other) == lib::ImportStart::kStarted, "an Import bank starts");
+    expect(lib::startImport(twice, other) == lib::JobStart::kStarted, "an Import bank starts");
     lib::FinishedImport finished;
     for (int waits = 0; waits < 500 && !lib::takeImportResult(finished); ++waits)
       Thread::sleep(10);
@@ -687,6 +720,17 @@ namespace {
                other.getChildFile("errors.txt").loadFileAsString().contains("two files at one path"),
            "its result waits for an editor, and the failure is logged");
     twice.deleteFile();
+
+    // Export bank too, and its archive opens.
+    const File job_archive = archive.getSiblingFile("Job.atb");
+    expect(lib::startExport(bank, job_archive, other) == lib::JobStart::kStarted, "an Export bank starts");
+    lib::FinishedExport exported;
+    for (int waits = 0; waits < 500 && !lib::takeExportResult(exported); ++waits)
+      Thread::sleep(10);
+    expect(exported.destination == job_archive && exported.result.ok() && exported.result.added > 0 &&
+               ZipFile(job_archive).getNumEntries() == exported.result.added,
+           "its result waits for an editor: " + exported.result.error.toStdString());
+    job_archive.deleteFile();
 
     // Names starting with ~ below the bank's folder are names like any other,
     // never the home folder, also when a second import numbers a loose
@@ -710,7 +754,7 @@ namespace {
                           "Third Party/Multisamples/~Atlas tilde test.sfz",
                           "Third Party/Multisamples/~Atlas tilde test 2.sfz",
 #if JUCE_WINDOWS
-                          "Third Party/Samples/Tilde/Kick 12.wav" },
+                          "Third Party/Samples/Tilde/Kick 1_2_.wav" },
 #else
                           "Third Party/Samples/Tilde/Kick 1:2?.wav" },
 #endif

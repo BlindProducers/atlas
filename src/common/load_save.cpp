@@ -3203,7 +3203,10 @@ namespace {
     std::error_code error;
     const auto real = std::filesystem::canonical(std::filesystem::path(folder.getFullPathName().toWideCharPointer()),
                                                  error);
-    return error ? std::string() : String(real.wstring().c_str()).toLowerCase().toStdString();
+    // Some drives (network, FUSE) answer no final path: the folder's own
+    // path stands for it, and the depth and entry limits bound a cycle.
+    const String path = error ? folder.getFullPathName() : String(real.wstring().c_str());
+    return path.toLowerCase().toStdString();
 #else
     struct stat info {};
     if (::stat(folder.getFullPathName().toRawUTF8(), &info) != 0)
@@ -3248,8 +3251,11 @@ bool LoadSave::FolderWalker::walk(const File& folder, const Options& options,
   // Lists a folder not entered before; false when the walk must stop.
   auto enter = [&](const File& path, bool below_link, int depth) {
     const std::string identity = folderIdentity(path);
-    if (identity.empty() || !entered_.insert(identity).second)
+    if (identity.empty() || !entered_.insert(identity).second) {
+      if (options.on_skipped_folder)
+        options.on_skipped_folder(path);
       return true;
+    }
     Level level { {}, 0, below_link, depth };
     for (const auto& entry : RangedDirectoryIterator(path, false, "*",
                                                      File::findFilesAndDirectories | File::ignoreHiddenFiles)) {
@@ -3299,7 +3305,11 @@ bool LoadSave::FolderWalker::walk(const File& folder, const Options& options,
       if (options.on_skipped_link)
         options.on_skipped_link(entry.file);
     }
-    else if (options.subfolders && depth < kMaxFolderDepth && !enter(entry.file, below_link || link, depth + 1))
+    else if (options.subfolders && depth >= kMaxFolderDepth) {
+      if (options.on_skipped_folder)
+        options.on_skipped_folder(entry.file);
+    }
+    else if (options.subfolders && !enter(entry.file, below_link || link, depth + 1))
       return false;
   }
   return true;

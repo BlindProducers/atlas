@@ -269,6 +269,9 @@ class LoadSave {
           // Entries left out, folders included, besides hidden ones.
           std::function<bool(const File&)> skip;
           std::function<void(const File& link)> on_skipped_link;
+          // A folder not read: past kMaxFolderDepth, entered before through
+          // another path or link, or one whose identity can't be told.
+          std::function<void(const File& folder)> on_skipped_folder;
         };
 
         // Calls on_file for each entry that is not a folder (links to files

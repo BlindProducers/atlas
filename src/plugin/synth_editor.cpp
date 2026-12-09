@@ -15301,9 +15301,9 @@ void SynthEditor::importBankFile(const File& file) {
   // it went (pollBankImport).
   const auto started = atlas::library::startImport(file, data_directory);
   constexpr auto kHigh = AccessibilityHandler::AnnouncementPriority::high;
-  if (started == atlas::library::ImportStart::kMoving)
+  if (started == atlas::library::JobStart::kMoving)
     postPresetActionAnnouncement("The library is being moved", kHigh);
-  else if (started == atlas::library::ImportStart::kBusy)
+  else if (started == atlas::library::JobStart::kBusy)
     postPresetActionAnnouncement("Already importing a bank", kHigh);
   else
     postPresetActionAnnouncement("Importing bank " + file.getFileNameWithoutExtension(),
@@ -15314,6 +15314,9 @@ void SynthEditor::pollBankImport() {
   atlas::library::FinishedImport finished;
   if (atlas::library::takeImportResult(finished))
     finishBankImport(finished.archive, finished.result);
+  atlas::library::FinishedExport exported;
+  if (atlas::library::takeExportResult(exported))
+    finishBankExport(exported.destination, exported.result);
 }
 
 void SynthEditor::finishBankImport(const File& file, const atlas::library::ImportResult& imported) {
@@ -15407,20 +15410,18 @@ void SynthEditor::chooseBankExportDestination(const File& sourceFolder) {
 
 void SynthEditor::exportFolderAsBank(const File& sourceFolder, const File& destinationFile) {
   const File destination = destinationFile.withFileExtension(vital::kBankExtension);
-  postPluginAnnouncement("Exporting bank " + destination.getFileNameWithoutExtension(),
-                         AccessibilityHandler::AnnouncementPriority::medium);
-  // Listed and written on a background thread: a bank with linked folders
-  // can take a while. Closing the editor stops the listing.
-  Component::SafePointer<SynthEditor> safe_this(this);
-  runPresetBackgroundTask([safe_this, sourceFolder, destination](const std::shared_ptr<std::atomic<bool>>& cancelled) {
-    const auto result = atlas::library::writeBankArchive(sourceFolder, destination, cancelled.get());
-    if (cancelled->load())
-      return;
-    MessageManager::callAsync([safe_this, destination, result] {
-      if (safe_this != nullptr)
-        safe_this->finishBankExport(destination, result);
-    });
-  });
+  // Written on a thread of the process's own, as Import bank is: closing the
+  // editor does not stop it, and the editor open when it ends says how it
+  // went (pollBankImport).
+  const auto started = atlas::library::startExport(sourceFolder, destination, LoadSave::getDataDirectory());
+  constexpr auto kHigh = AccessibilityHandler::AnnouncementPriority::high;
+  if (started == atlas::library::JobStart::kMoving)
+    postPluginAnnouncement("The library is being moved", kHigh);
+  else if (started == atlas::library::JobStart::kBusy)
+    postPluginAnnouncement("Already exporting a bank", kHigh);
+  else
+    postPluginAnnouncement("Exporting bank " + destination.getFileNameWithoutExtension(),
+                           AccessibilityHandler::AnnouncementPriority::medium);
 }
 
 void SynthEditor::finishBankExport(const File& destination, const atlas::library::ArchiveResult& result) {
@@ -15432,7 +15433,7 @@ void SynthEditor::finishBankExport(const File& destination, const atlas::library
 
   postPluginAnnouncement("Exported bank " + destination.getFileNameWithoutExtension() +
                                          " with " + String(result.added) + " files" +
-                                         leftOutText(result.left_out, "linked file"),
+                                         leftOutText(result.left_out, "linked item"),
                                          AccessibilityHandler::AnnouncementPriority::high);
 }
 
@@ -16195,7 +16196,7 @@ void SynthEditor::commitShareForm() {
       const File scratch = shareScratchFolder();
       const File archive = shareFile(scratch, name, "Atlas Bank", "." + String(vital::kBankExtension));
       atlas::community::UploadResult result;
-      const auto written = atlas::library::writeBankArchive(folder, archive, cancelled.get());
+      const auto written = atlas::library::writeBankArchive(folder, archive, cancelled.get(), true);
       const int left_out = written.left_out;
       if (!written.ok())
         result.error = written.error.trimCharactersAtEnd(".");
@@ -16322,7 +16323,7 @@ void SynthEditor::finishShare(const atlas::community::UploadResult& result, cons
   else
     community_list_loaded_ = false;
   const String message = "Uploaded " + (result.name.isNotEmpty() ? result.name : name) +
-                        leftOutText(left_out, "linked file");
+                        leftOutText(left_out, "linked item");
   {
     // What the focus move says would cut the news short.
     const ScopedAnnouncementHold hold;

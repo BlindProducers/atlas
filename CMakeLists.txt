@@ -53,11 +53,29 @@ foreach(dependency "${ATLAS_JUCE_SOURCE}/CMakeLists.txt"
 endforeach()
 
 # Atlas's changes to JUCE, applied to the submodule's working tree once (a
-# patch that already applies in reverse is in place). third_party/README.atlas.md
-# says what each one does.
+# patch that already applies in reverse is in place). A copy of each applied
+# patch is kept in the checkout's untracked .atlas-applied folder, so a patch
+# changed since is swapped in: the copy reversed, the new one applied.
+# third_party/README.atlas.md says what each one does.
 find_package(Git REQUIRED)
+set(ATLAS_JUCE_APPLIED "${ATLAS_JUCE_SOURCE}/.atlas-applied")
+file(MAKE_DIRECTORY "${ATLAS_JUCE_APPLIED}")
 file(GLOB ATLAS_JUCE_PATCHES "${CMAKE_CURRENT_SOURCE_DIR}/third_party/patches/juce8-*.patch")
 foreach(patch ${ATLAS_JUCE_PATCHES})
+  get_filename_component(patch_name "${patch}" NAME)
+  set(applied_copy "${ATLAS_JUCE_APPLIED}/${patch_name}")
+  if(EXISTS "${applied_copy}")
+    file(SHA256 "${patch}" patch_hash)
+    file(SHA256 "${applied_copy}" applied_hash)
+    if(NOT patch_hash STREQUAL applied_hash)
+      execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse "${applied_copy}"
+                      WORKING_DIRECTORY "${ATLAS_JUCE_SOURCE}" RESULT_VARIABLE reverse_result
+                      OUTPUT_QUIET ERROR_QUIET)
+      if(reverse_result EQUAL 0)
+        message(STATUS "Reversed the older ${patch_name} to apply its new version")
+      endif()
+    endif()
+  endif()
   execute_process(COMMAND "${GIT_EXECUTABLE}" apply --reverse --check "${patch}"
                   WORKING_DIRECTORY "${ATLAS_JUCE_SOURCE}" RESULT_VARIABLE already_applied
                   OUTPUT_QUIET ERROR_QUIET)
@@ -66,10 +84,13 @@ foreach(patch ${ATLAS_JUCE_PATCHES})
                     WORKING_DIRECTORY "${ATLAS_JUCE_SOURCE}" RESULT_VARIABLE patch_result
                     ERROR_VARIABLE patch_error)
     if(NOT patch_result EQUAL 0)
-      message(FATAL_ERROR "Could not apply ${patch} to ${ATLAS_JUCE_SOURCE}:\n${patch_error}")
+      message(FATAL_ERROR "Could not apply ${patch} to ${ATLAS_JUCE_SOURCE}. If an older version of it is "
+                          "applied, reverse that one in the JUCE checkout (git apply --reverse) and configure "
+                          "again:\n${patch_error}")
     endif()
     message(STATUS "Applied ${patch}")
   endif()
+  file(COPY "${patch}" DESTINATION "${ATLAS_JUCE_APPLIED}")
 endforeach()
 add_subdirectory("${ATLAS_JUCE_SOURCE}" JUCE)
 

@@ -11,7 +11,9 @@ Fetched by default, needed to build Atlas:
   the AGPLv3 (see `JUCE8/LICENSE.md`). Atlas is GPLv3, which the AGPL allows.
   CMake applies the patches in `patches/juce8-*.patch` to the submodule's
   working tree when it configures (`.gitmodules` ignores the changes they
-  leave there):
+  leave there). It keeps a copy of each applied patch in the checkout's
+  `.atlas-applied` folder, and when a patch file has changed since, it
+  reverses that copy before applying the new version:
   - `juce8-colour-id-cache.patch`: a component's colours are properties
     named `jcclr_<id>`, and every `setColour`, `findColour` and
     `isColourSpecified` made that name into an `Identifier`, which searches
@@ -86,8 +88,10 @@ Fetched by default, needed to build Atlas:
   - `juce8-xml-parse-limits.patch`: `XmlDocument` recurses once per nesting
     level and expands a DTD's entities without bound, so a crafted file can
     overflow the stack or fill memory. `setParseLimits` caps nesting depth,
-    elements and attributes, and stops DTD entity expansion. Only the
-    DecentSampler parser sets it; other XML parses as before.
+    elements and attributes, and stops DTD entity expansion. The
+    DecentSampler parser and the WAV reader's iXML and axml chunks set it;
+    other XML parses as before. It also fixes a read past the end after a
+    numeric character reference and the quadratic time on text full of `&`.
   - `juce8-literal-tilde-child.patch`: off Windows, `File::getChildFile`
     read a child name starting with `~` as a home folder (`~Intro.atp` as
     the home of a user called `Intro.atp`). `getSiblingFile`,
@@ -102,7 +106,10 @@ Fetched by default, needed to build Atlas:
     was true for every reparse point, so OneDrive placeholders (cloud
     files) counted as links. Now only symbolic links and junctions do,
     which is what every link check in Atlas and JUCE's directory iterator
-    mean.
+    mean; a reparse point whose tag can't be read counts as a link.
+    `File::createSymbolicLink` makes an unprivileged symbolic link, or for
+    a folder a junction (`juce_createWindowsLink`, which Atlas also calls to
+    make a link of a given kind).
 - `nlohmann_json/`: nlohmann json 3.1.2 (MIT), from the release-tracking
   repository https://github.com/ArthurSonzogni/nlohmann_json_cmake_fetchcontent,
   which carries only the released header (`include/nlohmann/json.hpp`, the

@@ -203,10 +203,12 @@ struct ArchiveResult {
 // any other folder has its Atlas files sorted into kinds by extension.
 // Audio, SF2 and container presets are stored uncompressed. Runs on any
 // thread; the archive is written beside its target and replaces it only when
-// complete. Setting `cancelled` while the bank is listed stops it with the
-// error "Cancelled".
+// complete. Setting `cancelled` stops it with the error "Cancelled" and
+// nothing written. With `sharing` (an upload) nothing from outside the Atlas
+// folder goes in, its links included; otherwise the User library's links are
+// followed to files Atlas loads. Links and folders left out are counted.
 ArchiveResult writeBankArchive(const juce::File& source, const juce::File& destination,
-                               const std::atomic<bool>* cancelled = nullptr);
+                               const std::atomic<bool>* cancelled = nullptr, bool sharing = false);
 // The most a bank archive may hold: JUCE's zip writer has no ZIP64.
 constexpr juce::int64 kMaxArchiveBytes = 0xF0000000ll;
 
@@ -329,16 +331,27 @@ void endImport();
 bool importRunning();
 // Import bank: files `archive` into Third Party on a thread of the process's
 // own, one at a time and as an import above, so closing the editor does not
-// stop it; only Atlas unloading does. A failure is logged in errors.txt, and
-// the result waits for an editor to take it.
-enum class ImportStart { kStarted, kMoving, kBusy };
-ImportStart startImport(const juce::File& archive, const juce::File& data_directory);
+// stop it. Atlas unloading cancels it within a moment, leaving the library
+// as it was and a line in errors.txt. A failure is logged there too, and the
+// result waits for an editor to take it.
+enum class JobStart { kStarted, kMoving, kBusy };
+JobStart startImport(const juce::File& archive, const juce::File& data_directory);
 struct FinishedImport {
   juce::File archive;
   ImportResult result;
 };
 // The Import bank that ended since the last call; false when there is none.
 bool takeImportResult(FinishedImport& finished);
+// Export bank: writeBankArchive on a thread of the process's own, one at a
+// time and gated as an import, so a move waits for it. Atlas unloading
+// cancels it, leaving no archive and a line in errors.txt in
+// `data_directory`; otherwise the result waits for an editor to take it.
+JobStart startExport(const juce::File& source, const juce::File& destination, const juce::File& data_directory);
+struct FinishedExport {
+  juce::File destination;
+  ArchiveResult result;
+};
+bool takeExportResult(FinishedExport& finished);
 double relocationProgress();
 void cancelRelocation();
 // The result of the move that ended since the last call; false when there is none.

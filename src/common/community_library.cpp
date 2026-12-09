@@ -684,7 +684,8 @@ juce::String systemFileName(const juce::String& name) {
   juce::String printable;
   for (const juce_wchar character : name)
     printable += (character < 0x20 ? juce_wchar(' ') : character);
-  juce::String text = printable.trimCharactersAtEnd(". ").trim();
+  // Only the trailing dots and spaces Windows drops; leading spaces are kept.
+  juce::String text = printable.trimCharactersAtEnd(". ");
   if (isWindowsDeviceName(text)) {
     const int dot = text.indexOfChar('.');
     text = dot < 0 ? text + "_" : text.substring(0, dot) + "_" + text.substring(dot);
