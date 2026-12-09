@@ -232,7 +232,9 @@ void LineGenerator::jsonToState(json data) {
   json power_data = data["powers"];
   // The arrays are fixed at kMaxPoints: a hand-edited or damaged file must
   // not index past them, nor past the shorter arrays it carries.
-  const int stored_points = data["num_points"].is_number() ? data["num_points"].get<int>() : 0;
+  // Clamped as a double: a huge count does not fit an int.
+  const double stored_count = data["num_points"].is_number() ? data["num_points"].get<double>() : 0.0;
+  const int stored_points = static_cast<int>(std::clamp(stored_count, 0.0, double(kMaxPoints)));
   const int available_points = std::min(static_cast<int>(power_data.size()),
                                         static_cast<int>(point_data.size() / 2));
   if (available_points < 1) {

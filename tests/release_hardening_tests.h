@@ -5,6 +5,8 @@
 // view of changes. Included into macro_modulation_tests.cpp.
 
 #include "load_save.h"
+#include "wave_line_source.h"
+#include "wavetable_group.h"
 #include "../src/synthesis/utilities/value_switch.h"
 
 namespace {
@@ -313,6 +315,52 @@ namespace {
     expect(!before.empty() && rows == before, "the first timer tick keeps the rows the editor opened with");
   }
 
+  // Line Sources saved before 0.7.7 give their point count, which the loader
+  // trusted: 99 or more wrote past LineGenerator's arrays and 0 threw an
+  // exception no caller caught.
+  void testOldLineSourcePointCountIsChecked() {
+    auto oldTable = [](json num_points, int stored_points) {
+      json points = json::array();
+      json powers = json::array();
+      for (int i = 0; i < stored_points; ++i) {
+        points.push_back(float(i) / stored_points);
+        points.push_back(0.0f);
+        powers.push_back(0.0f);
+      }
+      json keyframe = { { "position", 0 }, { "points", points }, { "powers", powers } };
+      json component = { { "type", "Line Source" }, { "num_points", num_points },
+                         { "keyframes", json::array({ keyframe }) } };
+      json group = { { "components", json::array({ component }) } };
+      return json { { "version", "0.7.0" }, { "name", "Old" }, { "groups", json::array({ group }) } };
+    };
+    auto failsAsJson = [&](json num_points, int stored_points) {
+      vital::Wavetable table(vital::kNumOscillatorWaveFrames);
+      WavetableCreator creator(&table);
+      try {
+        creator.jsonToState(oldTable(num_points, stored_points), false);
+      }
+      catch (const json::exception&) {
+        return true;
+      }
+      catch (...) {
+        return false;
+      }
+      return false;
+    };
+    expect(failsAsJson(150, 150) && failsAsJson(99, 99) && failsAsJson(0, 1) && failsAsJson(-5, 1) &&
+           failsAsJson(4, 3) && failsAsJson("4", 4),
+           "an old Line Source whose point count its arrays or LineGenerator can't hold fails as a JSON error");
+
+    vital::Wavetable table(vital::kNumOscillatorWaveFrames);
+    WavetableCreator creator(&table);
+    creator.jsonToState(oldTable(98, 98), false);
+    auto* source = creator.numGroups() == 1 && creator.getGroup(0)->numComponents() == 1
+                   ? dynamic_cast<WaveLineSource*>(creator.getGroup(0)->getComponent(0)) : nullptr;
+    expect(source != nullptr && source->numFrames() == 1 &&
+           source->getKeyframe(0)->getLineGenerator()->getNumPoints() == LineGenerator::kMaxPoints,
+           "an old Line Source with 98 points converts to 100");
+  }
+
   int runReleaseHardeningTests() {
     testArpeggiatorTailsEndAfterTheirRelease();
     testKeyboardNotesSurviveAFullVoicePool();
@@ -322,6 +370,7 @@ namespace {
     testHostStateRestoreReleasesHeldNotes();
     testUserEditsMarkTheHostProjectChanged();
     testEditorFirstTickKeepsItsRows();
+    testOldLineSourcePointCountIsChecked();
     if (failures == 0)
       std::cout << "Atlas release hardening tests passed\n";
     return failures == 0 ? 0 : 1;

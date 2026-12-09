@@ -422,6 +422,41 @@ bool WavetableCreator::isValidJson(json data) {
   return groups_data.is_array();
 }
 
+namespace {
+  // A Line Source saved before 0.7.7 gives its point count, without the two
+  // end points the conversion adds, and that many points and powers. The file
+  // may be damaged or crafted: a count the arrays don't hold, or one that
+  // doesn't fit LineGenerator's fixed arrays, fails the load.
+  int oldLineSourcePointCount(const json& component) {
+    const json* count = component.count("num_points") ? &component["num_points"] : nullptr;
+    const double value = count != nullptr && count->is_number() ? count->get<double>() : 0.0;
+    if (!(value >= 1.0 && value <= LineGenerator::kMaxPoints - 2))
+      throw json::other_error::create(501, "Line Source point count out of range");
+    const int num_points = static_cast<int>(value);
+
+    auto holdsNumbers = [](const json& keyframe, const char* key, size_t needed) {
+      if (!keyframe.is_object() || !keyframe.count(key))
+        return false;
+      const json& values = keyframe[key];
+      if (!values.is_array() || values.size() < needed)
+        return false;
+      for (size_t i = 0; i < needed; ++i) {
+        if (!values[i].is_number())
+          return false;
+      }
+      return true;
+    };
+    // Every value the conversion loops over, whatever "keyframes" holds.
+    if (component.count("keyframes")) {
+      for (const json& keyframe : component["keyframes"]) {
+        if (!holdsNumbers(keyframe, "points", 2 * num_points) || !holdsNumbers(keyframe, "powers", num_points))
+          throw json::other_error::create(501, "Line Source points missing");
+      }
+    }
+    return num_points;
+  }
+}
+
 json WavetableCreator::updateJson(json data) {
   std::string version = "0.0.0";
   if (data.count("version")) {
@@ -519,7 +554,7 @@ json WavetableCreator::updateJson(json data) {
         std::string type = json_component["type"];
         if (type == "Line Source") {
           json old_keyframes = json_component["keyframes"];
-          int num_points = json_component["num_points"];
+          const int num_points = oldLineSourcePointCount(json_component);
           json_component["num_points"] = num_points + 2;
           line_converter.setNumPoints(num_points + 2);
 
@@ -613,8 +648,9 @@ void WavetableCreator::jsonToState(json data, bool render_table) {
     return;
   }
 
-  clear();
+  // Convert first: a state that fails to convert leaves the table as it was.
   data = updateJson(data);
+  clear();
 
   std::string name = "";
   if (data.count("name"))
