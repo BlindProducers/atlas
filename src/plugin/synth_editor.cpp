@@ -1110,29 +1110,33 @@ namespace {
     return static_cast<int>(ByteOrder::littleEndianInt(chunk_name));
   }
 
+  // Vital's wavetable state in a WAV's "clm " chunk. Sizes come from the file:
+  // every chunk moves the read forwards, and a "clm " chunk larger than any
+  // real state is ignored.
   String getWavetableDataString(InputStream& input_stream) {
+    static constexpr uint32 kMaxClmBytes = 1 << 20;
     input_stream.setPosition(0);
-    int first_chunk = input_stream.readInt();
-    if (first_chunk != chunkNameToData("RIFF"))
+    if (input_stream.readInt() != chunkNameToData("RIFF"))
       return "";
 
-    int length = input_stream.readInt();
-    int data_end = static_cast<int>(input_stream.getPosition()) + length;
-
+    const uint32 length = static_cast<uint32>(input_stream.readInt());
+    const int64 data_end = input_stream.getPosition() + length;
     if (input_stream.readInt() != chunkNameToData("WAVE"))
       return "";
 
     while (!input_stream.isExhausted() && input_stream.getPosition() < data_end) {
-      int chunk_label = input_stream.readInt();
-      int chunk_length = input_stream.readInt();
-
+      const int chunk_label = input_stream.readInt();
+      const uint32 chunk_length = static_cast<uint32>(input_stream.readInt());
       if (chunk_label == chunkNameToData("clm ")) {
+        if (chunk_length > kMaxClmBytes)
+          return "";
         MemoryBlock memory_block;
-        input_stream.readIntoMemoryBlock(memory_block, chunk_length);
+        input_stream.readIntoMemoryBlock(memory_block, static_cast<ssize_t>(chunk_length));
         return memory_block.toString();
       }
-
-      input_stream.setPosition(input_stream.getPosition() + chunk_length);
+      // Each chunk moves at least past its own header.
+      if (!input_stream.setPosition(input_stream.getPosition() + chunk_length))
+        return "";
     }
 
     return "";
@@ -12481,6 +12485,14 @@ void SynthEditor::initializePatch() {
   postPluginAnnouncement("Initialized patch", AccessibilityHandler::AnnouncementPriority::high);
 }
 
+namespace {
+  // A patch's bytes, for the default patch and its undo steps: only a regular
+  // file (a pipe would block the message thread) no larger than a container.
+  bool readPatchBytes(const File& file, MemoryBlock& data) {
+    return LoadSave::isRegularFile(file) && file.getSize() <= 0xFFFFFFFFll && file.loadFileAsData(data);
+  }
+}
+
 void SynthEditor::savePatchAsDefault() {
   const File destination = defaultPatchFile().withFileExtension(vital::kPresetExtension);
   // The default it replaces, so that undo can put it back (or take away a
@@ -12489,7 +12501,7 @@ void SynthEditor::savePatchAsDefault() {
   bool previous_read = true;
   if (destination.existsAsFile()) {
     MemoryBlock data;
-    previous_read = destination.loadFileAsData(data);
+    previous_read = readPatchBytes(destination, data);
     if (previous_read)
       previous = std::move(data);
   }
@@ -12501,7 +12513,7 @@ void SynthEditor::savePatchAsDefault() {
   }
   // A default that could not be read could not be put back: no step then.
   MemoryBlock saved;
-  if (previous_read && destination.loadFileAsData(saved))
+  if (previous_read && readPatchBytes(destination, saved))
     synth_.undoHistory().recordFileChange(destination, "save patch as default", std::move(previous), std::move(saved));
 
   refreshPresetList();
@@ -12525,7 +12537,7 @@ bool SynthEditor::chooseDefaultPatch(const File& preset, Component* returnTo) {
   const String name = preset.getFileNameWithoutExtension();
   MemoryBlock chosen;
   std::string text;
-  const bool readable = preset.loadFileAsData(chosen) && vital::multisample::container::readPresetText(preset, text) &&
+  const bool readable = readPatchBytes(preset, chosen) && vital::multisample::container::readPresetText(preset, text) &&
                         LoadSave::parseJsonText(text).is_object();
   if (!readable) {
     showWarningBox("Unable to choose the default patch", name + " is not a patch Atlas can open.", returnTo);
@@ -12537,7 +12549,7 @@ bool SynthEditor::chooseDefaultPatch(const File& preset, Component* returnTo) {
   bool previous_read = true;
   if (default_file.existsAsFile()) {
     MemoryBlock data;
-    previous_read = default_file.loadFileAsData(data);
+    previous_read = readPatchBytes(default_file, data);
     if (previous_read)
       previous = std::move(data);
   }
@@ -12562,7 +12574,7 @@ bool SynthEditor::resetDefaultPatch(Component* returnTo) {
     return true;
   // Read first, so that undo can write it back.
   MemoryBlock previous;
-  const bool previous_read = default_file.loadFileAsData(previous);
+  const bool previous_read = readPatchBytes(default_file, previous);
   const bool moved = trashFileForTesting() ? trashFileForTesting()(default_file) : default_file.moveToTrash();
   if (!moved || default_file.existsAsFile()) {
     showWarningBox("Unable to reset the default patch", "Atlas could not move the default patch to Trash.", returnTo);

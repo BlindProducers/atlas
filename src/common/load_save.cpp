@@ -1941,71 +1941,69 @@ json LoadSave::parseJsonText(const std::string& text, bool allow_exceptions) {
   return json::parse(text, nullptr, allow_exceptions);
 }
 
-namespace {
-  // Reads a regular file's bytes, at most max_bytes of them; false when it is
-  // anything else (a link to a device or pipe) or holds more. Off Windows the
-  // open file says what it is, so a link swapped in between changes nothing.
-  bool readRegularFile(const File& file, int64 max_bytes, std::string& text) {
-    static constexpr size_t kChunk = 64 * 1024;
-    text.clear();
-    if (max_bytes <= 0)
-      return false;
-    const size_t limit = static_cast<size_t>(max_bytes);
-    // One byte past the limit says the file is larger.
-    auto nextRead = [&] { return std::min(kChunk, limit + 1 - text.size()); };
+// Reads a regular file's bytes, at most max_bytes of them; false when it is
+// anything else (a link to a device or pipe) or holds more. Off Windows the
+// open file says what it is, so a link swapped in between changes nothing.
+bool LoadSave::readFileBytes(const File& file, int64 max_bytes, std::string& text) {
+  static constexpr size_t kChunk = 64 * 1024;
+  text.clear();
+  if (max_bytes <= 0)
+    return false;
+  const size_t limit = static_cast<size_t>(max_bytes);
+  // One byte past the limit says the file is larger.
+  auto nextRead = [&] { return std::min(kChunk, limit + 1 - text.size()); };
 #if JUCE_WINDOWS
-    std::error_code error;
-    if (!std::filesystem::is_regular_file(std::filesystem::path(file.getFullPathName().toWideCharPointer()), error))
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(std::filesystem::path(file.getFullPathName().toWideCharPointer()), error))
+    return false;
+  FileInputStream stream(file);
+  if (!stream.openedOk())
+    return false;
+  for (;;) {
+    const size_t used = text.size();
+    const size_t wanted = nextRead();
+    text.resize(used + wanted);
+    const int read = stream.read(text.data() + used, static_cast<int>(wanted));
+    text.resize(used + static_cast<size_t>(std::max(read, 0)));
+    if (read <= 0)
+      break;
+    if (text.size() > limit)
       return false;
-    FileInputStream stream(file);
-    if (!stream.openedOk())
-      return false;
-    for (;;) {
-      const size_t used = text.size();
-      const size_t wanted = nextRead();
-      text.resize(used + wanted);
-      const int read = stream.read(text.data() + used, static_cast<int>(wanted));
-      text.resize(used + static_cast<size_t>(std::max(read, 0)));
-      if (read <= 0)
-        break;
-      if (text.size() > limit)
-        return false;
-    }
-    return true;
-#else
-    const int descriptor = ::open(file.getFullPathName().toRawUTF8(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (descriptor < 0)
-      return false;
-    struct stat info {};
-    bool ok = ::fstat(descriptor, &info) == 0 && S_ISREG(info.st_mode);
-    if (ok)
-      text.reserve(std::min(static_cast<size_t>(std::max<off_t>(info.st_size, 0)), limit) + 1);
-    while (ok) {
-      const size_t used = text.size();
-      const size_t wanted = nextRead();
-      text.resize(used + wanted);
-      const ssize_t read = ::read(descriptor, text.data() + used, wanted);
-      if (read < 0 && errno == EINTR) {
-        text.resize(used);
-        continue;
-      }
-      text.resize(used + static_cast<size_t>(std::max<ssize_t>(read, 0)));
-      if (read < 0)
-        ok = false;
-      else if (read == 0)
-        break;
-      else if (text.size() > limit)
-        ok = false;
-    }
-    ::close(descriptor);
-    return ok;
-#endif
   }
+  return true;
+#else
+  const int descriptor = ::open(file.getFullPathName().toRawUTF8(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  if (descriptor < 0)
+    return false;
+  struct stat info {};
+  bool ok = ::fstat(descriptor, &info) == 0 && S_ISREG(info.st_mode);
+  if (ok)
+    text.reserve(std::min(static_cast<size_t>(std::max<off_t>(info.st_size, 0)), limit) + 1);
+  while (ok) {
+    const size_t used = text.size();
+    const size_t wanted = nextRead();
+    text.resize(used + wanted);
+    const ssize_t read = ::read(descriptor, text.data() + used, wanted);
+    if (read < 0 && errno == EINTR) {
+      text.resize(used);
+      continue;
+    }
+    text.resize(used + static_cast<size_t>(std::max<ssize_t>(read, 0)));
+    if (read < 0)
+      ok = false;
+    else if (read == 0)
+      break;
+    else if (text.size() > limit)
+      ok = false;
+  }
+  ::close(descriptor);
+  return ok;
+#endif
 }
 
 json LoadSave::readJsonFile(const File& file, int64 max_bytes, bool allow_exceptions) {
   std::string text;
-  if (!readRegularFile(file, max_bytes, text)) {
+  if (!readFileBytes(file, max_bytes, text)) {
     if (allow_exceptions)
       throw json::parse_error::create(101, 0, "JSON file missing, unreadable or too large");
     return json(json::value_t::discarded);
@@ -3215,18 +3213,16 @@ namespace {
            std::to_string(static_cast<unsigned long long>(info.st_ino));
 #endif
   }
+}
 
-  // A link to a device or pipe named like a preset would hand a reader
-  // endless or blocking data.
-  bool isRegularFile(const File& file) {
+bool LoadSave::isRegularFile(const File& file) {
 #if JUCE_WINDOWS
-    std::error_code error;
-    return std::filesystem::is_regular_file(std::filesystem::path(file.getFullPathName().toWideCharPointer()), error);
+  std::error_code error;
+  return std::filesystem::is_regular_file(std::filesystem::path(file.getFullPathName().toWideCharPointer()), error);
 #else
-    struct stat info {};
-    return ::stat(file.getFullPathName().toRawUTF8(), &info) == 0 && S_ISREG(info.st_mode);
+  struct stat info {};
+  return ::stat(file.getFullPathName().toRawUTF8(), &info) == 0 && S_ISREG(info.st_mode);
 #endif
-  }
 }
 
 bool LoadSave::FolderWalker::walk(const File& folder, const Options& options,

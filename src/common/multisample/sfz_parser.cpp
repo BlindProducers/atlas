@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sfz_parser.h"
 #include "multisample_container.h"
+#include "load_save.h"
 
 #include <algorithm>
 #include <array>
@@ -385,7 +386,8 @@ namespace multisample {
               result_.instrument->missing_files.push_back(path.toStdString());
             return;
           }
-          if ((depth > 0 && ++includes_ > kMaxIncludes) || !addText(file.getSize()))
+          const int64_t size = file.getSize();
+          if ((depth > 0 && ++includes_ > kMaxIncludes) || !addText(size))
             return fail();
 
           bool seen = false;
@@ -395,9 +397,16 @@ namespace multisample {
             result_.text_files.push_back(file);
 
           include_stack_.insert(path);
-          // Text that is not UTF-8 is read as Windows-1252, which can grow it.
-          const std::string text = file.loadFileAsString().toStdString();
-          if (addText(static_cast<int64_t>(text.size()) - file.getSize()))
+          // Read within the limit, whatever the file grew to since its size was
+          // counted. Text that is not UTF-8 is read as Windows-1252, which can
+          // grow it.
+          std::string bytes;
+          if (!LoadSave::readFileBytes(file, kMaxInstrumentTextBytes, bytes))
+            return fail();
+          const std::string text =
+              juce::MemoryInputStream(bytes.data(), bytes.size(), false).readEntireStreamAsString().toStdString();
+          bytes = {};
+          if (addText(static_cast<int64_t>(text.size()) - size))
             parseText(text, depth);
           include_stack_.erase(path);
         }

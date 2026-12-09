@@ -119,6 +119,12 @@ class LoadSave {
     // Anything else (a larger file, a link to a device or pipe, a folder, an
     // unreadable file) is refused the same way as invalid text.
     static json readJsonFile(const File& file, int64 max_bytes, bool allow_exceptions = false);
+    // A regular file's bytes, at most max_bytes of them; false for anything
+    // else (a link to a device or pipe) or a larger file.
+    static bool readFileBytes(const File& file, int64 max_bytes, std::string& bytes);
+    // False for a device, pipe or folder, or a link to one: a reader opening
+    // one would block or never reach the end.
+    static bool isRegularFile(const File& file);
     // Settings, favourites, LFO presets and instrument manifests.
     static constexpr int64 kMaxSettingsFileBytes = 16 * 1024 * 1024;
     // Files that may carry audio: wavetables, presets, FX presets, the preset index.

@@ -5,6 +5,7 @@
 // view of changes. Included into macro_modulation_tests.cpp.
 
 #include "load_save.h"
+#include "../src/common/multisample/decentsampler_parser.h"
 #include "json_scan.h"
 #include "wave_line_source.h"
 #include "wavetable_group.h"
@@ -463,20 +464,31 @@ namespace {
     // Links back into the library: an absolute one, a relative one to '.' as
     // an unpacked archive leaves, one to a parent folder and a chain through
     // another link. Two links reach Elsewhere, and a preset links to a device.
+    // Windows makes links only with Developer Mode or elevation, and has no
+    // /dev/zero, so there the check runs only when the folder links were made.
     auto relativeLink = [](const char* target, const File& link) {
       std::error_code error;
       std::filesystem::create_directory_symlink(target, link.getFullPathName().toStdString(), error);
       return !error;
     };
+    bool linked = library.createSymbolicLink(library.getChildFile("Loop A"), false) &&
+                  relativeLink(".", library.getChildFile("Loop B")) &&
+                  relativeLink("..", sub.getChildFile("Up")) &&
+                  library.getChildFile("Loop A").createSymbolicLink(sub.getChildFile("Chain"), false) &&
+                  elsewhere.createSymbolicLink(library.getChildFile("Linked"), false) &&
+                  elsewhere.createSymbolicLink(sub.getChildFile("Linked again"), false);
+#if !JUCE_WINDOWS
     std::error_code device_error;
     std::filesystem::create_symlink("/dev/zero", library.getChildFile("Zero.atp").getFullPathName().toStdString(),
                                     device_error);
-    const bool linked = library.createSymbolicLink(library.getChildFile("Loop A"), false) &&
-                        relativeLink(".", library.getChildFile("Loop B")) &&
-                        relativeLink("..", sub.getChildFile("Up")) &&
-                        library.getChildFile("Loop A").createSymbolicLink(sub.getChildFile("Chain"), false) &&
-                        elsewhere.createSymbolicLink(library.getChildFile("Linked"), false) &&
-                        elsewhere.createSymbolicLink(sub.getChildFile("Linked again"), false) && !device_error;
+    linked = linked && !device_error;
+#else
+    if (!linked) {
+      std::cout << "Skipped the folder link walk: this account can't make links\n";
+      root.deleteRecursively(false);
+      return;
+    }
+#endif
     Array<File> found;
     LoadSave::getAllFilesOfTypeInDirectories(found, "*.atp", { library });
     StringArray names;
@@ -547,6 +559,17 @@ namespace {
            fails(withType("0.3.0", -1)) && fails(withType("0.3.0", 2.5)),
            "unknown wavetable component types fail as JSON errors");
 
+    // The table loaded above stays as it was when the next load fails in a group.
+    bool refused = false;
+    try {
+      creator.jsonToState(withType("1.0.0", "No Such Source"), false);
+    }
+    catch (const json::exception&) {
+      refused = true;
+    }
+    expect(refused && creator.numGroups() == 1 && table.getName() == "Old",
+           "a wavetable that fails to load leaves the table as it was");
+
     std::string dots(200000, '.');
     expect(LoadSave::compareVersionStrings(dots, "1.0.0") < 0 &&
            LoadSave::compareVersionStrings("1.2.3", "1.2.10") < 0 &&
@@ -606,6 +629,48 @@ namespace {
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     expect(root != nullptr && root->getStringAttribute("b").length() == 300000 && seconds < 2.0,
            "XML full of '&' parses in linear time (" + std::to_string(seconds) + " s)");
+
+    // An entity named like an element stays text, which the limits count.
+    std::string entities = "<a>";
+    for (int i = 0; i < 10000; ++i)
+      entities += "&<b/>;";
+    XmlDocument entity_document(String(entities + "</a>"));
+    entity_document.setParseLimits(16, 16, 16);
+    const auto entity_root = entity_document.getDocumentElement();
+    expect(entity_root == nullptr || entity_root->getNumChildElements() <= 16,
+           "entities never become elements past the parse limits");
+  }
+
+  // A crafted DecentSampler preset: one element with 200,000 attributes
+  // (read by index, each lookup walked the list from its start), and a
+  // megabyte value every sample inherits. It parses in moments, and a parse
+  // whose load was cancelled stops.
+  void testDecentSamplerParseStopsPromptly() {
+    std::string text = "<DecentSampler><groups releaseTriggerDecay=\"" + std::string(1 << 20, '0') + "\"";
+    for (int i = 0; i < 200000; ++i)
+      text += " a" + std::to_string(i) + "=\"1\"";
+    text += "><group locc1=\"0\" hicc1=\"127\">";
+    for (int i = 0; i < 2000; ++i)
+      text += "<sample path=\"a.wav\"/>";
+    text += "</group></groups></DecentSampler>";
+    const File folder = File::getSpecialLocation(File::tempDirectory)
+                            .getNonexistentChildFile("atlas-crafted", {}, false);
+    folder.createDirectory();
+    folder.getChildFile("a.wav").create();
+    const File preset = folder.getChildFile("Crafted.dspreset");
+    using vital::multisample::DecentSamplerParser;
+    const auto start = std::chrono::steady_clock::now();
+    const auto parsed = DecentSamplerParser::parseText(text, preset);
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    expect(parsed.error.empty() && seconds < 3.0,
+           "a crafted DecentSampler preset parses in moments (" + std::to_string(seconds) + " s, '" +
+               parsed.error + "')");
+
+    vital::multisample::SfzParser::Options options;
+    options.cancelled = [] { return true; };
+    expect(DecentSamplerParser::parseText(text, preset, options).error == vital::multisample::kCancelledError,
+           "a cancelled DecentSampler parse stops");
+    folder.deleteRecursively();
   }
 
   int runReleaseHardeningTests() {
@@ -623,6 +688,7 @@ namespace {
     testLibraryScanSkipsLinkCycles();
     testDamagedWavetablesAreRefused();
     testUntrustedXmlIsParsedWithinLimits();
+    testDecentSamplerParseStopsPromptly();
     if (failures == 0)
       std::cout << "Atlas release hardening tests passed\n";
     return failures == 0 ? 0 : 1;

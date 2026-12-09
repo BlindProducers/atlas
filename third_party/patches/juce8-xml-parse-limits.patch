@@ -1,14 +1,17 @@
 diff --git a/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp b/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp
-index ce472b5..1b476c4 100644
+index ce472b5..fb6ab04 100644
 --- a/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp
 +++ b/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp
-@@ -949,6 +949,16 @@ namespace WavFileHelpers
+@@ -949,6 +949,19 @@ namespace WavFileHelpers
          }
      };
  
 +    //==============================================================================
 +    // Atlas: chunk text comes from the file, so its XML is parsed with limits;
-+    // unbounded nesting would overflow the stack.
++    // unbounded nesting would overflow the stack. Real metadata is a few KB,
++    // so a larger chunk is skipped unread.
++    constexpr uint32 maxXmlChunkBytes = 1024 * 1024;
++
 +    static std::unique_ptr<XmlElement> parseChunkXml (const String& source)
 +    {
 +        XmlDocument document (source);
@@ -19,7 +22,7 @@ index ce472b5..1b476c4 100644
      //==============================================================================
      namespace IXMLChunk
      {
-@@ -1041,7 +1051,7 @@ namespace WavFileHelpers
+@@ -1041,7 +1054,7 @@ namespace WavFileHelpers
  
          static void addToMetadata (StringMap& destValues, const String& source)
          {
@@ -28,7 +31,7 @@ index ce472b5..1b476c4 100644
              {
                  if (xml->hasTagName ("BWFXML"))
                  {
-@@ -1105,7 +1115,7 @@ namespace WavFileHelpers
+@@ -1105,7 +1118,7 @@ namespace WavFileHelpers
      {
          static void addToMetadata (StringMap& destValues, const String& source)
          {
@@ -37,8 +40,24 @@ index ce472b5..1b476c4 100644
              {
                  if (xml->hasTagName ("ebucore:ebuCoreMain"))
                  {
+@@ -1376,13 +1389,13 @@ public:
+                     input->read (cue, (int) length);
+                     cue->copyTo (dict, (int) length);
+                 }
+-                else if (chunkType == chunkName ("axml"))
++                else if (chunkType == chunkName ("axml") && length <= maxXmlChunkBytes)
+                 {
+                     MemoryBlock axml;
+                     input->readIntoMemoryBlock (axml, (ssize_t) length);
+                     AXMLChunk::addToMetadata (dict, axml.toString());
+                 }
+-                else if (chunkType == chunkName ("iXML"))
++                else if (chunkType == chunkName ("iXML") && length <= maxXmlChunkBytes)
+                 {
+                     MemoryBlock ixml;
+                     input->readIntoMemoryBlock (ixml, (ssize_t) length);
 diff --git a/modules/juce_core/xml/juce_XmlDocument.cpp b/modules/juce_core/xml/juce_XmlDocument.cpp
-index 4d40e0b..bc927a9 100644
+index 4d40e0b..16626b3 100644
 --- a/modules/juce_core/xml/juce_XmlDocument.cpp
 +++ b/modules/juce_core/xml/juce_XmlDocument.cpp
 @@ -80,6 +80,28 @@ void XmlDocument::setEmptyTextElementsIgnored (bool shouldBeIgnored) noexcept
@@ -196,10 +215,11 @@ index 4d40e0b..bc927a9 100644
                          childAppender.append (XmlElement::createTextElement (String (inputStart, input)));
                          input += 3;
                          break;
-@@ -608,6 +658,15 @@ void XmlDocument::readChildElements (XmlElement& parent)
+@@ -608,7 +658,18 @@ void XmlDocument::readChildElements (XmlElement& parent)
                      String entity;
                      readEntity (entity);
  
+-                    if (entity.startsWithChar ('<') && entity [1] != 0)
 +                    // Atlas: an entity with no ';' after it ends the text, and
 +                    // with it the document. Going on would search the rest of
 +                    // the text again for every '&' left in it.
@@ -209,10 +229,13 @@ index 4d40e0b..bc927a9 100644
 +                        return;
 +                    }
 +
-                     if (entity.startsWithChar ('<') && entity [1] != 0)
++                    // Atlas: with limits an entity is text, never elements, which
++                    // the limits would not count.
++                    if (! limited && entity.startsWithChar ('<') && entity [1] != 0)
                      {
                          auto oldInput = input;
-@@ -659,7 +718,12 @@ void XmlDocument::readChildElements (XmlElement& parent)
+                         auto oldOutOfData = outOfData;
+@@ -659,7 +720,12 @@ void XmlDocument::readChildElements (XmlElement& parent)
              }
  
              if (contentShouldBeUsed)
@@ -225,7 +248,7 @@ index 4d40e0b..bc927a9 100644
          }
      }
  }
-@@ -718,7 +782,9 @@ void XmlDocument::readEntity (String& result)
+@@ -718,7 +784,9 @@ void XmlDocument::readEntity (String& result)
                  ++input;
              }
  
@@ -236,7 +259,7 @@ index 4d40e0b..bc927a9 100644
          }
          else if (input[0] >= '0' && input[0] <= '9')
          {
-@@ -747,7 +813,8 @@ void XmlDocument::readEntity (String& result)
+@@ -747,7 +815,8 @@ void XmlDocument::readEntity (String& result)
                  ++input;
              }
  
@@ -246,7 +269,7 @@ index 4d40e0b..bc927a9 100644
          }
          else
          {
-@@ -761,6 +828,31 @@ void XmlDocument::readEntity (String& result)
+@@ -761,6 +830,31 @@ void XmlDocument::readEntity (String& result)
      else
      {
          auto entityNameStart = input;

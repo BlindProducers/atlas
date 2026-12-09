@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <optional>
 #include <map>
 #include <mutex>
 #include <set>
@@ -557,9 +558,30 @@ namespace {
 
   // Files every bank-shaped folder at the top of the Atlas folder into Third
   // Party, or Community when its archive was downloaded from there.
+  // The end of Migration.txt, where a scan's logged problems are: the log
+  // only grows, and a pipe or device in its place would block the scan.
+  juce::String recentMigrationLog(const juce::File& data_directory) {
+    constexpr juce::int64 kTailBytes = 1 << 20;
+    const juce::File log = migrationLogFile(data_directory);
+    if (!LoadSave::isRegularFile(log))
+      return {};
+    juce::FileInputStream stream(log);
+    if (!stream.openedOk())
+      return {};
+    stream.setPosition(std::max<juce::int64>(0, stream.getTotalLength() - kTailBytes));
+    juce::MemoryBlock tail;
+    stream.readIntoMemoryBlock(tail, kTailBytes);
+    return tail.toString();
+  }
+
   void moveStrayBanks(const juce::File& data_directory, std::vector<Move>& moves, juce::StringArray& lines,
                       juce::StringArray& problems) {
-    juce::String logged;
+    std::optional<juce::String> logged;
+    auto alreadyLogged = [&](const juce::String& problem) {
+      if (!logged)
+        logged = recentMigrationLog(data_directory);
+      return logged->contains("Problem: " + problem);
+    };
     for (const auto& folder : contentOf(data_directory, juce::File::findDirectories)) {
       Library library;
       if (libraryFromName(folder.getFileName(), library) || !hasKindFolders(folder))
@@ -568,9 +590,7 @@ namespace {
       // its files would leave the folder it leads to. Said once.
       if (folder.isSymbolicLink()) {
         const juce::String problem = "Left the folder link " + folder.getFullPathName() + " where it is";
-        if (logged.isEmpty())
-          logged = migrationLogFile(data_directory).loadFileAsString();
-        if (!logged.contains("Problem: " + problem))
+        if (!alreadyLogged(problem))
           problems.add(problem);
         continue;
       }
@@ -585,10 +605,8 @@ namespace {
         // A folder left with only what cannot move (a link where its
         // target's name is taken) comes back at every scan: its problems
         // are logged once.
-        if (logged.isEmpty())
-          logged = migrationLogFile(data_directory).loadFileAsString();
         for (const auto& problem : folder_problems) {
-          if (!logged.contains("Problem: " + problem))
+          if (!alreadyLogged(problem))
             problems.add(problem);
         }
         continue;

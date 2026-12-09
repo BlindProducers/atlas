@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "multisample_loader.h"
+#include "load_save.h"
 
 #include <algorithm>
 #include <array>
@@ -446,13 +447,14 @@ namespace multisample {
             over_budget = true;
             return;
           }
-          juce::MemoryBlock bytes;
-          if (job.file.loadFileAsData(bytes)) {
-            data = decodeSample(bytes.getData(), bytes.getSize(), error);
+          // Read within what was reserved, whatever the file grew to since.
+          std::string bytes;
+          if (LoadSave::readFileBytes(job.file, std::max<int64_t>(1, static_cast<int64_t>(reservation.bytes)), bytes)) {
+            data = decodeSample(bytes.data(), bytes.size(), error);
             if (data != nullptr) {
-              job.size = static_cast<int64_t>(bytes.getSize());
+              job.size = static_cast<int64_t>(bytes.size());
               job.modified = job.file.getLastModificationTime();
-              job.crc = crc32(bytes.getData(), bytes.getSize());
+              job.crc = crc32(bytes.data(), bytes.size());
               job.read = true;
             }
           }
@@ -583,15 +585,14 @@ namespace multisample {
       const juce::File root = commonRoot(relative_files);
 
       for (const juce::File& file : parsed.text_files) {
-        if (!file.existsAsFile())
+        std::string bytes;
+        if (!LoadSave::readFileBytes(file, kMaxInstrumentTextBytes, bytes))
           continue;
-        juce::MemoryBlock bytes;
-        file.loadFileAsData(bytes);
         FileInfo info;
         info.file = file;
         info.relative = relativeTo(file, root);
-        info.size = static_cast<int64_t>(bytes.getSize());
-        info.crc = crc32(bytes.getData(), bytes.getSize());
+        info.size = static_cast<int64_t>(bytes.size());
+        info.crc = crc32(bytes.data(), bytes.size());
         info.text = true;
         result->files.push_back(info);
       }

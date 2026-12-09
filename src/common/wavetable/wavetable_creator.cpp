@@ -655,33 +655,26 @@ void WavetableCreator::jsonToState(json data, bool render_table) {
     return;
   }
 
-  // Convert first: a state that fails to convert leaves the table as it was.
+  // Everything is read before anything changes: a state that fails to load
+  // leaves the table, its name and its groups as they were.
   data = updateJson(data);
-  clear();
+  const std::string name = data.count("name") ? data["name"].get<std::string>() : std::string();
+  const std::string author = data.count("author") ? data["author"].get<std::string>() : std::string();
+  const bool remove_all_dc = data.count("remove_all_dc") ? data["remove_all_dc"].get<bool>() : true;
+  const bool full_normalize = data.count("full_normalize") ? data["full_normalize"].get<bool>() : false;
 
-  std::string name = "";
-  if (data.count("name"))
-    name = data["name"].get<std::string>();
-  wavetable_->setName(name);
-
-  std::string author = "";
-  if (data.count("author"))
-    author = data["author"].get<std::string>();
-  wavetable_->setAuthor(author);
-
-  if (data.count("remove_all_dc"))
-    remove_all_dc_ = data["remove_all_dc"];
-  if (data.count("full_normalize"))
-    full_normalize_ = data["full_normalize"];
-  else
-    full_normalize_ = false;
-
-  json json_groups = data["groups"];
-  for (const json& json_group : json_groups) {
-    auto new_group = std::make_unique<WavetableGroup>();
-    new_group->jsonToState(json_group);
-    addGroup(new_group.release());
+  std::vector<std::unique_ptr<WavetableGroup>> groups;
+  for (const json& json_group : data["groups"]) {
+    auto group = std::make_unique<WavetableGroup>();
+    group->jsonToState(json_group);
+    groups.push_back(std::move(group));
   }
+
+  groups_ = std::move(groups);
+  wavetable_->setName(name);
+  wavetable_->setAuthor(author);
+  remove_all_dc_ = remove_all_dc;
+  full_normalize_ = full_normalize;
 
   if (render_table)
     render();

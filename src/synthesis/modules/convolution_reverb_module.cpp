@@ -17,7 +17,7 @@
 #include "convolution_reverb_module.h"
 
 #include "futils.h"
-#include "json_scan.h"
+#include "load_save.h"
 #include "poly_utils.h"
 #include "synth_constants.h"
 
@@ -555,27 +555,16 @@ namespace vital {
     std::shared_ptr<IrData> ir;
     try {
       if (file.getFileExtension().toLowerCase() == String(".") + String(vital::kIrExtension)) {
-        json data;
-        {
-          // The bytes go to the parser as they are: a juce::String in between
-          // would hold several more copies, and JUCE writes each invalid
-          // UTF-8 byte as three. They are freed before the IR is decoded.
-          juce::FileInputStream stream(file);
-          const juce::int64 size = stream.openedOk() ? stream.getTotalLength() : 0;
-          if (size <= 0 || size > kMaxIrFileBytes) return nullptr;
-          std::string text(static_cast<size_t>(size), '\0');
-          if (stream.read(text.data(), static_cast<int>(size)) != static_cast<int>(size)) return nullptr;
-          // IR packs come from shared banks: text nested too deeply would
-          // overflow a thread's stack in the parser.
-          if (!atlas::json_scan::depthWithinLimit(text))
-            return nullptr;
-          data = json::parse(text, nullptr, false);
-        }
+        // IR packs come from shared banks: only a regular file within the
+        // size limit is read, and text nested too deeply is refused before it
+        // overflows a thread's stack in the parser.
+        const json data = LoadSave::readJsonFile(file, kMaxIrFileBytes);
         if (data.is_discarded())
           return nullptr;
         ir = irFromJson(data);
       }
-      else ir = irFromAudioFile(file);
+      else if (LoadSave::isRegularFile(file))
+        ir = irFromAudioFile(file);
     }
     catch (const std::exception&) { return nullptr; }
     return ir;

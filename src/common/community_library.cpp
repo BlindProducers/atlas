@@ -639,7 +639,7 @@ namespace {
     const juce::File record = downloadRecordFile(data_directory);
     if (!record.existsAsFile())
       return json::object();
-    json records = LoadSave::parseJsonText(record.loadFileAsString().toStdString());
+    json records = LoadSave::readJsonFile(record, LoadSave::kMaxSettingsFileBytes);
     return records.is_object() ? records : json::object();
   }
 }

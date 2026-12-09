@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "decentsampler_parser.h"
+#include "load_save.h"
 
 #include <algorithm>
 #include <cctype>
@@ -30,6 +31,8 @@ namespace multisample {
     constexpr int kMaxXmlDepth = 64;
     constexpr int kMaxXmlElements = 1 << 17;
     constexpr int kMaxXmlAttributes = 1 << 19;
+    // How often the parse asks whether it was cancelled.
+    constexpr unsigned kCancelCheckInterval = 256;
 
     // Attribute names lowercased, values trimmed.
     using Attributes = std::map<std::string, std::string>;
@@ -48,10 +51,9 @@ namespace multisample {
 
     Attributes attributesOf(const juce::XmlElement& element) {
       Attributes attributes;
-      for (int i = 0; i < element.getNumAttributes(); ++i) {
-        attributes[lower(element.getAttributeName(i).toStdString())] =
-            element.getAttributeValue(i).trim().toStdString();
-      }
+      // Once along the list: reading by index walks it from the start each time.
+      for (const auto& attribute : element.getAttributeIterator())
+        attributes[lower(attribute.name.toString().toStdString())] = attribute.value.trim().toStdString();
       // The envelope's stages have a second spelling, which wins where an
       // element has both.
       static const std::pair<const char*, const char*> kEnvelopeSpellings[] = {
@@ -196,11 +198,10 @@ namespace multisample {
               result_.error = "Cannot open " + main_file_.getFullPathName().toStdString();
               return std::move(result_);
             }
-            if (main_file_.getSize() > kMaxPresetBytes) {
+            if (!LoadSave::readFileBytes(main_file_, kMaxPresetBytes, contents)) {
               result_.error = kTooLargeError;
               return std::move(result_);
             }
-            contents = main_file_.loadFileAsString().toStdString();
           }
           result_.text_files.push_back(main_file_);
           if (static_cast<int64_t>(contents.size()) > kMaxPresetBytes) {
@@ -231,6 +232,8 @@ namespace multisample {
           }
 
           readGroups(*groups);
+          if (!result_.error.empty())
+            return std::move(result_);
           size_t num_samples = 0;
           for (const Group& group : groups_list_) {
             num_samples += group.samples.size();
@@ -243,6 +246,8 @@ namespace multisample {
           }
           readTags(root->getChildByName("tags"));
           applyControls(root->getChildByName("ui"));
+          if (!result_.error.empty())
+            return std::move(result_);
           for (const auto* child : root->getChildIterator()) {
             const std::string name = lower(child->getTagName().toStdString());
             if (name != "groups" && name != "tags" && name != "ui")
@@ -275,12 +280,22 @@ namespace multisample {
       private:
         // Counts work against kMaxParseWork; false, with the error set, past it.
         bool spend(size_t units) {
+          if (stopped())
+            return false;
           work_ += units;
           if (work_ <= kMaxParseWork)
             return true;
-          if (result_.error.empty())
-            result_.error = kTooLargeError;
+          result_.error = kTooLargeError;
           return false;
+        }
+
+        // Fails the parse once its options say it was cancelled; every loop
+        // that grows with the preset asks.
+        bool stopped() {
+          if (result_.error.empty() && options_.cancelled && ++cancel_checks_ % kCancelCheckInterval == 0 &&
+              options_.cancelled())
+            result_.error = kCancelledError;
+          return !result_.error.empty();
         }
 
         // A tag list read for each sample or binding, which may repeat one long list.
@@ -301,6 +316,8 @@ namespace multisample {
           groups_ = attributesOf(groups);
           tally(groups_);
           for (const auto* child : groups.getChildIterator()) {
+            if (stopped())
+              return;
             if (!child->hasTagName("group")) {
               ignored_elements_.insert(lower(child->getTagName().toStdString()));
               continue;
@@ -311,6 +328,8 @@ namespace multisample {
             if (const std::string* tags = find(group.attributes, "tags"))
               group.tags = tagList(*tags);
             for (const auto* item : child->getChildIterator()) {
+              if (stopped())
+                return;
               if (item->hasTagName("sample")) {
                 group.samples.push_back(attributesOf(*item));
                 tally(group.samples.back());
@@ -328,6 +347,8 @@ namespace multisample {
           if (tags == nullptr)
             return;
           for (const auto* tag : tags->getChildWithTagNameIterator("tag")) {
+            if (stopped())
+              return;
             const Attributes attributes = attributesOf(*tag);
             const std::string* name = find(attributes, "name");
             if (name == nullptr)
@@ -356,6 +377,8 @@ namespace multisample {
           for (const auto* tab : ui->getChildWithTagNameIterator("tab")) {
             std::vector<PlacedLabel> labels;
             for (const auto* label : tab->getChildWithTagNameIterator("label")) {
+              if (stopped())
+                return;
               if (!placed(*label))
                 continue;
               std::string text = labelText(*label);
@@ -367,6 +390,8 @@ namespace multisample {
             }
             const juce::XmlElement* previous = nullptr;
             for (const auto* element : tab->getChildIterator()) {
+              if (stopped())
+                return;
               const juce::XmlElement* before = previous;
               previous = element;
               const std::string kind = lower(element->getTagName().toStdString());
@@ -395,6 +420,8 @@ namespace multisample {
                                                                ? toNumber(*find(attributes, "value")) : control.minimum);
                 control.value = user_set ? knobValue(control, chosen->second) : control.default_value;
                 for (const auto* binding : element->getChildWithTagNameIterator("binding")) {
+                  if (stopped())
+                    return;
                   const Attributes binding_attributes = attributesOf(*binding);
                   audible = audible || applies(binding_attributes);
                   fire(binding_attributes, control.value, control.minimum, control.maximum, user_set);
@@ -407,14 +434,19 @@ namespace multisample {
                 const char* item_tag = menu ? "option" : "state";
                 std::vector<const juce::XmlElement*> items;
                 for (const auto* item : element->getChildWithTagNameIterator(item_tag)) {
+                  if (stopped())
+                    return;
                   items.push_back(item);
                   const Attributes item_attributes = attributesOf(*item);
                   const std::string* name = find(item_attributes, "name");
                   control.choices.push_back(name && !name->empty() ? *name
                                                                    : (menu ? "Option " : "State ") +
                                                                      std::to_string(control.choices.size() + 1));
-                  for (const auto* binding : item->getChildWithTagNameIterator("binding"))
+                  for (const auto* binding : item->getChildWithTagNameIterator("binding")) {
+                    if (stopped())
+                      return;
                     audible = audible || applies(attributesOf(*binding));
+                  }
                 }
                 const int first = menu ? 1 : 0;
                 const int last = first + std::max(0, static_cast<int>(items.size()) - 1);
@@ -750,6 +782,8 @@ namespace multisample {
           std::set<std::string> silencing;
           for (const Group& group : groups_list_) {
             for (const Attributes& sample : group.samples) {
+              if (stopped())
+                return;
               if (const std::string* list = inherited(group, sample, "silencedbytags")) {
                 for (const std::string& tag : inheritedTagList(*list))
                   silencing.insert(tag);
@@ -779,12 +813,17 @@ namespace multisample {
           int other_loop_modes = 0;
           int crossfades = 0;
           for (const Group& group : groups_list_) {
+            if (stopped())
+              return;
             oscillators += group.oscillators;
             const std::string* enabled = own(group.overrides, group.attributes, { "enabled" });
             if (enabled != nullptr && !toBool(*enabled)) {
               // A control may enable the group later: its samples are still stored.
-              for (const Attributes& sample : group.samples)
+              for (const Attributes& sample : group.samples) {
+                if (stopped())
+                  return;
                 noteSample(sample);
+              }
               continue;
             }
             const std::string* group_volume = own({}, group.attributes, { "groupvolume", "volume" });
@@ -806,6 +845,10 @@ namespace multisample {
               if (silencing.count(tag) && group_choke_tags++ == 0)
                 group_choke_tag = &tag;
             }
+            // The group's CC ranges and CC trigger, read once: a group may
+            // hold any number of attributes.
+            Region group_cc;
+            applyCcAttributes(group_cc, group.attributes);
 
             // A round robin without seqLength runs over the positions of the
             // group's samples that share some of its keys and velocities. That
@@ -840,6 +883,8 @@ namespace multisample {
             };
 
             for (size_t index = 0; index < group.samples.size(); ++index) {
+              if (stopped())
+                return;
               const Attributes& sample = group.samples[index];
               const std::string* path = find(sample, "path");
               if (path == nullptr || path->empty()) {
@@ -960,7 +1005,7 @@ namespace multisample {
 
               // "3dB" falls 3 dB per second held; a linear value is the share lost per second.
               if (const std::string* decay = inherited(group, sample, "releasetriggerdecay")) {
-                const juce::String text = juce::String(*decay).trim();
+                const juce::String text = juce::String(numberHead(*decay)).trim();
                 if (text.endsWithIgnoreCase("db"))
                   region.rt_decay = std::fabs(static_cast<float>(text.dropLastCharacters(2).trim().getDoubleValue()));
                 else {
@@ -969,7 +1014,13 @@ namespace multisample {
                 }
               }
 
-              applyCcAttributes(region, group.attributes);
+              region.cc_gates = group_cc.cc_gates;
+              if (group_cc.trigger == Trigger::kCc) {
+                region.trigger = Trigger::kCc;
+                region.on_cc = group_cc.on_cc;
+                region.on_low = group_cc.on_low;
+                region.on_high = group_cc.on_high;
+              }
               applyCcAttributes(region, sample);
 
               // seqMode defaults to "always", which plays every matching zone.
@@ -1137,6 +1188,7 @@ namespace multisample {
         RefusedPaths refused_;
         size_t group_tag_count_ = 0;
         size_t work_ = 0;
+        unsigned cancel_checks_ = 0;
         std::map<const std::string*, std::vector<std::string>> inherited_tag_lists_;
 
         Attributes groups_;
