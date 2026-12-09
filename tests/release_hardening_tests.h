@@ -869,6 +869,22 @@ namespace {
     expect(dense_read && contents.messages.size() == 100000 && !contents.cut && seconds < 0.5,
            "a MIDI file of 100,000 notes and 11,500 tempos reads in moments (" + std::to_string(seconds) + " s)");
 
+    // 2,000 controller values before the first note: the note and the last value play.
+    std::string lead_in;
+    for (int i = 0; i < 2000; ++i) {
+      variable(lead_in, 1);
+      lead_in += std::string("\xb0\x01", 2) + static_cast<char>(i % 128);
+    }
+    note(lead_in, 1, 100);
+    const std::string ramp = midiFile({ lead_in });
+    MidiMessageSequence played;
+    double played_seconds = 0.0;
+    expect(readMidiFileContents(ramp.data(), ramp.size(), 60.0, 1.0, contents) &&
+               atlas::preview::playedEvents(contents, 0, played, played_seconds) && played.getNumEvents() == 3 &&
+               played.getEventPointer(0)->message.getControllerValue() == 1999 % 128 &&
+               played.getEventPointer(1)->message.isNoteOn(),
+           "a MIDI file with 2,000 controller events before its first note keeps the note");
+
     // One note in each of 100,000 tracks, after 200,000 tempo events.
     std::vector<std::string> many_tracks(1);
     for (int i = 0; i < 200000; ++i)

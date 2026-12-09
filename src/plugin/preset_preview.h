@@ -41,6 +41,15 @@ namespace atlas::preview {
   bool readMidiFileContents(const void* data, size_t size, double max_seconds, double scale_without_tempo,
                             MidiFileContents& contents);
 
+  // What the preview plays of `contents`: notes moved by `transpose`
+  // semitones (those leaving the MIDI range left out), controllers, pitch
+  // wheel and pressure, timed from the first note on, into `events`, with
+  // its length in `seconds`. Before the first note only each controller's
+  // last value counts; a note still on at the end ends there. False when
+  // there is no note.
+  bool playedEvents(const MidiFileContents& contents, int transpose, juce::MidiMessageSequence& events,
+                    double& seconds);
+
   class Renderer {
     public:
       // On the message thread, where loading a patch builds its oscillators

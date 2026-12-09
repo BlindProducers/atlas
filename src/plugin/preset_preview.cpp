@@ -296,6 +296,109 @@ bool readMidiFileContents(const void* bytes, size_t size, double max_seconds, do
   return true;
 }
 
+bool playedEvents(const MidiFileContents& contents, int transpose, juce::MidiMessageSequence& events,
+                  double& seconds) {
+  std::vector<juce::MidiMessage> messages;
+  for (juce::MidiMessage message : contents.messages) {
+    if (message.isNoteOnOrOff() || message.isAftertouch()) {
+      const int note = message.getNoteNumber() + transpose;
+      if (!juce::isPositiveAndBelow(note, 128))
+        continue;
+      message.setNoteNumber(note);
+    }
+    else if (!message.isController() && !message.isPitchWheel() && !message.isChannelPressure()) {
+      continue;
+    }
+    messages.push_back(message);
+  }
+  const auto first_note = std::find_if(messages.begin(), messages.end(),
+                                       [](const juce::MidiMessage& message) { return message.isNoteOn(); });
+  if (first_note == messages.end())
+    return false;
+
+  // Before the first note, only the last value of each controller and each
+  // channel's last pitch wheel and pressure count: at most 16 x 130 events,
+  // all played as the first note starts.
+  static constexpr int kLeadInSlots = 130;
+  std::vector<bool> taken(16 * kLeadInSlots, false);
+  std::vector<juce::MidiMessage> lead_in;
+  for (auto message = first_note; message != messages.begin();) {
+    --message;
+    int slot = kLeadInSlots;
+    if (message->isController())
+      slot = message->getControllerNumber();
+    else if (message->isPitchWheel())
+      slot = 128;
+    else if (message->isChannelPressure())
+      slot = 129;
+    // Note offs and key pressure do nothing before a note.
+    const int channel = message->getChannel();
+    if (slot == kLeadInSlots || !juce::isPositiveAndNotGreaterThan(channel, 16))
+      continue;
+    const size_t index = static_cast<size_t>((channel - 1) * kLeadInSlots + slot);
+    if (!taken[index]) {
+      taken[index] = true;
+      lead_in.push_back(*message);
+    }
+  }
+
+  const double start = first_note->getTimeStamp();
+  std::set<std::pair<int, int>> sounding;   // channel and note
+  std::set<int> sustained;                  // channels with the sustain pedal down
+  // render() places each event in its block's buffer by a search of the
+  // ones before it, so a block keeps at most this many controller, pitch
+  // wheel and pressure events, and this many notes: every key of all 16
+  // channels pressed and released twice in 11.6 ms, which no file does.
+  static constexpr int kMaxOtherEventsPerBlock = 1024;
+  static constexpr int kMaxNotesPerBlock = 8192;
+  juce::int64 block = -1;
+  int block_others = 0;
+  int block_notes = 0;
+  seconds = 0.0;
+  // Adds `message`; false once the preview's length is reached.
+  auto add = [&](juce::MidiMessage message, bool capped) {
+    const double at = std::max(0.0, message.getTimeStamp() - start);
+    if (at >= kMaxMidiSeconds) {
+      seconds = kMaxMidiSeconds;
+      return false;
+    }
+    if (capped) {
+      const juce::int64 message_block = std::llround(at * kSampleRate) / kBlockSamples;
+      if (message_block != block) {
+        block = message_block;
+        block_others = 0;
+        block_notes = 0;
+      }
+      if (message.isNoteOnOrOff() ? ++block_notes > kMaxNotesPerBlock : ++block_others > kMaxOtherEventsPerBlock)
+        return true;
+    }
+    const int channel = message.getChannel();
+    if (message.isNoteOn())
+      sounding.insert({ channel, message.getNoteNumber() });
+    else if (message.isNoteOff())
+      sounding.erase({ channel, message.getNoteNumber() });
+    else if (message.isSustainPedalOn())
+      sustained.insert(channel);
+    else if (message.isSustainPedalOff())
+      sustained.erase(channel);
+    message.setTimeStamp(at);
+    events.addEvent(message);
+    seconds = std::max(seconds, at);
+    return true;
+  };
+  for (auto message = lead_in.rbegin(); message != lead_in.rend(); ++message)
+    add(*message, false);
+  for (auto message = first_note; message != messages.end() && add(*message, true); ++message) {
+  }
+  if (contents.cut)
+    seconds = kMaxMidiSeconds;
+  for (const auto& [channel, note] : sounding)
+    events.addEvent(juce::MidiMessage::noteOff(channel, note).withTimeStamp(seconds));
+  for (int channel : sustained)
+    events.addEvent(juce::MidiMessage::controllerEvent(channel, 64, 0).withTimeStamp(seconds));
+  return true;
+}
+
 // The notes and controllers of `file`, from its first note on and for at most
 // kMaxMidiSeconds, each note still on at the end ended there.
 juce::String Renderer::readMidiFile(const juce::File& file, int transpose, double patch_bpm, double& bpm) {
@@ -315,66 +418,7 @@ juce::String Renderer::readMidiFile(const juce::File& file, int transpose, doubl
   bytes = {};
   bpm = contents.seconds_per_quarter > 0.0 ? 60.0 / contents.seconds_per_quarter : patch_bpm;
 
-  std::vector<juce::MidiMessage> messages;
-  for (juce::MidiMessage message : contents.messages) {
-    if (message.isNoteOnOrOff() || message.isAftertouch()) {
-      const int note = message.getNoteNumber() + transpose;
-      if (!juce::isPositiveAndBelow(note, 128))
-        continue;
-      message.setNoteNumber(note);
-    }
-    else if (!message.isController() && !message.isPitchWheel() && !message.isChannelPressure()) {
-      continue;
-    }
-    messages.push_back(message);
-  }
-  const auto first_note = std::find_if(messages.begin(), messages.end(),
-                                       [](const juce::MidiMessage& message) { return message.isNoteOn(); });
-  if (first_note == messages.end())
-    return name + " has no notes";
-
-  const double start = first_note->getTimeStamp();
-  std::set<std::pair<int, int>> sounding;   // channel and note
-  std::set<int> sustained;                  // channels with the sustain pedal down
-  // render() places each event in its block's buffer by a search of the
-  // ones before it: a block keeps no more events than real music puts in it.
-  static constexpr int kMaxEventsPerBlock = 1024;
-  juce::int64 block = -1;
-  int block_events = 0;
-  seconds_ = 0.0;
-  for (auto message : messages) {
-    const double at = std::max(0.0, message.getTimeStamp() - start);
-    if (at >= kMaxMidiSeconds) {
-      seconds_ = kMaxMidiSeconds;
-      break;
-    }
-    const juce::int64 message_block = std::llround(at * kSampleRate) / kBlockSamples;
-    if (message_block != block) {
-      block = message_block;
-      block_events = 0;
-    }
-    if (++block_events > kMaxEventsPerBlock)
-      continue;
-    const int channel = message.getChannel();
-    if (message.isNoteOn())
-      sounding.insert({ channel, message.getNoteNumber() });
-    else if (message.isNoteOff())
-      sounding.erase({ channel, message.getNoteNumber() });
-    else if (message.isSustainPedalOn())
-      sustained.insert(channel);
-    else if (message.isSustainPedalOff())
-      sustained.erase(channel);
-    message.setTimeStamp(at);
-    events_.addEvent(message);
-    seconds_ = std::max(seconds_, at);
-  }
-  if (contents.cut)
-    seconds_ = kMaxMidiSeconds;
-  for (const auto& [channel, note] : sounding)
-    events_.addEvent(juce::MidiMessage::noteOff(channel, note).withTimeStamp(seconds_));
-  for (int channel : sustained)
-    events_.addEvent(juce::MidiMessage::controllerEvent(channel, 64, 0).withTimeStamp(seconds_));
-  return {};
+  return playedEvents(contents, transpose, events_, seconds_) ? juce::String() : name + " has no notes";
 }
 
 juce::String Renderer::render(const juce::File& output, const std::function<bool()>& stopped) {
