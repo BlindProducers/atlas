@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "sfz_parser.h"
+#include "multisample_container.h"
 
 #include <algorithm>
 #include <array>
@@ -53,11 +54,6 @@ namespace multisample {
       return current;
     }
 
-    // "//server/share" or "\\server\share": Windows would connect to the
-    // server, and send it the user's credentials.
-    bool isNetworkPath(const juce::String& path) {
-      return path.startsWith("//") || path.startsWith("\\\\");
-    }
 
     bool isSfzText(const juce::File& file) {
       return file.hasFileExtension("sfz;sfzh");
@@ -113,7 +109,7 @@ namespace multisample {
       return policy.allows(override_entry->second) ? override_entry->second : juce::File();
     // A path the instrument names may not reach a server or a home folder
     // (JUCE expands a leading "~"). Its own folder may be on a share.
-    if (isNetworkPath(juce::String(written)) || (!written.empty() && written[0] == '~'))
+    if (container::isNetworkPath(juce::String(written)) || (!written.empty() && written[0] == '~'))
       return {};
     if (isAbsolutePath(written)) {
       if (absolute)

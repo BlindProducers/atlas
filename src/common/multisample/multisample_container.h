@@ -22,9 +22,15 @@ namespace multisample {
 
     bool isContainer(const juce::File& file);
     // A path that stays inside whatever folder it is taken from: relative,
-    // with no "..", drive, or leading "~" (which JUCE expands to a home
-    // folder). Instrument files are stored and placed only by these.
+    // with no ".." or drive. Instrument files are stored and placed only by
+    // these, joined with fileBelow.
     bool isSafeRelativePath(const std::string& relative);
+    // `relative` under `folder`, taken literally (a leading "~" is a name);
+    // none when it is not a safe relative path.
+    juce::File fileBelow(const juce::File& folder, const std::string& relative);
+    // A path that makes the system connect to another machine: a Windows
+    // share, or a macOS automount path (/net, /Network).
+    bool isNetworkPath(const juce::String& path);
     // The preset JSON of a plain or container preset; at most `max_bytes`
     // bytes when positive (metadata reads).
     bool readPresetText(const juce::File& file, std::string& text, int64_t max_bytes = -1);
@@ -53,6 +59,9 @@ namespace multisample {
     // A cached instrument not recorded as one of the user's own loads: one
     // that came with a preset, or was cached by an older build.
     bool isShared(const std::string& hash);
+    // The file the user loaded a cached instrument of their own from; empty
+    // for any other.
+    juce::String ownSource(const std::string& hash);
     // Marks a cached instrument as just used (eviction is least recently used first).
     void touch(const std::string& hash);
 
@@ -61,11 +70,12 @@ namespace multisample {
     // cancel.
     bool extractToCache(const juce::File& container, const std::string& hash, const std::vector<FileInfo>& files,
                         const std::function<bool(float)>& progress, std::string& error);
-    // Places an instrument's files in the cache by hard link, or by copy when
-    // linking fails and the files total less than `max_copy_bytes`. A copy
-    // asks `cancelled` between pieces of a few megabytes.
-    bool populateCache(const std::string& hash, const std::vector<FileInfo>& files, int64_t max_copy_bytes,
-                       const std::function<bool()>& cancelled = {});
+    // Places an instrument the user loaded from `source` in the cache by
+    // hard link, or by copy when linking fails and the files total less than
+    // `max_copy_bytes`, and records it as theirs. A copy asks `cancelled`
+    // between pieces of a few megabytes.
+    bool populateCache(const std::string& hash, const std::vector<FileInfo>& files, const juce::File& source,
+                       int64_t max_copy_bytes, const std::function<bool()>& cancelled = {});
     // Extracts an instrument's files from a container preset into `folder`,
     // made fresh, checking each file's CRC; on failure the folder is removed.
     // `progress` returns false to cancel.

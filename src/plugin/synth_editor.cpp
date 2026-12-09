@@ -24347,6 +24347,7 @@ void SynthEditor::stepInstrumentPreset(int oscillator, int direction) {
   }
   position = (position + direction + count) % count;
   const auto& preset = presets[static_cast<size_t>(position)];
+  instrument_announcements_[static_cast<size_t>(oscillator)].switch_started = true;
   manager->selectSf2Preset(oscillator, preset.index);
   syncInstrumentPresetMenu(oscillator);
   postPluginAnnouncement("Instrument preset " + instrumentPresetLabel(preset),
@@ -24559,6 +24560,7 @@ void SynthEditor::addMultiSampleControlsGroup(int oscillator, Component& parent,
       const auto current = multisample->result(oscillator);
       if (current == nullptr || current->hash != preset_list)
         return;
+      instrument_announcements_[static_cast<size_t>(oscillator)].switch_started = true;
       multisample->selectSf2Preset(oscillator, (*presets)[static_cast<size_t>(item)].index);
       postPluginAnnouncement("Instrument preset " + instrumentPresetLabel((*presets)[static_cast<size_t>(item)]),
                              AccessibilityHandler::AnnouncementPriority::high);
@@ -25055,9 +25057,10 @@ void SynthEditor::chooseInstrumentFile(int oscillator) {
   if (!isPositiveAndBelow(oscillator, vital::kNumOscillators))
     return;
   File start = last_instrument_folder_;
+  // The file the instrument was loaded from, which the user's own choice led
+  // to: never a path a preset or project names, which may be on a server.
   if (auto* manager = synth_.getMultiSampleManager()) {
-    const auto spec = manager->spec(oscillator);
-    const File current(String::fromUTF8(spec.path.c_str()));
+    const File current = manager->loadedFile(oscillator);
     if (current.existsAsFile())
       start = current;
   }
@@ -25104,14 +25107,14 @@ void SynthEditor::showInstrumentBrowserMenu(int oscillator, Component& target) {
 
 std::vector<File> SynthEditor::instrumentStepFiles(int oscillator) {
   auto* manager = synth_.getMultiSampleManager();
-  const std::string path = manager != nullptr ? manager->spec(oscillator).path : std::string();
+  // As chooseInstrumentFile: the loaded file, not the path a preset names.
+  const File current = manager != nullptr ? manager->loadedFile(oscillator) : File();
   const auto& library_files = presetFiles(PresetFileList::kInstruments);
-  // Nothing loaded: every library's instruments.
-  if (path.empty())
+  // Nothing loaded from a file: every library's instruments.
+  if (current == File())
     return library_files;
 
   // In a library: all of that library's instruments, whatever folders they are in.
-  const File current(String::fromUTF8(path.c_str()));
   for (const auto& root : preset_file_caches_[static_cast<size_t>(PresetFileList::kInstruments)].roots) {
     if (!current.isAChildOf(root))
       continue;
@@ -25133,8 +25136,7 @@ void SynthEditor::stepInstrument(int oscillator, int direction) {
   auto* manager = synth_.getMultiSampleManager();
   if (manager == nullptr || !isPositiveAndBelow(oscillator, vital::kNumOscillators))
     return;
-  const std::string path = manager->spec(oscillator).path;
-  const File current = path.empty() ? File() : File(String::fromUTF8(path.c_str()));
+  const File current = manager->loadedFile(oscillator);
   const auto files = instrumentStepFiles(oscillator);
   // With nothing loaded, Next starts at the first and Previous at the last.
   const File next = files.empty() ? File()
@@ -25156,8 +25158,7 @@ void SynthEditor::refreshInstrumentStepButtons(int oscillator) {
     // One scan for the pair, and none for a slot that shows no buttons.
     if (!scanned) {
       auto* manager = synth_.getMultiSampleManager();
-      const std::string path = manager != nullptr ? manager->spec(oscillator).path : std::string();
-      const File current = path.empty() ? File() : File(String::fromUTF8(path.c_str()));
+      const File current = manager != nullptr ? manager->loadedFile(oscillator) : File();
       for (const auto& file : instrumentStepFiles(oscillator))
         others = others || file != current;
       scanned = true;
@@ -25311,14 +25312,16 @@ void SynthEditor::refreshMultiSampleStatus() {
         message += ". " + String::fromUTF8(status.notice.c_str());
       postPluginAnnouncement(message, AccessibilityHandler::AnnouncementPriority::high);
     }
-    // A preset switch builds while the slot plays the preset before it.
     else if (status.state == vital::multisample::SlotStatus::kFailed &&
              (previous_state == vital::multisample::SlotStatus::kLoading ||
-              previous_state == vital::multisample::SlotStatus::kLoaded)) {
+              (previous_state == vital::multisample::SlotStatus::kLoaded && announced.switch_started))) {
       const String error = String::fromUTF8(status.error.c_str());
       showWarningBox("Unable to load instrument", error);
       postPluginAnnouncement(prefix + " failed to load. " + error, AccessibilityHandler::AnnouncementPriority::high);
     }
+    // The switch has landed, or another load replaced it.
+    if (status.state != vital::multisample::SlotStatus::kLoading)
+      announced.switch_started = false;
   }
 }
 

@@ -1685,6 +1685,9 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
       int state = 0;
       int announced_percent = 0;
       uint32 announced_at = 0;
+      // A preset switch this editor started: it builds while the slot plays
+      // on, so its failure follows Loaded, not Loading.
+      bool switch_started = false;
     };
     std::array<InstrumentAnnouncementState, vital::kNumOscillators> instrument_announcements_ {};
     struct SpeechAnnouncementState {

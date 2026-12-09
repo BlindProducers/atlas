@@ -96,19 +96,10 @@ namespace multisample {
       // The slot plays an instrument from other people, which reads only
       // from its own folder; one placed in a library stays confined.
       bool isConfined(int slot) const;
+      // The file the slot's instrument was loaded from, outside the cache;
+      // none for a cached copy or an empty slot.
+      juce::File loadedFile(int slot) const;
 
-      // While one lives, applySpec takes the host's state: a project's own
-      // instruments, whose paths may lead to a network share.
-      class HostStateRestore {
-        public:
-          explicit HostStateRestore(Manager& manager) : manager_(manager) { manager_.host_state_restores_++; }
-          ~HostStateRestore() { manager_.host_state_restores_--; }
-          HostStateRestore(const HostStateRestore&) = delete;
-          HostStateRestore& operator=(const HostStateRestore&) = delete;
-
-        private:
-          Manager& manager_;
-      };
       std::shared_ptr<const LoadResult> result(int slot) const;
       SlotStatus status(int slot) const;
       // The SFZ file to open in a text editor; a cached instrument gets an
@@ -196,7 +187,6 @@ namespace multisample {
       std::atomic<int> loading_ { 0 };
       std::atomic<int> caching_ { 0 };
       std::atomic<bool> shutting_down_ { false };
-      std::atomic<int> host_state_restores_ { 0 };
       juce::ThreadPool pool_ { 1 };
       // The cache copy of a loaded instrument (up to 2 GB from another drive)
       // must not hold up the next load.

@@ -41,19 +41,28 @@ namespace container {
     }
 
     // The marker names the hash, then where the instrument came from: "own"
-    // for one of the user's own loads, "shared" for one that came with a
-    // preset. Older builds wrote the hash alone.
+    // and the file the user loaded it from, or "shared" for one that came
+    // with a preset. Older builds wrote the hash alone.
     constexpr const char* kOwnOrigin = "own";
     constexpr const char* kSharedOrigin = "shared";
 
-    bool finishCacheFolder(const juce::File& partial, const std::string& hash, bool shared) {
+    bool finishCacheFolder(const juce::File& partial, const std::string& hash, const juce::File& own_source) {
       const juce::File folder = cacheFolder(hash);
       if (folder.exists())
         folder.deleteRecursively();
       if (!partial.moveFileTo(folder))
         return false;
-      return folder.getChildFile(kCompleteMarker)
-          .replaceWithText(juce::String(hash) + "\n" + (shared ? kSharedOrigin : kOwnOrigin));
+      const juce::String origin = own_source != juce::File()
+                                      ? juce::String(kOwnOrigin) + "\n" + own_source.getFullPathName()
+                                      : juce::String(kSharedOrigin);
+      return folder.getChildFile(kCompleteMarker).replaceWithText(juce::String(hash) + "\n" + origin);
+    }
+
+    juce::StringArray markerLines(const std::string& hash) {
+      juce::StringArray lines;
+      if (isCached(hash))
+        cacheFolder(hash).getChildFile(kCompleteMarker).readLines(lines);
+      return lines;
     }
 
     int64_t folderSize(const juce::File& folder) {
@@ -65,15 +74,32 @@ namespace container {
   } // namespace
 
   bool isSafeRelativePath(const std::string& relative) {
-    // JUCE expands a path starting with "~" to a home folder.
-    if (relative.empty() || relative[0] == '/' || relative[0] == '\\' || relative[0] == '~' ||
-        relative.find(':') != std::string::npos)
+    if (relative.empty() || relative[0] == '/' || relative[0] == '\\' || relative.find(':') != std::string::npos)
       return false;
     for (const juce::String& part : juce::StringArray::fromTokens(juce::String(relative), "/\\", "")) {
       if (part == "..")
         return false;
     }
     return true;
+  }
+
+  juce::File fileBelow(const juce::File& folder, const std::string& relative) {
+    if (!isSafeRelativePath(relative))
+      return {};
+    // getChildFile takes a name after "./" literally: alone, one starting
+    // with "~" would be read as a home folder.
+    const juce::File file = folder.getChildFile("./" + juce::String(relative));
+    return file.isAChildOf(folder) ? file : juce::File();
+  }
+
+  bool isNetworkPath(const juce::String& path) {
+#if JUCE_WINDOWS
+    return path.length() > 1 && (path[0] == '\\' || path[0] == '/') && (path[1] == '\\' || path[1] == '/');
+#else
+    // The automounter connects to the host a path under /net names.
+    return path.startsWithIgnoreCase("/net/") || path.startsWithIgnoreCase("/Network/") ||
+           path.startsWith("//") || path.startsWith("\\\\");
+#endif
   }
 
   bool isContainer(const juce::File& file) {
@@ -258,12 +284,14 @@ namespace container {
   }
 
   bool isShared(const std::string& hash) {
-    if (!isCached(hash))
-      return false;
-    juce::StringArray lines;
-    cacheFolder(hash).getChildFile(kCompleteMarker).readLines(lines);
+    const juce::StringArray lines = markerLines(hash);
     // An entry an older build cached may have come with a preset.
-    return lines.size() < 2 || lines[1].trim() != kOwnOrigin;
+    return !lines.isEmpty() && (lines.size() < 2 || lines[1].trim() != kOwnOrigin);
+  }
+
+  juce::String ownSource(const std::string& hash) {
+    const juce::StringArray lines = markerLines(hash);
+    return lines.size() > 2 && lines[1].trim() == kOwnOrigin ? lines[2] : juce::String();
   }
 
   void touch(const std::string& hash) {
@@ -298,8 +326,8 @@ namespace container {
         folder.deleteRecursively();
         return false;
       }
-      const juce::File target = folder.getChildFile(juce::String(info.relative));
-      if (!target.isAChildOf(folder)) {
+      const juce::File target = fileBelow(folder, info.relative);
+      if (target == juce::File()) {
         error = "The preset names an unsafe path: " + info.relative;
         folder.deleteRecursively();
         return false;
@@ -357,7 +385,7 @@ namespace container {
     const juce::File partial = cacheRoot().getChildFile(juce::String(hash) + ".partial");
     if (!extractTo(container, hash, files, partial, progress, error))
       return false;
-    if (!finishCacheFolder(partial, hash, true)) {
+    if (!finishCacheFolder(partial, hash, {})) {
       error = "Cannot finish the instrument cache in " + cacheRoot().getFullPathName().toStdString();
       partial.deleteRecursively();
       return false;
@@ -409,8 +437,8 @@ namespace container {
         error = "The instrument file " + info.file.getFullPathName().toStdString() + " is missing.";
         return false;
       }
-      const juce::File target = folder.getChildFile(juce::String(info.relative));
-      if (!target.isAChildOf(folder)) {
+      const juce::File target = fileBelow(folder, info.relative);
+      if (target == juce::File()) {
         error = "The instrument names an unsafe path: " + info.relative;
         return false;
       }
@@ -433,7 +461,7 @@ namespace container {
       return false;
     }
     for (const FileInfo* info : to_copy) {
-      if (!copyFileCancellable(info->file, folder.getChildFile(juce::String(info->relative)), cancelled)) {
+      if (!copyFileCancellable(info->file, fileBelow(folder, info->relative), cancelled)) {
         error = "Copying " + info->file.getFileName().toStdString() + " failed.";
         return false;
       }
@@ -441,10 +469,10 @@ namespace container {
     return true;
   }
 
-  bool populateCache(const std::string& hash, const std::vector<FileInfo>& files, int64_t max_copy_bytes,
-                     const std::function<bool()>& cancelled) {
+  bool populateCache(const std::string& hash, const std::vector<FileInfo>& files, const juce::File& source,
+                     int64_t max_copy_bytes, const std::function<bool()>& cancelled) {
     std::lock_guard<std::mutex> lock(cacheWriteMutex());
-    if (!isValidHash(hash))
+    if (!isValidHash(hash) || source == juce::File())
       return false;
     if (isCached(hash)) {
       touch(hash);
@@ -454,7 +482,7 @@ namespace container {
     const juce::File partial = cacheRoot().getChildFile(juce::String(hash) + ".partial");
     partial.deleteRecursively();
     std::string error;
-    if (!placeFiles(files, partial, max_copy_bytes, cancelled, error) || !finishCacheFolder(partial, hash, false)) {
+    if (!placeFiles(files, partial, max_copy_bytes, cancelled, error) || !finishCacheFolder(partial, hash, source)) {
       partial.deleteRecursively();
       return false;
     }

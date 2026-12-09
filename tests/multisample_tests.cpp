@@ -2375,7 +2375,8 @@ namespace {
       expect(zip.getNumEntries() == 6, "every instrument file survives a metadata edit");
     }
 
-    // A stored path starting with "~" never places a file in the home folder.
+    // A stored path starting with "~" is a name in the folder, never the
+    // home folder.
     // JUCE expands "~" only off Windows, from NSHomeDirectory on macOS (which
     // CFFIXED_USER_HOME overrides) and from $HOME elsewhere.
 #if !JUCE_WINDOWS
@@ -2395,8 +2396,9 @@ namespace {
         info.relative = "~/victim.txt";
         info.size = info.file.getSize();
         std::string place_error;
-        expect(!container::placeFiles({ info }, temp.folder.getChildFile("Placed"), -1, {}, place_error),
-               "a path into the home folder is refused");
+        expect(container::placeFiles({ info }, temp.folder.getChildFile("Placed"), -1, {}, place_error) &&
+               temp.folder.getChildFile("Placed").getChildFile("./~/victim.txt").existsAsFile(),
+               "a name starting with \"~\" is placed in the folder: " + place_error);
         expect(victim.loadFileAsString() == "keep", "the home folder is untouched");
       }
       else
@@ -2405,8 +2407,9 @@ namespace {
       if (old_fixed) setenv("CFFIXED_USER_HOME", saved_fixed.c_str(), 1); else unsetenv("CFFIXED_USER_HOME");
     }
 #endif
-    expect(container::isSafeRelativePath("Kit/~Hats/a.wav") && !container::isSafeRelativePath("~/a.wav"),
-           "only a leading \"~\" is refused");
+    expect(container::fileBelow(temp.folder, "~/a.wav") == temp.folder.getChildFile("./~/a.wav") &&
+           container::fileBelow(temp.folder, "Kit/../../a.wav") == juce::File(),
+           "a stored path is joined literally and stays in its folder");
     container::setCacheRootForTesting({});
     return finish("container");
   }
@@ -2624,16 +2627,61 @@ namespace {
     const juce::File placed_entry = placed.getChildFile("Programs/main.sfz");
     placed_entry.replaceWithText(placed_entry.loadFileAsString() + "\n<region> sample=" +
                                  outside.getChildFile("secret.wav").getFullPathName() + " key=70\n");
+    // Reloaded, reopened from the project or picked by hand, it stays
+    // confined: it plays, without the sample outside its folder.
+    auto confined = [](SynthPlugin& plugin) {
+      const auto result = manager(plugin).result(0);
+      if (result == nullptr || result->instrument == nullptr || result->instrument->regions.empty())
+        return false;
+      for (const auto& info : result->files) {
+        if (info.file.getFileName() == "secret.wav")
+          return false;
+      }
+      return true;
+    };
+    auto reopen = [&](const juce::MemoryBlock& project) {
+      SynthPlugin plugin;
+      preparePlayback(plugin);
+      plugin.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+      settle(plugin);
+      return confined(plugin);
+    };
+    juce::MemoryBlock project;
     {
       SynthPlugin plugin;
       preparePlayback(plugin);
       std::string error;
       expect(plugin.loadFromFile(kept, error), "the kept preset loads: " + error);
       settle(plugin);
-      const auto result = manager(plugin).result(0);
-      expect(result && result->instrument && result->instrument->regions.size() == 3,
-             "and reads nothing outside its folder");
+      expect(confined(plugin), "and reads nothing outside its folder");
+      manager(plugin).reload(0);
+      settle(plugin);
+      expect(confined(plugin), "nor once reloaded");
+      plugin.getStateInformation(project);
+      manager(plugin).loadFromUser(0, placed_entry);
+      settle(plugin);
+      expect(confined(plugin), "nor picked by hand");
     }
+    expect(reopen(project), "nor reopened from a project");
+
+    // The same for a downloaded instrument in the cache, edited in its
+    // working copy and reloaded.
+    {
+      SynthPlugin plugin;
+      preparePlayback(plugin);
+      std::string error;
+      expect(plugin.loadFromFile(elsewhere, error), "the shared preset loads again: " + error);
+      settle(plugin);
+      const juce::File working = manager(plugin).editableFile(0);
+      expect(working.existsAsFile(), "a cached instrument gets a working copy");
+      working.replaceWithText(working.loadFileAsString() + "\n<region> sample=" +
+                              outside.getChildFile("secret.wav").getFullPathName() + " key=70\n");
+      manager(plugin).reload(0);
+      settle(plugin);
+      expect(confined(plugin), "the cached copy reads nothing outside the cache once reloaded");
+      plugin.getStateInformation(project);
+    }
+    expect(reopen(project), "nor reopened from a project");
 
     LoadSave::setConfigFileForTesting({});
     container::setCacheRootForTesting({});
@@ -2720,6 +2768,20 @@ namespace {
       juce::MemoryBlock again;
       plugin.getStateInformation(again);
       expect(again.toString().contains(juce::String(hash)), "the missing instrument stays in the saved state");
+
+      // A network path no load of the user's led to is not opened, or kept.
+      vital::multisample::InstrumentSpec remote;
+      remote.format = "sfz";
+      remote.name = "Remote";
+#if JUCE_WINDOWS
+      remote.path = "\\\\atlas-test.invalid\\share\\main.sfz";
+#else
+      remote.path = "/net/atlas-test.invalid/share/main.sfz";
+#endif
+      manager(plugin).applySpec(0, remote, {});
+      settle(plugin);
+      expect(manager(plugin).status(0).state == vital::multisample::SlotStatus::kFailed &&
+             manager(plugin).spec(0).path.empty(), "a network path from a project is refused");
     }
     container::setCacheRootForTesting({});
     return finish("host state");
