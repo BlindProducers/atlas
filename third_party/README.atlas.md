@@ -83,6 +83,11 @@ Fetched by default, needed to build Atlas:
     PFFFT, on Windows instead of JUCE's scalar fallback and on macOS instead
     of vDSP, so both platforms transform alike. Results keep JUCE's layout and
     scaling (see `pffft/README.atlas.md`).
+  - `juce8-xml-parse-limits.patch`: `XmlDocument` recurses once per nesting
+    level and expands a DTD's entities without bound, so a crafted file can
+    overflow the stack or fill memory. `setParseLimits` caps nesting depth,
+    elements and attributes, and stops DTD entity expansion. Only the
+    DecentSampler parser sets it; other XML parses as before.
 - `nlohmann_json/`: nlohmann json 3.1.2 (MIT), from the release-tracking
   repository https://github.com/ArthurSonzogni/nlohmann_json_cmake_fetchcontent,
   which carries only the released header (`include/nlohmann/json.hpp`, the

@@ -1,0 +1,151 @@
+diff --git a/modules/juce_core/xml/juce_XmlDocument.cpp b/modules/juce_core/xml/juce_XmlDocument.cpp
+index 4d40e0b..4052ccb 100644
+--- a/modules/juce_core/xml/juce_XmlDocument.cpp
++++ b/modules/juce_core/xml/juce_XmlDocument.cpp
+@@ -80,6 +80,28 @@ void XmlDocument::setEmptyTextElementsIgnored (bool shouldBeIgnored) noexcept
+     ignoreEmptyTextElements = shouldBeIgnored;
+ }
+ 
++void XmlDocument::setParseLimits (int newMaxDepth, int newMaxElements, int newMaxAttributes) noexcept
++{
++    limited = true;
++    maxDepth = newMaxDepth;
++    maxElements = newMaxElements;
++    maxAttributes = newMaxAttributes;
++}
++
++// Counts one more of something limited. Past the limit, parsing stops with
++// that error, which nothing later replaces.
++bool XmlDocument::exceedsLimit (int& count, int limit, const char* error)
++{
++    if (! limited || ++count <= limit)
++        return false;
++
++    if (limitError.isEmpty())
++        limitError = error;
++
++    outOfData = true;
++    return true;
++}
++
+ namespace XmlIdentifierChars
+ {
+     static bool isIdentifierCharSlow (juce_wchar c) noexcept
+@@ -211,7 +233,9 @@ std::unique_ptr<XmlElement> XmlDocument::parseDocumentElement (String::CharPoint
+     input = textToParse;
+     errorOccurred = false;
+     outOfData = false;
+-    needToLoadDTD = true;
++    needToLoadDTD = ! limited;
++    depth = numElements = numAttributes = 0;
++    limitError.clear();
+ 
+     if (textToParse.isEmpty())
+     {
+@@ -230,7 +254,9 @@ std::unique_ptr<XmlElement> XmlDocument::parseDocumentElement (String::CharPoint
+         lastError.clear();
+         std::unique_ptr<XmlElement> result (readNextElement (! onlyReadOuterDocumentElement));
+ 
+-        if (! errorOccurred)
++        if (limitError.isNotEmpty())
++            lastError = limitError;
++        else if (! errorOccurred)
+             return result;
+     }
+ 
+@@ -429,6 +455,10 @@ XmlElement* XmlDocument::readNextElement (const bool alsoParseSubElements)
+ 
+         node = new XmlElement (input, endOfToken);
+         input = endOfToken;
++
++        if (exceedsLimit (numElements, maxElements, "too many elements"))
++            return node;
++
+         LinkedListPointer<XmlElement::XmlAttributeNode>::Appender attributeAppender (node->attributes);
+ 
+         // look for attributes
+@@ -450,7 +480,13 @@ XmlElement* XmlDocument::readNextElement (const bool alsoParseSubElements)
+                 ++input;
+ 
+                 if (alsoParseSubElements)
++                {
++                    if (exceedsLimit (depth, maxDepth, "elements nested too deeply"))
++                        break;
++
+                     readChildElements (*node);
++                    --depth;
++                }
+ 
+                 break;
+             }
+@@ -473,6 +509,9 @@ XmlElement* XmlDocument::readNextElement (const bool alsoParseSubElements)
+ 
+                         if (nextChar == '"' || nextChar == '\'')
+                         {
++                            if (exceedsLimit (numAttributes, maxAttributes, "too many attributes"))
++                                break;
++
+                             auto* newAtt = new XmlElement::XmlAttributeNode (attNameStart, attNameEnd);
+                             readQuotedString (newAtt->attribute.value);
+                             attributeAppender.append (newAtt);
+@@ -548,6 +587,9 @@ void XmlDocument::readChildElements (XmlElement& parent)
+ 
+                     if (c0 == ']' && input[1] == ']' && input[2] == '>')
+                     {
++                        if (exceedsLimit (numElements, maxElements, "too many elements"))
++                            return;
++
+                         childAppender.append (XmlElement::createTextElement (String (inputStart, input)));
+                         input += 3;
+                         break;
+@@ -659,7 +701,12 @@ void XmlDocument::readChildElements (XmlElement& parent)
+             }
+ 
+             if (contentShouldBeUsed)
++            {
++                if (exceedsLimit (numElements, maxElements, "too many elements"))
++                    return;
++
+                 childAppender.append (XmlElement::createTextElement (textElementContent.toUTF8()));
++            }
+         }
+     }
+ }
+diff --git a/modules/juce_core/xml/juce_XmlDocument.h b/modules/juce_core/xml/juce_XmlDocument.h
+index 1c9c7dc..3dbd63f 100644
+--- a/modules/juce_core/xml/juce_XmlDocument.h
++++ b/modules/juce_core/xml/juce_XmlDocument.h
+@@ -143,6 +143,15 @@ public:
+     */
+     void setEmptyTextElementsIgnored (bool shouldBeIgnored) noexcept;
+ 
++    /** Atlas: limits for parsing text from an untrusted source.
++
++        A document whose elements nest deeper than maxDepth, or that holds more
++        than maxElements elements (text and CDATA included) or maxAttributes
++        attributes in all, fails to parse. With limits set, entities declared in
++        a DTD are not expanded.
++    */
++    void setParseLimits (int maxDepth, int maxElements, int maxAttributes) noexcept;
++
+     //==============================================================================
+     /** A handy static method that parses a file.
+         This is a shortcut for creating an XmlDocument object and calling getDocumentElement() on it.
+@@ -165,6 +174,9 @@ private:
+     String lastError, dtdText;
+     StringArray tokenisedDTD;
+     bool needToLoadDTD = false, ignoreEmptyTextElements = true;
++    bool limited = false;
++    int maxDepth = 0, maxElements = 0, maxAttributes = 0, depth = 0, numElements = 0, numAttributes = 0;
++    String limitError;
+     std::unique_ptr<InputSource> inputSource;
+ 
+     std::unique_ptr<XmlElement> parseDocumentElement (String::CharPointerType, bool outer);
+@@ -175,6 +187,7 @@ private:
+     juce_wchar readNextChar() noexcept;
+     XmlElement* readNextElement (bool alsoParseSubElements);
+     void readChildElements (XmlElement&);
++    bool exceedsLimit (int& count, int limit, const char* error);
+     void readQuotedString (String&);
+     void readEntity (String&);
+ 
