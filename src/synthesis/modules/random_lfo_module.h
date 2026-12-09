@@ -38,6 +38,7 @@ namespace vital {
       void advanceFreeClock(int num_samples);
       bool runsFreely() const override;
       Output* independentOutput(int connection_index);
+      void setControlRate(bool control_rate) override;
 
     protected:
       std::string prefix_;

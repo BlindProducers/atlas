@@ -158,10 +158,32 @@ namespace vital {
       poly_float applySwingToPhase(poly_float phase, bool preserve_end) const;
       void updateLineGeneratorControls();
       poly_float inputAt(int input_index, int sample) const;
-      void applyEventAtSample(int sample, int sync_type, const poly_float& frequency,
-                              const poly_mask& trigger_mask, const poly_float& trigger_value,
-                              const poly_int& trigger_offset);
-      void advanceClock(int lane, int sync_type, double delta, double loop_point, bool held);
+
+      // Each lane's part of the state while a block runs.
+      struct Lanes {
+        float delay_time_passed[poly_float::kSize];
+        float fade_amplitude[poly_float::kSize];
+        float smooth_value[poly_float::kSize];
+        bool held[poly_float::kSize];
+      };
+
+      // What the inputs come to at one sample: for all four lanes, and worked
+      // out for each.
+      struct Controls {
+        poly_float frequency;
+        poly_float phase_control;
+        float lane_frequency[poly_float::kSize];
+        double clock_step[poly_float::kSize];
+        float loop_point[poly_float::kSize];
+        double loop_bound[poly_float::kSize];
+        float delay_time[poly_float::kSize];
+        float fade_step[poly_float::kSize];
+        bool fade_at_once[poly_float::kSize];
+        float smooth_ratio[poly_float::kSize];
+      };
+
+      void readControls(Controls* controls, int sample, bool simple, bool smooth_mode, float tick_time) const;
+      void applyEvent(Lanes* lanes, int lane, int sample, int sync_type, float frequency, int event);
 
       LfoState state_;
       poly_mask held_mask_;
