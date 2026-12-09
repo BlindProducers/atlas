@@ -37,9 +37,11 @@ namespace multisample {
                                                            const std::function<bool(float)>& progress,
                                                            std::string& error) const;
 
-      // Builds the playable regions of preset header `preset_index`.
-      std::shared_ptr<Instrument> buildPreset(int preset_index,
-                                              std::shared_ptr<const std::vector<int16_t>> pool) const;
+      // Builds the playable regions of preset header `preset_index`. A preset
+      // past kMaxRegions, or too much work to build, has no regions and sets
+      // `error`.
+      std::shared_ptr<Instrument> buildPreset(int preset_index, std::shared_ptr<const std::vector<int16_t>> pool,
+                                              std::string* error = nullptr) const;
 
       static constexpr int kNumGenerators = 61;
 

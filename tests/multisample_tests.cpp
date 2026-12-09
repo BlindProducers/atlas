@@ -20,8 +20,10 @@
 #include "sf2_parser.h"
 #include "sfz_parser.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <iostream>
@@ -417,6 +419,62 @@ namespace {
     SfzParser::Result overlaid = SfzParser::parse(working.getChildFile("paths.sfz"), options);
     expect(overlaid.samples.size() == 1 && overlaid.samples[0].file == root.getChildFile("Samples/c.wav"),
            "search roots fall back to the original folder for samples");
+
+    // Hostile instruments. A confined instrument (other people's) reads
+    // nothing outside its folder, through "..", a home folder or a network
+    // path; the rest of it still loads, "~" inside a folder name included.
+    writeWav(temp.folder.getChildFile("outside.wav"), 440.0, 480);
+    writeWav(root.getChildFile("Samples/~old/c.wav"), 440.0, 480);
+    writeText(root.getChildFile("confined.sfz"),
+              "<region> sample=../outside.wav\n<region> sample=~/outside.wav\n"
+              "<region> sample=\\\\server\\share\\x.wav\n<region> sample=Samples/c.wav\n"
+              "<region> sample=Samples/~old/c.wav\n");
+    SfzParser::Options confined_options;
+    confined_options.confine_to = { root };
+    SfzParser::Result confined = SfzParser::parse(root.getChildFile("confined.sfz"), confined_options);
+    expect(confined.error.empty() && confined.instrument->regions.size() == 2 && confined.samples.size() == 2,
+           "a confined instrument keeps only the samples inside its folder");
+    const auto& confined_warnings = confined.instrument->warnings;
+    expect(std::find(confined_warnings.begin(), confined_warnings.end(),
+                     "Refused 3 unsafe paths, such as ../outside.wav") != confined_warnings.end(),
+           "refused paths are reported: " + (confined_warnings.empty() ? std::string() : confined_warnings.back()));
+
+    // Only SFZ text is included, and only regular files are read.
+    writeText(root.getChildFile("secret.txt"), "<region> sample=Samples/c.wav\n");
+    writeText(root.getChildFile("other.sfz"), "#include \"secret.txt\"\n<region> sample=Samples/c.wav\n");
+    SfzParser::Result other = SfzParser::parse(root.getChildFile("other.sfz"));
+    expect(other.text_files.size() == 1 && other.instrument->regions.size() == 1,
+           "an include that is not SFZ text is not read");
+    expect(isRegularInstrumentFile(root.getChildFile("other.sfz")) && !isRegularInstrumentFile(root),
+           "a folder is not a file to read");
+#if !JUCE_WINDOWS
+    expect(!isRegularInstrumentFile(juce::File("/dev/null")), "a device is not a file to read");
+#endif
+
+    // Defines that double each other, just past the 16 MB expansion budget.
+    writeText(root.getChildFile("defines.sfz"),
+              "#define $A " + std::string(1024, 'x') + "\n#define $B " + [] {
+                std::string b;
+                for (int i = 0; i < 64; ++i)
+                  b += "$A";
+                return b;
+              }() + "\n#define $C " + [] {
+                std::string c;
+                for (int i = 0; i < 64; ++i)
+                  c += "$B";
+                return c;
+              }() + "\n#define $D $C$C$C\n<region> sample=Samples/c.wav\n");
+    expect(SfzParser::parse(root.getChildFile("defines.sfz")).error == kTooLargeError,
+           "define expansion past its budget fails");
+
+    // One file included more often than the include limit.
+    writeText(root.getChildFile("empty.sfz"), "");
+    std::string repeats;
+    for (int i = 0; i < 4097; ++i)
+      repeats += "#include \"empty.sfz\"\n";
+    writeText(root.getChildFile("repeats.sfz"), repeats + "<region> sample=Samples/c.wav\n");
+    expect(SfzParser::parse(root.getChildFile("repeats.sfz")).error == kTooLargeError,
+           "repeated includes past the limit fail");
     return finish("sfz parser");
   }
 
@@ -501,6 +559,24 @@ namespace {
     const juce::File broken = temp.folder.getChildFile("broken.sf2");
     broken.replaceWithText("RIFF1234sfbk");
     expect(Sf2File::open(broken, error) == nullptr && !error.empty(), "truncated SF2 is rejected");
+
+    // A preset whose zones multiply past the region limit: 257 x 256.
+    Sf2Builder many;
+    many.samples.push_back({ "S", sineData(48, 0.01), 48000, 60, 0, 0, 0 });
+    many.instruments.push_back({ "I", std::vector<Sf2Builder::Zone>(256, { { { 53, 0 } } }) });
+    many.presets.push_back({ "P", 0, 0, std::vector<Sf2Builder::Zone>(257, { { { 41, 0 } } }) });
+    const juce::File many_file = temp.folder.getChildFile("many.sf2");
+    const auto many_block = many.build();
+    many_file.replaceWithData(many_block.getData(), many_block.getSize());
+    auto many_sf2 = Sf2File::open(many_file, error);
+    auto many_pool = many_sf2 ? many_sf2->readSamplePool(nullptr, error) : nullptr;
+    expect(many_pool != nullptr, "the many-zone SF2 opens");
+    if (many_pool) {
+      std::string build_error;
+      auto built = many_sf2->buildPreset(0, many_pool, &build_error);
+      expect(build_error == kTooLargeError && (built == nullptr || built->regions.empty()),
+             "a preset past the region limit fails");
+    }
     return finish("sf2 parser");
   }
 
@@ -1777,6 +1853,25 @@ namespace {
     expect(!DecentSamplerParser::parseText("<DecentSampler/>", root.getChildFile("empty.dspreset")).error.empty(),
            "no groups is an error");
     expect(!DecentSamplerParser::parse(root.getChildFile("missing.dspreset")).error.empty(), "a missing file is an error");
+
+    // A DTD's entities are not expanded; an entity HTML knows reads as text.
+    const SfzParser::Result dtd = DecentSamplerParser::parseText(
+        "<!DOCTYPE d [<!ENTITY a \"b.wav\">]><DecentSampler><groups><group name=\"A&nbsp;B\">"
+        "<sample path=\"&a;\"/></group></groups></DecentSampler>", root.getChildFile("dtd.dspreset"));
+    expect(dtd.error.empty() && dtd.samples.size() == 1 && dtd.samples[0].written == "a",
+           "DTD entities are not expanded and unknown ones are kept");
+    // Nesting past 64 levels, and more elements than any real preset holds.
+    std::string deep = "<DecentSampler><groups><group><sample path=\"x.wav\"/>";
+    for (int i = 0; i < 62; ++i)
+      deep += "<a>";
+    expect(juce::String(DecentSamplerParser::parseText(deep, root.getChildFile("deep.dspreset")).error)
+               .contains("nested too deeply"), "nesting past the limit is refused");
+    std::string wide = "<DecentSampler><groups><group><sample path=\"x.wav\"/>";
+    for (int i = 0; i < (1 << 17); ++i)
+      wide += "<a/>";
+    expect(juce::String(DecentSamplerParser::parseText(wide + "</group></groups></DecentSampler>",
+                                                       root.getChildFile("wide.dspreset")).error)
+               .contains("too many elements"), "elements past the limit are refused");
     return finish("decentsampler parser");
   }
 
@@ -2271,6 +2366,39 @@ namespace {
       juce::ZipFile zip(preset);
       expect(zip.getNumEntries() == 6, "every instrument file survives a metadata edit");
     }
+
+    // A stored path starting with "~" never places a file in the home folder.
+    // JUCE expands "~" only off Windows, from NSHomeDirectory on macOS (which
+    // CFFIXED_USER_HOME overrides) and from $HOME elsewhere.
+#if !JUCE_WINDOWS
+    {
+      const juce::File home = temp.folder.getChildFile("Home");
+      const juce::File victim = home.getChildFile("victim.txt");
+      writeText(victim, "keep");
+      const char* old_home = std::getenv("HOME");
+      const char* old_fixed = std::getenv("CFFIXED_USER_HOME");
+      const std::string saved_home = old_home ? old_home : "";
+      const std::string saved_fixed = old_fixed ? old_fixed : "";
+      setenv("HOME", home.getFullPathName().toRawUTF8(), 1);
+      setenv("CFFIXED_USER_HOME", home.getFullPathName().toRawUTF8(), 1);
+      if (juce::File("~") == home) {
+        FileInfo info;
+        info.file = temp.folder.getChildFile("Moved/Samples/low.flac");
+        info.relative = "~/victim.txt";
+        info.size = info.file.getSize();
+        std::string place_error;
+        expect(!container::placeFiles({ info }, temp.folder.getChildFile("Placed"), -1, {}, place_error),
+               "a path into the home folder is refused");
+        expect(victim.loadFileAsString() == "keep", "the home folder is untouched");
+      }
+      else
+        expect(false, "the test home folder is in use");
+      if (old_home) setenv("HOME", saved_home.c_str(), 1); else unsetenv("HOME");
+      if (old_fixed) setenv("CFFIXED_USER_HOME", saved_fixed.c_str(), 1); else unsetenv("CFFIXED_USER_HOME");
+    }
+#endif
+    expect(container::isSafeRelativePath("Kit/~Hats/a.wav") && !container::isSafeRelativePath("~/a.wav"),
+           "only a leading \"~\" is refused");
     container::setCacheRootForTesting({});
     return finish("container");
   }
@@ -2573,6 +2701,8 @@ namespace {
       auto first = manager(plugin).result(0);
       expect(first && first->instrument && first->instrument->preset_names.size() == 2, "two presets listed");
       manager(plugin).selectSf2Preset(0, 1);
+      expect(manager(plugin).spec(0).sf2_name == "Hats", "the spec names a chosen preset at once");
+      settle(plugin);
       auto second = manager(plugin).result(0);
       expect(second && second->sf2_pool == first->sf2_pool, "switching presets shares the sample pool");
       expect(manager(plugin).spec(0).sf2_bank == 128 && manager(plugin).spec(0).sf2_name == "Hats",
@@ -2592,7 +2722,32 @@ namespace {
       expect(kept_spec.path == file.getFullPathName().toStdString() && kept_spec.hash == first->hash &&
              kept_spec.sf2_name == "Piano", "the spec names the playing SoundFont and preset");
       manager(plugin).selectSf2Preset(0, 1);
+      settle(plugin);
       plugin.getStateInformation(state);
+    }
+    {
+      // Another slot names a preset of the playing font that is too large to
+      // build: it fails like any load, and the first slot plays on.
+      Sf2Builder big = testFont();
+      big.instruments.push_back({ "Many", std::vector<Sf2Builder::Zone>(256, { { { 53, 0 } } }) });
+      big.presets.push_back({ "Huge", 1, 0, std::vector<Sf2Builder::Zone>(257, { { { 41, 2 } } }) });
+      const juce::File big_file = temp.folder.getChildFile("big.sf2");
+      writeFont(big, big_file);
+      SynthPlugin plugin;
+      preparePlayback(plugin);
+      manager(plugin).loadFromUser(0, big_file);
+      settle(plugin);
+      InstrumentSpec huge = manager(plugin).spec(0);
+      huge.sf2_index = -1;
+      huge.sf2_bank = 0;
+      huge.sf2_program = 1;
+      huge.sf2_name = "Huge";
+      manager(plugin).applySpec(1, huge, {});
+      settle(plugin);
+      const auto failed = manager(plugin).status(1);
+      expect(failed.state == vital::multisample::SlotStatus::kFailed && failed.error == kTooLargeError,
+             "a preset past the region limit fails to load: " + failed.error);
+      expect(manager(plugin).status(0).state == vital::multisample::SlotStatus::kLoaded, "the first slot plays on");
     }
     {
       SynthPlugin plugin;
@@ -2814,6 +2969,10 @@ namespace {
       }
       expect(selected > 0 && combo->getSelectedId() == selected, "the rebuilt menu selects the playing preset");
       combo->setSelectedId(3, juce::sendNotificationSync);
+      pumpUntil([&] {
+        auto result = multisample->result(0);
+        return result && result->instrument && result->instrument->preset_index == names[2].index;
+      }, 1000);
       auto chosen = multisample->result(0);
       expect(chosen && chosen->instrument && chosen->hash == loaded_other->hash &&
              chosen->instrument->preset_index == names[2].index, "the rebuilt menu chooses the new file's presets");

@@ -16,6 +16,16 @@ namespace multisample {
     // DecentSampler documents no default release. A short one keeps samples
     // from clicking off at note-off without smearing drums.
     constexpr float kDefaultRelease = 0.1f;
+    // Work that grows with the product of two parts of a preset (every pair
+    // of samples in a group, every group a binding's tags reach, tag lists
+    // each sample inherits) shares this budget, past which the parse fails.
+    constexpr size_t kMaxParseWork = size_t(1) << 30;
+    // Real presets are well under a megabyte; these keep a crafted one from
+    // building a vast XML tree or nesting deep enough to overflow the stack.
+    constexpr int64_t kMaxPresetBytes = 4 << 20;
+    constexpr int kMaxXmlDepth = 64;
+    constexpr int kMaxXmlElements = 1 << 17;
+    constexpr int kMaxXmlAttributes = 1 << 19;
 
     // Attribute names lowercased, values trimmed.
     using Attributes = std::map<std::string, std::string>;
@@ -87,9 +97,10 @@ namespace multisample {
     // Tags compare without case.
     std::vector<std::string> tagList(const std::string& text) {
       std::vector<std::string> tags;
+      std::set<std::string> seen;
       for (const juce::String& part : juce::StringArray::fromTokens(juce::String(text), ",", "")) {
         const std::string tag = lower(part.trim().toStdString());
-        if (!tag.empty() && std::find(tags.begin(), tags.end(), tag) == tags.end())
+        if (!tag.empty() && seen.insert(tag).second)
           tags.push_back(tag);
       }
       return tags;
@@ -140,7 +151,7 @@ namespace multisample {
     class Parser {
       public:
         Parser(const juce::File& main_file, const SfzParser::Options& options) :
-            main_file_(main_file), options_(options) {
+            main_file_(main_file), options_(options), policy_(options.confine_to) {
           if (options_.search_roots.empty())
             roots_.push_back(main_file.getParentDirectory());
           else
@@ -158,15 +169,24 @@ namespace multisample {
           if (text != nullptr)
             contents = *text;
           else {
-            if (!main_file_.existsAsFile()) {
+            if (!isRegularInstrumentFile(main_file_)) {
               result_.error = "Cannot open " + main_file_.getFullPathName().toStdString();
+              return std::move(result_);
+            }
+            if (main_file_.getSize() > kMaxPresetBytes) {
+              result_.error = kTooLargeError;
               return std::move(result_);
             }
             contents = main_file_.loadFileAsString().toStdString();
           }
           result_.text_files.push_back(main_file_);
+          if (static_cast<int64_t>(contents.size()) > kMaxPresetBytes) {
+            result_.error = kTooLargeError;
+            return std::move(result_);
+          }
 
           juce::XmlDocument document(juce::String::fromUTF8(contents.c_str()));
+          document.setParseLimits(kMaxXmlDepth, kMaxXmlElements, kMaxXmlAttributes);
           std::unique_ptr<juce::XmlElement> root = document.getDocumentElement();
           if (root == nullptr) {
             result_.error = "The DecentSampler preset is not valid XML: " + document.getLastParseError().toStdString();
@@ -183,6 +203,16 @@ namespace multisample {
           }
 
           readGroups(*groups);
+          size_t num_samples = 0;
+          for (const Group& group : groups_list_) {
+            num_samples += group.samples.size();
+            group_tag_count_ += group.tags.size();
+          }
+          // Each sample makes at most one region.
+          if (num_samples > kMaxRegions) {
+            result_.error = kTooLargeError;
+            return std::move(result_);
+          }
           readTags(root->getChildByName("tags"));
           applyControls(root->getChildByName("ui"));
           for (const auto* child : root->getChildIterator()) {
@@ -191,6 +221,8 @@ namespace multisample {
               ignored_elements_.insert(name);
           }
           buildRegions();
+          if (!result_.error.empty())
+            return std::move(result_);
 
           Instrument& instrument = *result_.instrument;
           for (const auto& unsupported : unsupported_) {
@@ -205,12 +237,29 @@ namespace multisample {
             instrument.warnings.push_back("Ignored <" + element + "> element");
           for (const auto& note : notes_)
             instrument.warnings.push_back(note);
+          if (refused_.count > 0)
+            instrument.warnings.push_back(refused_.text());
           if (result_.error.empty() && instrument.regions.empty())
-            result_.error = "The DecentSampler preset has no samples.";
+            result_.error = refused_.count > 0 ? refused_.text() : "The DecentSampler preset has no samples.";
           return std::move(result_);
         }
 
       private:
+        // Counts work against kMaxParseWork; false, with the error set, past it.
+        bool spend(size_t units) {
+          work_ += units;
+          if (work_ <= kMaxParseWork)
+            return true;
+          if (result_.error.empty())
+            result_.error = kTooLargeError;
+          return false;
+        }
+
+        // A tag list read for each sample or binding, which may repeat one long list.
+        std::vector<std::string> spentTagList(const std::string& text) {
+          return spend(text.size()) ? tagList(text) : std::vector<std::string>();
+        }
+
         void readGroups(const juce::XmlElement& groups) {
           groups_ = attributesOf(groups);
           tally(groups_);
@@ -513,10 +562,12 @@ namespace multisample {
 
           std::vector<std::string> tags;
           if (const std::string* group_tags = find(binding, "grouptags"))
-            tags = tagList(*group_tags);
+            tags = spentTagList(*group_tags);
           else if (const std::string* any_tags = find(binding, "tags"))
-            tags = tagList(*any_tags);
+            tags = spentTagList(*any_tags);
           if (!tags.empty()) {
+            if (!spend(tags.size() * (groups_list_.size() + group_tag_count_)))
+              return;
             for (Group& group : groups_list_) {
               for (const std::string& tag : tags) {
                 if (std::find(group.tags.begin(), group.tags.end(), tag) != group.tags.end()) {
@@ -638,7 +689,7 @@ namespace multisample {
           for (const Group& group : groups_list_) {
             for (const Attributes& sample : group.samples) {
               if (const std::string* list = inherited(group, sample, "silencedbytags")) {
-                for (const std::string& tag : tagList(*list))
+                for (const std::string& tag : spentTagList(*list))
                   silencing.insert(tag);
               }
             }
@@ -680,33 +731,52 @@ namespace multisample {
             const std::string* group_tuning = own(group.overrides, group.attributes, { "grouptuning" });
 
             // A round robin without seqLength runs over the positions of the
-            // group's samples that share some of its keys and velocities.
-            auto overlaps = [&](const Attributes& a, const Attributes& b) {
-              return inheritedNumber(group, a, "lonote", 0) <= inheritedNumber(group, b, "hinote", 127) &&
-                     inheritedNumber(group, b, "lonote", 0) <= inheritedNumber(group, a, "hinote", 127) &&
-                     inheritedNumber(group, a, "lovel", 0) <= inheritedNumber(group, b, "hivel", 127) &&
-                     inheritedNumber(group, b, "lovel", 0) <= inheritedNumber(group, a, "hivel", 127);
+            // group's samples that share some of its keys and velocities. That
+            // compares every pair, so each sample's numbers are read once and
+            // each sample's answer is kept.
+            struct Placement {
+              double lonote, hinote, lovel, hivel, position;
             };
-            auto positionsAround = [&](const Attributes& sample) {
-              int positions = 1;
-              for (const Attributes& other : group.samples) {
-                if (overlaps(sample, other))
-                  positions = std::max(positions, static_cast<int>(inheritedNumber(group, other, "seqposition", 1)));
+            std::vector<Placement> placements;
+            std::vector<int> positions(group.samples.size(), 0);
+            auto positionsAround = [&](size_t index) {
+              if (placements.empty()) {
+                for (const Attributes& other : group.samples) {
+                  placements.push_back({ inheritedNumber(group, other, "lonote", 0),
+                                         inheritedNumber(group, other, "hinote", 127),
+                                         inheritedNumber(group, other, "lovel", 0),
+                                         inheritedNumber(group, other, "hivel", 127),
+                                         inheritedNumber(group, other, "seqposition", 1) });
+                }
               }
-              return positions;
+              if (positions[index] > 0)
+                return positions[index];
+              if (!spend(placements.size()))
+                return 1;
+              const Placement& a = placements[index];
+              int result = 1;
+              for (const Placement& b : placements) {
+                if (a.lonote <= b.hinote && b.lonote <= a.hinote && a.lovel <= b.hivel && b.lovel <= a.hivel)
+                  result = std::max(result, static_cast<int>(b.position));
+              }
+              return positions[index] = result;
             };
 
-            for (const Attributes& sample : group.samples) {
+            for (size_t index = 0; index < group.samples.size(); ++index) {
+              const Attributes& sample = group.samples[index];
               const std::string* path = find(sample, "path");
               if (path == nullptr || path->empty()) {
                 missing_paths++;
                 continue;
               }
 
+              if (!spend(group.tags.size()))
+                return;
               std::vector<std::string> tags = group.tags;
               if (const std::string* own_tags = find(sample, "tags")) {
-                for (const std::string& tag : tagList(*own_tags)) {
-                  if (std::find(tags.begin(), tags.end(), tag) == tags.end())
+                std::set<std::string> known(tags.begin(), tags.end());
+                for (const std::string& tag : spentTagList(*own_tags)) {
+                  if (known.insert(tag).second)
                     tags.push_back(tag);
                 }
               }
@@ -840,14 +910,14 @@ namespace multisample {
               // they take turns. An explicit seqMode="always" still stacks.
               const std::string* mode_text = inherited(group, sample, "seqmode");
               std::string mode = mode_text ? lower(*mode_text) : "always";
-              if (mode_text == nullptr && positionsAround(sample) > 1) {
+              if (mode_text == nullptr && positionsAround(index) > 1) {
                 mode = "round_robin";
                 inferred_round_robins++;
               }
               const int position = std::max(1, static_cast<int>(inheritedNumber(group, sample, "seqposition", 1)));
               int length = static_cast<int>(inheritedNumber(group, sample, "seqlength", 0));
               if (length <= 0 && mode != "always")
-                length = positionsAround(sample);
+                length = positionsAround(index);
               if (length > 1 && position <= length) {
                 if (mode == "round_robin") {
                   region.seq_length = length;
@@ -869,7 +939,7 @@ namespace multisample {
               }
               several_choke_tags = several_choke_tags || choke_tags > 1;
               if (const std::string* list = inherited(group, sample, "silencedbytags")) {
-                const std::vector<std::string> silencers = tagList(*list);
+                const std::vector<std::string> silencers = spentTagList(*list);
                 if (!silencers.empty())
                   region.off_by = tagId(silencers.front());
                 several_silencers = several_silencers || silencers.size() > 1;
@@ -950,17 +1020,19 @@ namespace multisample {
 
         void addSample(Region& region, const std::string& written) {
           bool absolute = false;
-          const juce::File file = resolveInstrumentPath(written, roots_, options_.path_overrides, &absolute);
-          region.sample_path = file.getFullPathName().toStdString();
-          bool known = false;
-          for (auto& reference : result_.samples) {
-            if (reference.file == file) {
-              reference.played = true;
-              known = true;
-            }
+          const juce::File file = resolveInstrumentPath(written, roots_, options_.path_overrides, policy_, &absolute);
+          if (file == juce::File()) {
+            refused_.add(written);
+            return;
           }
-          if (!known)
+          region.sample_path = file.getFullPathName().toStdString();
+          auto known = sample_index_.find(file);
+          if (known != sample_index_.end())
+            result_.samples[known->second].played = true;
+          else {
+            sample_index_.emplace(file, result_.samples.size());
             result_.samples.push_back({ written, file, absolute, true });
+          }
           region.buildVelocityCurve();
           result_.instrument->regions.push_back(std::move(region));
         }
@@ -975,18 +1047,25 @@ namespace multisample {
             return;
           const std::string written = juce::String(*path).replaceCharacter('\\', '/').toStdString();
           bool absolute = false;
-          const juce::File file = resolveInstrumentPath(written, roots_, options_.path_overrides, &absolute);
-          for (const auto& reference : result_.samples) {
-            if (reference.file == file)
-              return;
+          const juce::File file = resolveInstrumentPath(written, roots_, options_.path_overrides, policy_, &absolute);
+          if (file == juce::File()) {
+            refused_.add(written);
+            return;
           }
-          result_.samples.push_back({ written, file, absolute, false });
+          if (sample_index_.emplace(file, result_.samples.size()).second)
+            result_.samples.push_back({ written, file, absolute, false });
         }
 
         juce::File main_file_;
         SfzParser::Options options_;
+        PathPolicy policy_;
         std::vector<juce::File> roots_;
         SfzParser::Result result_;
+        // Index of each file in result_.samples, ordered as juce::File compares.
+        std::map<juce::File, size_t> sample_index_;
+        RefusedPaths refused_;
+        size_t group_tag_count_ = 0;
+        size_t work_ = 0;
 
         Attributes groups_;
         Attributes instrument_overrides_;

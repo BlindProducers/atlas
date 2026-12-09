@@ -137,7 +137,15 @@ same way, from the preset's folder, ignoring case when the exact path is missing
   - It is trimmed, least recently used first, above 20 GB, never removing an instrument a slot uses.
   - Editing a cached SFZ or DecentSampler preset works on a copy of its text in `Working/<hash>`.
 - **Size limits:** JUCE's zip code has no ZIP64, so a container holds at most 4 GB and 65,000 files.
-  - A sample file has no length cap: DecentSampler instruments often slice one recording of most of an hour. A WAV or AIFF must hold every frame its header claims, and no file may decode to more than the instrument's memory budget (70% of RAM).
+  - A sample file has no length cap: DecentSampler instruments often slice one recording of most of an hour. A WAV or AIFF must hold every frame its header claims, and no file may decode to more than the instrument's memory budget (70% of RAM). A file's bytes count against the budget while it is read.
+- **Instruments from other people:** a load fails past these limits, most with "Instrument too large.":
+  - At most 65,536 regions in any format, and 4.2 million zones and generators visited to build one SF2 preset.
+  - SFZ: 32 MB of text with every include, 4,096 includes read, 16 MB of text added by `#define` expansion, 16.7 million opcodes applied to regions. `#include` reads only `.sfz` and `.sfzh` files.
+  - DecentSampler: 4 MB of text; JUCE's `XmlDocument` with `setParseLimits` (`third_party/patches/juce8-xml-parse-limits.patch`): 64 levels of nesting, 131,072 elements, 524,288 attributes, and no DTD entity expansion.
+  - Only regular files are read, never a device or a folder. A sample that does not decode is not stored in a preset.
+  - A path an instrument writes that starts with "~" or names a network share (`\\server`, `//server`) is refused.
+  - Instruments in the cache, which come with presets, read only from their cache folder and working copy; instruments in the Community and Third Party libraries read only from that library's Multisamples folder. Both are checked by real path, so a link cannot lead out. Instruments the user keeps elsewhere, the User and Factory libraries included, read from anywhere. Refused paths are reported as a warning.
+  - A preset from a bank or a container may not name a network path for its instrument; host state and other presets may.
 
 ## Tests
 

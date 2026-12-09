@@ -24353,9 +24353,11 @@ void SynthEditor::stepInstrumentPreset(int oscillator, int direction) {
   }
   const auto& presets = result->instrument->preset_names;
   const int count = static_cast<int>(presets.size());
+  // The chosen preset, which a press before this one may still be building.
+  const int chosen = manager->spec(oscillator).sf2_index;
   int position = 0;
   for (int i = 0; i < count; ++i) {
-    if (presets[static_cast<size_t>(i)].index == result->instrument->preset_index)
+    if (presets[static_cast<size_t>(i)].index == chosen)
       position = i;
   }
   position = (position + direction + count) % count;

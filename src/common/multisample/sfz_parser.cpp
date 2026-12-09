@@ -5,6 +5,7 @@
 #include <array>
 #include <cctype>
 #include <cmath>
+#include <filesystem>
 #include <iterator>
 #include <limits>
 #include <set>
@@ -52,39 +53,112 @@ namespace multisample {
       return current;
     }
 
+    // "//server/share" or "\\server\share": Windows would connect to the
+    // server, and send it the user's credentials.
+    bool isNetworkPath(const juce::String& path) {
+      return path.startsWith("//") || path.startsWith("\\\\");
+    }
+
+    juce::File realPath(const juce::File& file) {
+      std::error_code code;
+      const std::filesystem::path path =
+          std::filesystem::weakly_canonical(std::filesystem::u8path(file.getFullPathName().toStdString()), code);
+      return code ? juce::File() : juce::File(juce::String::fromUTF8(path.u8string().c_str()));
+    }
   } // namespace
+
+  PathPolicy::PathPolicy(const std::vector<juce::File>& folders) : folders_(folders) {
+    for (const juce::File& folder : folders_)
+      real_folders_.push_back(realPath(folder));
+  }
+
+  bool PathPolicy::allows(const juce::File& file) const {
+    if (folders_.empty())
+      return true;
+    // Inside by name first, so nothing outside is ever looked at on disk;
+    // then by real path, so a link in the folder cannot lead out of it.
+    bool inside = false;
+    for (const juce::File& folder : folders_)
+      inside = inside || file.isAChildOf(folder);
+    if (!inside)
+      return false;
+    const juce::File real = realPath(file);
+    for (const juce::File& folder : real_folders_) {
+      if (real != juce::File() && folder != juce::File() && real.isAChildOf(folder))
+        return true;
+    }
+    return false;
+  }
 
   bool isAbsoluteInstrumentPath(const std::string& path) {
     return isAbsolutePath(path);
   }
 
+  bool isRegularInstrumentFile(const juce::File& file) {
+    std::error_code code;
+    return std::filesystem::is_regular_file(std::filesystem::u8path(file.getFullPathName().toStdString()), code);
+  }
+
   juce::File resolveInstrumentPath(const std::string& written, const std::vector<juce::File>& roots,
-                                   const std::map<std::string, juce::File>& overrides, bool* absolute) {
+                                   const std::map<std::string, juce::File>& overrides, const PathPolicy& policy,
+                                   bool* absolute) {
+    if (absolute)
+      *absolute = false;
     auto override_entry = overrides.find(written);
     if (override_entry != overrides.end())
-      return override_entry->second;
+      return policy.allows(override_entry->second) ? override_entry->second : juce::File();
+    // A path the instrument names may not reach a server or a home folder
+    // (JUCE expands a leading "~"). Its own folder may be on a share.
+    if (isNetworkPath(juce::String(written)) || (!written.empty() && written[0] == '~'))
+      return {};
     if (isAbsolutePath(written)) {
       if (absolute)
         *absolute = true;
-      return juce::File(juce::String(written));
+      const juce::File file { juce::String(written) };
+      return policy.allows(file) ? file : juce::File();
     }
-    if (absolute)
-      *absolute = false;
+    // Only roots the path stays allowed under are looked in.
+    std::vector<juce::File> allowed_roots;
+    std::vector<juce::File> candidates;
     for (const juce::File& root : roots) {
-      juce::File candidate = root.getChildFile(juce::String(written));
+      const juce::File candidate = root.getChildFile(juce::String(written));
+      if (!policy.allows(candidate))
+        continue;
       if (candidate.exists())
         return candidate;
+      allowed_roots.push_back(root);
+      candidates.push_back(candidate);
     }
-    for (const juce::File& root : roots) {
-      juce::File candidate = findIgnoringCase(root, written);
-      if (candidate != juce::File())
+    for (const juce::File& root : allowed_roots) {
+      const juce::File candidate = findIgnoringCase(root, written);
+      if (candidate != juce::File() && policy.allows(candidate))
         return candidate;
     }
-    return roots.front().getChildFile(juce::String(written));
+    return candidates.empty() ? juce::File() : candidates.front();
+  }
+
+  void RefusedPaths::add(const std::string& written) {
+    if (count++ == 0)
+      first = written;
+  }
+
+  std::string RefusedPaths::text() const {
+    if (count == 1)
+      return "Refused unsafe path " + first;
+    return "Refused " + std::to_string(count) + " unsafe paths, such as " + first;
   }
 
   namespace {
     constexpr int kMaxIncludeDepth = 32;
+    // Bounds on what one parse may do, past which it fails with kTooLargeError.
+    // Includes count every time a file is read: nested includes can repeat one file endlessly.
+    constexpr int kMaxIncludes = 4096;
+    // The text #define values add on expansion.
+    constexpr size_t kMaxExpandedBytes = 16 << 20;
+    // Bytes of definition names compared while looking for defines to expand.
+    constexpr size_t kMaxExpandWork = size_t(1) << 30;
+    // Opcodes applied to regions: each region applies those of its global, master and group.
+    constexpr size_t kMaxAppliedOpcodes = size_t(1) << 24;
 
     struct Opcode {
       std::string name;
@@ -145,7 +219,7 @@ namespace multisample {
     class Parser {
       public:
         Parser(const juce::File& main_file, const SfzParser::Options& options) :
-            main_file_(main_file), options_(options) {
+            main_file_(main_file), options_(options), policy_(options.confine_to) {
           if (options_.search_roots.empty())
             roots_.push_back(main_file.getParentDirectory());
           else
@@ -161,11 +235,14 @@ namespace multisample {
         SfzParser::Result run(const std::string* text) {
           if (text != nullptr) {
             result_.text_files.push_back(main_file_);
-            parseText(*text, 0);
+            if (addText(text->size()))
+              parseText(*text, 0);
           }
           else
             parseFile(main_file_, 0);
           finishRegion();
+          if (failed())
+            return std::move(result_);
           finishCurve();
           resolveCurves();
 
@@ -176,8 +253,10 @@ namespace multisample {
           }
           for (const auto& header : ignored_headers_)
             instrument.warnings.push_back("Ignored <" + header + "> blocks");
-          if (result_.error.empty() && instrument.regions.empty())
-            result_.error = "The SFZ file has no regions.";
+          if (refused_.count > 0)
+            instrument.warnings.push_back(refused_.text());
+          if (instrument.regions.empty())
+            result_.error = refused_.count > 0 ? refused_.text() : "The SFZ file has no regions.";
           return std::move(result_);
         }
 
@@ -185,10 +264,28 @@ namespace multisample {
         enum class Level { kNone, kControl, kGlobal, kMaster, kGroup, kRegion, kCurve, kIgnored };
 
         juce::File resolve(const std::string& written, bool* absolute = nullptr) const {
-          return resolveInstrumentPath(written, roots_, options_.path_overrides, absolute);
+          return resolveInstrumentPath(written, roots_, options_.path_overrides, policy_, absolute);
+        }
+
+        bool failed() const { return !result_.error.empty(); }
+
+        void fail() {
+          if (result_.error.empty())
+            result_.error = kTooLargeError;
+        }
+
+        // Counts text read against the instrument's limit.
+        bool addText(int64_t bytes) {
+          text_bytes_ += bytes;
+          if (text_bytes_ <= kMaxInstrumentTextBytes)
+            return true;
+          fail();
+          return false;
         }
 
         void parseFile(const juce::File& file, int depth) {
+          if (failed())
+            return;
           const juce::String path = file.getFullPathName();
           if (depth > kMaxIncludeDepth) {
             result_.instrument->warnings.push_back("Includes nested too deeply at " + path.toStdString());
@@ -198,13 +295,15 @@ namespace multisample {
             result_.instrument->warnings.push_back("Circular include of " + path.toStdString());
             return;
           }
-          if (!file.existsAsFile()) {
+          if (!isRegularInstrumentFile(file)) {
             if (depth == 0)
               result_.error = "Cannot open " + path.toStdString();
             else
               result_.instrument->missing_files.push_back(path.toStdString());
             return;
           }
+          if ((depth > 0 && ++includes_ > kMaxIncludes) || !addText(file.getSize()))
+            return fail();
 
           bool seen = false;
           for (const juce::File& existing : result_.text_files)
@@ -213,17 +312,27 @@ namespace multisample {
             result_.text_files.push_back(file);
 
           include_stack_.insert(path);
-          parseText(file.loadFileAsString().toStdString(), depth);
+          // Text that is not UTF-8 is read as Windows-1252, which can grow it.
+          const std::string text = file.loadFileAsString().toStdString();
+          if (addText(static_cast<int64_t>(text.size()) - file.getSize()))
+            parseText(text, depth);
           include_stack_.erase(path);
         }
 
-        std::string expand(const std::string& text) const {
-          if (text.find('$') == std::string::npos || defines_.empty())
+        std::string expand(const std::string& text) {
+          if (text.find('$') == std::string::npos || defines_.empty() || failed())
             return text;
           std::string result;
           size_t i = 0;
           while (i < text.size()) {
             if (text[i] == '$') {
+              // Every definition is compared at each '$': bound that work as
+              // well as the text the replacements add.
+              expand_work_ += define_name_bytes_;
+              if (expand_work_ > kMaxExpandWork) {
+                fail();
+                return {};
+              }
               // Longest matching definition wins ($kick before $k).
               size_t best = 0;
               const std::string* replacement = nullptr;
@@ -235,6 +344,11 @@ namespace multisample {
                 }
               }
               if (replacement != nullptr) {
+                expanded_bytes_ += replacement->size();
+                if (expanded_bytes_ > kMaxExpandedBytes) {
+                  fail();
+                  return {};
+                }
                 result += *replacement;
                 i += best;
                 continue;
@@ -253,7 +367,7 @@ namespace multisample {
               i++;
           };
 
-          while (i < size) {
+          while (i < size && !failed()) {
             const char c = text[i];
             if (isSpace(c)) {
               i++;
@@ -287,8 +401,16 @@ namespace multisample {
                 const size_t comment = value.find("//");
                 if (comment != std::string::npos)
                   value = value.substr(0, comment);
-                if (!name.empty() && name[0] == '$')
-                  defines_[name] = expand(trim(value));
+                if (!name.empty() && name[0] == '$') {
+                  std::string expanded = expand(trim(value));
+                  auto define = defines_.find(name);
+                  if (define == defines_.end()) {
+                    defines_.emplace(name, std::move(expanded));
+                    define_name_bytes_ += name.size();
+                  }
+                  else
+                    define->second = std::move(expanded);
+                }
               }
               else if (directive == "include") {
                 while (i < size && (text[i] == ' ' || text[i] == '\t'))
@@ -301,7 +423,15 @@ namespace multisample {
                   }
                   const std::string written = normalizeSlashes(expand(text.substr(i + 1, close - i - 1)));
                   i = close + 1;
-                  parseFile(resolve(written), depth + 1);
+                  // Only SFZ text is read, since every file read is stored in
+                  // the presets that use the instrument.
+                  const juce::String name(written);
+                  const bool sfz = name.endsWithIgnoreCase(".sfz") || name.endsWithIgnoreCase(".sfzh");
+                  const juce::File file = sfz ? resolve(written) : juce::File();
+                  if (file == juce::File())
+                    refused_.add(written);
+                  else
+                    parseFile(file, depth + 1);
                 }
                 else
                   skipLine();
@@ -335,29 +465,30 @@ namespace multisample {
             }
             const std::string name = expand(text.substr(name_start, name_end - name_start));
             i++;
-            size_t value_start = i;
-            size_t limit = value_start;
-            while (limit < size && text[limit] != '\n' && text[limit] != '\r' && text[limit] != '<' &&
-                   !(text[limit] == '/' && limit + 1 < size && text[limit + 1] == '/')) {
-              limit++;
-            }
-            size_t value_end = limit;
-            for (size_t j = value_start; j < limit; ++j) {
-              if (!isSpace(text[j]))
+            const size_t value_start = i;
+            // One pass, so that a long line of opcodes is not scanned to its end once per opcode.
+            auto endsValue = [&](size_t p) {
+              return text[p] == '\n' || text[p] == '\r' || text[p] == '<' ||
+                     (text[p] == '/' && p + 1 < size && text[p + 1] == '/');
+            };
+            size_t value_end = value_start;
+            while (value_end < size && !endsValue(value_end)) {
+              if (!isSpace(text[value_end])) {
+                value_end++;
                 continue;
-              size_t k = j;
-              while (k < limit && isSpace(text[k]))
-                k++;
-              size_t name_end = k;
-              while (name_end < limit && isNameChar(text[name_end]))
-                name_end++;
-              size_t equals = name_end;
-              while (equals < limit && (text[equals] == ' ' || text[equals] == '\t'))
-                equals++;
-              if (name_end > k && equals < limit && text[equals] == '=') {
-                value_end = j;
-                break;
               }
+              size_t k = value_end;
+              while (k < size && isSpace(text[k]) && !endsValue(k))
+                k++;
+              size_t next_name_end = k;
+              while (next_name_end < size && isNameChar(text[next_name_end]))
+                next_name_end++;
+              size_t equals = next_name_end;
+              while (equals < size && (text[equals] == ' ' || text[equals] == '\t'))
+                equals++;
+              if (next_name_end > k && equals < size && text[equals] == '=')
+                break;
+              value_end = k;
             }
             const std::string value = expand(trim(text.substr(value_start, value_end - value_start)));
             i = value_end;
@@ -565,6 +696,11 @@ namespace multisample {
           if (!in_region_)
             return;
           in_region_ = false;
+          if (failed())
+            return;
+          applied_opcodes_ += global_.size() + master_.size() + group_.size() + region_.size();
+          if (result_.instrument->regions.size() >= kMaxRegions || applied_opcodes_ > kMaxAppliedOpcodes)
+            return fail();
 
           Region region;
           bool disabled = false;
@@ -597,11 +733,12 @@ namespace multisample {
           const std::string written = default_path_ + region.sample_path;
           bool absolute = false;
           juce::File file = resolve(written, &absolute);
+          if (file == juce::File()) {
+            refused_.add(written);
+            return;
+          }
           region.sample_path = file.getFullPathName().toStdString();
-          bool known = false;
-          for (const auto& reference : result_.samples)
-            known = known || reference.file == file;
-          if (!known)
+          if (sample_files_.insert(file).second)
             result_.samples.push_back({ written, file, absolute });
 
           region.buildVelocityCurve();
@@ -865,9 +1002,19 @@ namespace multisample {
 
         juce::File main_file_;
         SfzParser::Options options_;
+        PathPolicy policy_;
         std::vector<juce::File> roots_;
         SfzParser::Result result_;
+        // Ordered as juce::File compares, without case where the system does.
+        std::set<juce::File> sample_files_;
+        RefusedPaths refused_;
         std::map<std::string, std::string> defines_;
+        size_t define_name_bytes_ = 0;
+        size_t expand_work_ = 0;
+        size_t expanded_bytes_ = 0;
+        int64_t text_bytes_ = 0;
+        int includes_ = 0;
+        size_t applied_opcodes_ = 0;
         std::set<juce::String> include_stack_;
         std::map<std::string, int> unsupported_;
         std::set<std::string> ignored_headers_;

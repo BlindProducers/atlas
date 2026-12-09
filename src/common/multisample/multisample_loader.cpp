@@ -411,6 +411,62 @@ namespace multisample {
           memory += job.data->memoryBytes();
       }
 
+      // Only audio is read and kept: a file that is not audio never goes into
+      // a preset, whatever path the instrument gave.
+      auto readJob = [&](Job& job, std::vector<char>& scratch) {
+        if (!isRegularInstrumentFile(job.file)) {
+          job.error = "missing";
+          return;
+        }
+        if (!job.decode) {
+          std::unique_ptr<juce::AudioFormatReader> reader(formatManager().createReaderFor(job.file));
+          if (reader == nullptr)
+            job.error = "unsupported audio format";
+          else if (!checksumFile(job.file, scratch, job.size, job.crc))
+            job.error = "missing";
+          else {
+            job.modified = job.file.getLastModificationTime();
+            job.read = true;
+          }
+          return;
+        }
+
+        // The file's bytes count against the budget while they are in
+        // memory, so files read at once cannot add up past it.
+        struct Reservation {
+          std::atomic<size_t>& memory;
+          const size_t bytes;
+          ~Reservation() { memory -= bytes; }
+        };
+        std::shared_ptr<SampleData> data;
+        std::string error = "missing";
+        {
+          const Reservation reservation { memory, static_cast<size_t>(std::max<int64_t>(0, job.file.getSize())) };
+          if ((memory += reservation.bytes) > budget) {
+            over_budget = true;
+            return;
+          }
+          juce::MemoryBlock bytes;
+          if (job.file.loadFileAsData(bytes)) {
+            data = decodeSample(bytes.getData(), bytes.getSize(), error);
+            if (data != nullptr) {
+              job.size = static_cast<int64_t>(bytes.getSize());
+              job.modified = job.file.getLastModificationTime();
+              job.crc = crc32(bytes.getData(), bytes.getSize());
+              job.read = true;
+            }
+          }
+        }
+        if (data == nullptr) {
+          job.error = error;
+          return;
+        }
+        memory += data->memoryBytes();
+        if (memory > budget)
+          over_budget = true;
+        job.data = data;
+      };
+
       auto work = [&] {
         std::vector<char> scratch;
         while (!cancelled && !over_budget) {
@@ -418,34 +474,13 @@ namespace multisample {
           if (index >= static_cast<int>(jobs.size()))
             break;
           Job& job = jobs[static_cast<size_t>(index)];
-          if (job.decode && !job.data) {
-            juce::MemoryBlock bytes;
-            if (!job.file.existsAsFile() || !job.file.loadFileAsData(bytes)) {
-              job.error = "missing";
+          if ((job.decode && !job.data) || (!job.decode && !job.read)) {
+            // Nothing would catch an exception on these threads.
+            try {
+              readJob(job, scratch);
             }
-            else {
-              job.size = static_cast<int64_t>(bytes.getSize());
-              job.modified = job.file.getLastModificationTime();
-              job.crc = crc32(bytes.getData(), bytes.getSize());
-              job.read = true;
-              std::string error;
-              std::shared_ptr<SampleData> data = decodeSample(bytes.getData(), bytes.getSize(), error);
-              if (data == nullptr)
-                job.error = error;
-              else {
-                memory += data->memoryBytes();
-                if (memory > budget)
-                  over_budget = true;
-                job.data = data;
-              }
-            }
-          }
-          else if (!job.decode && !job.read) {
-            if (!job.file.existsAsFile() || !checksumFile(job.file, scratch, job.size, job.crc))
-              job.error = "missing";
-            else {
-              job.modified = job.file.getLastModificationTime();
-              job.read = true;
+            catch (const std::exception&) {
+              job.error = "not enough memory";
             }
           }
           completed++;
@@ -601,7 +636,7 @@ namespace multisample {
   } // namespace
 
   std::shared_ptr<LoadResult> loadInstrument(const LoadRequest& request, const ProgressCallback& progress) {
-    if (!request.file.existsAsFile()) {
+    if (!isRegularInstrumentFile(request.file)) {
       auto result = std::make_shared<LoadResult>();
       result->error = "Instrument not found: " + request.file.getFullPathName().toStdString();
       return result;
@@ -626,7 +661,12 @@ namespace multisample {
       result->error = "Not a SoundFont.";
       return result;
     }
-    std::shared_ptr<Instrument> instrument = base.sf2->buildPreset(preset_index, base.sf2_pool);
+    std::string error;
+    std::shared_ptr<Instrument> instrument = base.sf2->buildPreset(preset_index, base.sf2_pool, &error);
+    if (!error.empty()) {
+      result->error = error;
+      return result;
+    }
     if (instrument->regions.empty() && instrument->warnings.empty())
       instrument->warnings.push_back("This preset has no playable regions.");
     result->instrument = instrument;

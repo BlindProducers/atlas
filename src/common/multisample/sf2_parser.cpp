@@ -53,6 +53,10 @@ namespace multisample {
     constexpr float kEnvelopeRangeDb = 96.0f;
     // Exclusive classes become choke groups outside the range SFZ files use.
     constexpr int64_t kExclusiveClassGroupBase = int64_t(1) << 40;
+    // Zones visited and generators applied while building one preset. Every
+    // preset zone visits every zone of its instrument, so a small file could
+    // ask for billions.
+    constexpr int64_t kMaxBuildWork = int64_t(1) << 22;
 
     struct GeneratorSet {
       std::array<int, Sf2File::kNumGenerators> values {};
@@ -361,8 +365,8 @@ namespace multisample {
     return pool;
   }
 
-  std::shared_ptr<Instrument> Sf2File::buildPreset(int preset_index,
-                                                   std::shared_ptr<const std::vector<int16_t>> pool) const {
+  std::shared_ptr<Instrument> Sf2File::buildPreset(int preset_index, std::shared_ptr<const std::vector<int16_t>> pool,
+                                                   std::string* error) const {
     auto instrument = std::make_shared<Instrument>();
     instrument->format = "sf2";
     instrument->name = name_;
@@ -388,6 +392,14 @@ namespace multisample {
       return true;
     };
 
+    int64_t work = 0;
+    auto tooLarge = [&] {
+      instrument->regions.clear();
+      if (error)
+        *error = kTooLargeError;
+      return instrument;
+    };
+
     const int preset_bag_start = preset_headers_[preset_index].bag;
     const int preset_bag_end = preset_headers_[preset_index + 1].bag;
     GeneratorSet preset_global;
@@ -396,6 +408,7 @@ namespace multisample {
       int last = 0;
       if (!generatorRange(preset_bags_, preset_generators_, bag, first, last) || first == last)
         continue;
+      work += 1 + last - first;
       if (preset_generators_[last - 1].oper != kInstrument) {
         if (bag == preset_bag_start) {
           for (int g = first; g < last; ++g)
@@ -422,8 +435,12 @@ namespace multisample {
       for (int ibag = instrument_bag_start; ibag < instrument_bag_end; ++ibag) {
         int ifirst = 0;
         int ilast = 0;
+        work++;
+        if (work > kMaxBuildWork)
+          return tooLarge();
         if (!generatorRange(instrument_bags_, instrument_generators_, ibag, ifirst, ilast) || ifirst == ilast)
           continue;
+        work += ilast - ifirst;
         if (instrument_generators_[ilast - 1].oper != kSampleId) {
           if (ibag == instrument_bag_start) {
             for (int g = ifirst; g < ilast; ++g)
@@ -518,6 +535,8 @@ namespace multisample {
           region.off_mode = OffMode::kFast;
         }
 
+        if (instrument->regions.size() >= kMaxRegions)
+          return tooLarge();
         region.buildVelocityCurve();
         instrument->regions.push_back(std::move(region));
       }

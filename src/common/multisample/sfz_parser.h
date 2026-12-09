@@ -12,12 +12,41 @@
 namespace vital {
 namespace multisample {
 
+  // The most text one instrument may read, its main file and every include together.
+  constexpr int64_t kMaxInstrumentTextBytes = 32ll << 20;
+
+  // Which files an instrument from other people may read: with folders
+  // given, nothing outside them, followed through links. Without, any file.
+  class PathPolicy {
+    public:
+      explicit PathPolicy(const std::vector<juce::File>& folders = {});
+      bool allows(const juce::File& file) const;
+
+    private:
+      std::vector<juce::File> folders_;
+      std::vector<juce::File> real_folders_;
+  };
+
   // Finds a file an instrument names: an override first, then each root in
   // order, then each root again ignoring case. Missing files resolve
-  // against the first root. Shared by the SFZ and DecentSampler parsers.
+  // against the first root. Returns no file for a path the policy refuses,
+  // and for a written network path or one starting with "~". Shared by the
+  // SFZ and DecentSampler parsers.
   juce::File resolveInstrumentPath(const std::string& written, const std::vector<juce::File>& roots,
-                                   const std::map<std::string, juce::File>& overrides, bool* absolute = nullptr);
+                                   const std::map<std::string, juce::File>& overrides, const PathPolicy& policy,
+                                   bool* absolute = nullptr);
   bool isAbsoluteInstrumentPath(const std::string& path);
+  // A plain file, not a folder, device or pipe, which a read could never finish.
+  bool isRegularInstrumentFile(const juce::File& file);
+
+  // Paths a parser refused, reported once as a warning, or as the error
+  // when nothing else is left to play.
+  struct RefusedPaths {
+    int count = 0;
+    std::string first;
+    void add(const std::string& written);
+    std::string text() const;
+  };
 
   // Parses SFZ text into an Instrument whose regions name their sample files
   // but hold no audio yet (the loader decodes them). Supported opcodes and the
@@ -32,6 +61,10 @@ namespace multisample {
         // Paths as written in the file (after default_path, with forward
         // slashes) mapped to the file that replaces them.
         std::map<std::string, juce::File> path_overrides;
+        // Folders every file the instrument reads must lie in (PathPolicy):
+        // set for instruments in the cache or a library, which come from
+        // other people. Empty: any file the user's own instrument names.
+        std::vector<juce::File> confine_to;
         // DecentSampler: control values by Control::index, replacing the
         // file's own (the user turned a knob).
         std::map<int, double> control_values;

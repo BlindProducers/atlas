@@ -74,7 +74,8 @@ namespace multisample {
 
       // The user chose a file.
       void loadFromUser(int slot, const juce::File& file);
-      // Switches an SF2 slot to another preset of the same file (instant).
+      // Switches an SF2 slot to another preset of the same file, built in
+      // the background from its samples; the spec names it at once.
       void selectSf2Preset(int slot, int preset_index);
       // Parses the SFZ text again (after editing), reusing decoded audio.
       void reload(int slot);
@@ -146,6 +147,9 @@ namespace multisample {
         bool populate_cache = false;
         // A control changed: parse the same file again, quietly.
         bool rebuild = false;
+        // Another preset of the playing SF2 file, built from its samples.
+        std::shared_ptr<const LoadResult> sf2_source;
+        int sf2_preset = -1;
       };
 
       void handleAsyncUpdate() override;

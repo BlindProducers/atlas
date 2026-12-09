@@ -21,6 +21,10 @@ namespace multisample {
     constexpr const char* kPresetEntry = "preset.json";
 
     bool isContainer(const juce::File& file);
+    // A path that stays inside whatever folder it is taken from: relative,
+    // with no "..", drive, or leading "~" (which JUCE expands to a home
+    // folder). Instrument files are stored and placed only by these.
+    bool isSafeRelativePath(const std::string& relative);
     // The preset JSON of a plain or container preset; at most `max_bytes`
     // bytes when positive (metadata reads).
     bool readPresetText(const juce::File& file, std::string& text, int64_t max_bytes = -1);

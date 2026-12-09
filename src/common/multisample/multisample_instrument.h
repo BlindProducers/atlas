@@ -14,6 +14,12 @@ namespace multisample {
   constexpr int kNumKeys = 128;
   constexpr int kNumCcs = 128;
 
+  // Instruments arrive inside shared presets, banks and downloads, so every
+  // parser bounds what a file may ask for. Real libraries stay far below
+  // these; past them the load fails with kTooLargeError.
+  constexpr size_t kMaxRegions = 65536;
+  constexpr const char* kTooLargeError = "Instrument too large.";
+
   // Decoded audio for one sample file, rounded to 16 bits. Shared between the
   // regions that play it and between instruments built from the same files.
   struct SampleData {

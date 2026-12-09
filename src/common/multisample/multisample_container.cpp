@@ -35,17 +35,6 @@ namespace container {
       return "multisample/" + hash + "/" + relative;
     }
 
-    bool safeRelative(const std::string& relative) {
-      if (relative.empty() || relative[0] == '/' || relative[0] == '\\' || relative.find(':') != std::string::npos)
-        return false;
-      juce::StringArray parts = juce::StringArray::fromTokens(juce::String(relative), "/\\", "");
-      for (const juce::String& part : parts) {
-        if (part == "..")
-          return false;
-      }
-      return true;
-    }
-
     bool isTextFile(const juce::String& name) {
       return name.endsWithIgnoreCase(".sfz") || name.endsWithIgnoreCase(".sfzh") || name.endsWithIgnoreCase(".dspreset") ||
              name.endsWithIgnoreCase(".txt") || name.endsWithIgnoreCase(".json");
@@ -67,6 +56,18 @@ namespace container {
       return total;
     }
   } // namespace
+
+  bool isSafeRelativePath(const std::string& relative) {
+    // JUCE expands a path starting with "~" to a home folder.
+    if (relative.empty() || relative[0] == '/' || relative[0] == '\\' || relative[0] == '~' ||
+        relative.find(':') != std::string::npos)
+      return false;
+    for (const juce::String& part : juce::StringArray::fromTokens(juce::String(relative), "/\\", "")) {
+      if (part == "..")
+        return false;
+    }
+    return true;
+  }
 
   bool isContainer(const juce::File& file) {
     juce::FileInputStream stream(file);
@@ -118,7 +119,7 @@ namespace container {
       if (!written.insert(instrument.hash).second)
         continue;
       for (const FileInfo& info : instrument.files) {
-        if (!safeRelative(info.relative)) {
+        if (!isSafeRelativePath(info.relative)) {
           error = "Cannot store " + info.relative + " in a preset.";
           return false;
         }
@@ -269,7 +270,7 @@ namespace container {
     int64_t done = 0;
     std::vector<char> buffer(1 << 20);
     for (const FileInfo& info : files) {
-      if (!safeRelative(info.relative)) {
+      if (!isSafeRelativePath(info.relative)) {
         error = "The preset names an unsafe path: " + info.relative;
         folder.deleteRecursively();
         return false;
@@ -384,7 +385,7 @@ namespace container {
     std::vector<const FileInfo*> to_copy;
     int64_t copy_bytes = 0;
     for (const FileInfo& info : files) {
-      if (!safeRelative(info.relative)) {
+      if (!isSafeRelativePath(info.relative)) {
         error = "The instrument names an unsafe path: " + info.relative;
         return false;
       }
@@ -393,6 +394,10 @@ namespace container {
         return false;
       }
       const juce::File target = folder.getChildFile(juce::String(info.relative));
+      if (!target.isAChildOf(folder)) {
+        error = "The instrument names an unsafe path: " + info.relative;
+        return false;
+      }
       target.getParentDirectory().createDirectory();
       target.deleteFile();
       std::error_code code;
@@ -423,7 +428,7 @@ namespace container {
   bool populateCache(const std::string& hash, const std::vector<FileInfo>& files, int64_t max_copy_bytes,
                      const std::function<bool()>& cancelled) {
     std::lock_guard<std::mutex> lock(cacheWriteMutex());
-    if (hash.empty())
+    if (!isValidHash(hash))
       return false;
     if (isCached(hash)) {
       touch(hash);
