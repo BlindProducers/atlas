@@ -1,8 +1,27 @@
 diff --git a/modules/juce_audio_formats/codecs/juce_AiffAudioFormat.cpp b/modules/juce_audio_formats/codecs/juce_AiffAudioFormat.cpp
-index 38ac383..3c12147 100644
+index 38ac383..bbee119 100644
 --- a/modules/juce_audio_formats/codecs/juce_AiffAudioFormat.cpp
 +++ b/modules/juce_audio_formats/codecs/juce_AiffAudioFormat.cpp
-@@ -440,9 +440,9 @@ public:
+@@ -422,6 +422,18 @@ public:
+                 bool hasGotData = false;
+                 bool hasGotType = false;
+ 
++                // Atlas: metadata chunk sizes come from the file. The chunks parsed
++                // below share this many bytes; one that doesn't fit is skipped unread.
++                int64 metadataBytesLeft = 4 * 1024 * 1024;
++                auto takeMetadata = [&metadataBytesLeft] (uint32 bytes)
++                {
++                    if ((int64) bytes > metadataBytesLeft)
++                        return false;
++
++                    metadataBytesLeft -= (int64) bytes;
++                    return true;
++                };
++
+                 while (input->getPosition() < end)
+                 {
+                     auto type = input->readInt();
+@@ -440,9 +452,9 @@ public:
                      {
                          hasGotType = true;
  
@@ -14,7 +33,66 @@ index 38ac383..3c12147 100644
                          bytesPerFrame = (int) ((numChannels * bitsPerSample) >> 3);
  
                          unsigned char sampleRateBytes[10];
-@@ -599,6 +599,13 @@ public:
+@@ -496,7 +508,7 @@ public:
+                         dataChunkStart = input->getPosition() + 4 + offset;
+                         lengthInSamples = (bytesPerFrame > 0) ? jmin (lengthInSamples, ((int64) length) / (int64) bytesPerFrame) : 0;
+                     }
+-                    else if (type == chunkName ("MARK"))
++                    else if (type == chunkName ("MARK") && takeMetadata (length))
+                     {
+                         auto numCues = (uint16) input->readShortBigEndian();
+ 
+@@ -504,7 +516,7 @@ public:
+                         metadataValuesMap.emplace ("NumCuePoints", String (numCues));
+                         metadataValuesMap.emplace ("NumCueLabels", String (numCues));
+ 
+-                        for (uint16 i = 0; i < numCues; ++i)
++                        for (uint16 i = 0; i < numCues && input->getPosition() < chunkEnd; ++i)
+                         {
+                             auto identifier = (uint16) input->readShortBigEndian();
+                             auto offset = (uint32) input->readIntBigEndian();
+@@ -527,12 +539,12 @@ public:
+                             metadataValuesMap.emplace (prefixLabel + "Text", textBlock.toString());
+                         }
+                     }
+-                    else if (type == chunkName ("COMT"))
++                    else if (type == chunkName ("COMT") && takeMetadata (length))
+                     {
+                         auto numNotes = (uint16) input->readShortBigEndian();
+                         metadataValuesMap.emplace ("NumCueNotes", String (numNotes));
+ 
+-                        for (uint16 i = 0; i < numNotes; ++i)
++                        for (uint16 i = 0; i < numNotes && input->getPosition() < chunkEnd; ++i)
+                         {
+                             auto timestamp = (uint32) input->readIntBigEndian();
+                             auto identifier = (uint16) input->readShortBigEndian(); // may be zero in this case
+@@ -547,18 +559,21 @@ public:
+                             metadataValuesMap.emplace (prefix + "Text", textBlock.toString());
+                         }
+                     }
+-                    else if (type == chunkName ("INST"))
++                    else if (type == chunkName ("INST") && takeMetadata (length))
+                     {
+                         HeapBlock<InstChunk> inst;
+                         inst.calloc (jmax ((size_t) length + 1, sizeof (InstChunk)), 1);
+-                        input->read (inst, (int) length);
+-                        inst->copyTo (metadataValuesMap);
++                        if (inst != nullptr)
++                        {
++                            input->read (inst, (int) length);
++                            inst->copyTo (metadataValuesMap);
++                        }
+                     }
+                     else if (type == chunkName ("basc"))
+                     {
+                         AiffFileHelpers::BASCChunk (*input).addToMetadata (metadataValuesMap);
+                     }
+-                    else if (type == chunkName ("cate"))
++                    else if (type == chunkName ("cate") && length >= 4 && takeMetadata (length))
+                     {
+                         metadataValuesMap.emplace (AiffAudioFormat::appleTag,
+                                                   AiffFileHelpers::CATEChunk::read (*input, length));
+@@ -599,6 +614,13 @@ public:
              char tempBuffer [tempBufSize];
  
              const int numThisTime = jmin (tempBufSize / bytesPerFrame, numSamples);
@@ -28,7 +106,7 @@ index 38ac383..3c12147 100644
              const int bytesRead = input->read (tempBuffer, numThisTime * bytesPerFrame);
  
              if (bytesRead < numThisTime * bytesPerFrame)
-@@ -986,11 +993,21 @@ bool AiffAudioFormat::canHandleFile (const File& f)
+@@ -986,11 +1008,21 @@ bool AiffAudioFormat::canHandleFile (const File& f)
  }
  #endif
  
@@ -51,7 +129,7 @@ index 38ac383..3c12147 100644
          return w.release();
  
      if (! deleteStreamIfOpeningFails)
-@@ -1010,7 +1027,7 @@ MemoryMappedAudioFormatReader* AiffAudioFormat::createMemoryMappedReader (FileIn
+@@ -1010,7 +1042,7 @@ MemoryMappedAudioFormatReader* AiffAudioFormat::createMemoryMappedReader (FileIn
      {
          AiffAudioFormatReader reader (fin);
  
@@ -61,10 +139,35 @@ index 38ac383..3c12147 100644
      }
  
 diff --git a/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp b/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp
-index ce472b5..0e7c166 100644
+index ce472b5..b974ce8 100644
 --- a/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp
 +++ b/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp
-@@ -1264,7 +1264,7 @@ public:
+@@ -1254,6 +1254,24 @@ public:
+                 input->setPosition (chunkEnd);
+             }
+ 
++            // Atlas: metadata chunk sizes come from the file. The chunks parsed
++            // below share this many bytes, and one that doesn't fit is skipped
++            // unread; each is parsed from the bytes the file holds.
++            int64 metadataBytesLeft = 4 * 1024 * 1024;
++            auto takeMetadata = [&metadataBytesLeft] (uint32 bytes)
++            {
++                if ((int64) bytes > metadataBytesLeft)
++                    return false;
++
++                metadataBytesLeft -= (int64) bytes;
++                return true;
++            };
++            auto bytesInFile = [this] (uint32 bytes)
++            {
++                const auto total = input->getTotalLength();
++                return total < 0 ? bytes : (uint32) jlimit ((int64) 0, (int64) bytes, total - input->getPosition());
++            };
++
+             while ((uint64) input->getPosition() < end && ! input->isExhausted())
+             {
+                 auto chunkType = input->readInt();
+@@ -1264,7 +1282,7 @@ public:
                  {
                      // read the format chunk
                      auto format = (unsigned short) input->readShort();
@@ -73,7 +176,91 @@ index ce472b5..0e7c166 100644
                      const auto intSampleRate = (uint32_t) input->readInt();
                      sampleRate = intSampleRate;
                      auto bytesPerSec = (uint32_t) input->readInt();
-@@ -1496,6 +1496,13 @@ public:
+@@ -1345,32 +1363,36 @@ public:
+                     dataChunkStart = input->getPosition();
+                     lengthInSamples = (bytesPerFrame > 0) ? (dataLength / bytesPerFrame) : 0;
+                 }
+-                else if (chunkType == chunkName ("bext"))
++                else if (chunkType == chunkName ("bext") && takeMetadata (length))
+                 {
+                     bwavChunkStart = input->getPosition();
+                     bwavSize = length;
++                    length = bytesInFile (length);
+ 
+                     HeapBlock<BWAVChunk> bwav;
+                     bwav.calloc (jmax ((size_t) length + 1, sizeof (BWAVChunk)), 1);
+                     input->read (bwav, (int) length);
+                     bwav->copyTo (dict, (int) length);
+                 }
+-                else if (chunkType == chunkName ("smpl"))
++                else if (chunkType == chunkName ("smpl") && takeMetadata (length))
+                 {
++                    length = bytesInFile (length);
+                     HeapBlock<SMPLChunk> smpl;
+                     smpl.calloc (jmax ((size_t) length + 1, sizeof (SMPLChunk)), 1);
+                     input->read (smpl, (int) length);
+                     smpl->copyTo (dict, (int) length);
+                 }
+-                else if (chunkType == chunkName ("inst") || chunkType == chunkName ("INST")) // need to check which...
++                else if ((chunkType == chunkName ("inst") || chunkType == chunkName ("INST")) && takeMetadata (length)) // need to check which...
+                 {
++                    length = bytesInFile (length);
+                     HeapBlock<InstChunk> inst;
+                     inst.calloc (jmax ((size_t) length + 1, sizeof (InstChunk)), 1);
+                     input->read (inst, (int) length);
+                     inst->copyTo (dict);
+                 }
+-                else if (chunkType == chunkName ("cue "))
++                else if (chunkType == chunkName ("cue ") && takeMetadata (length))
+                 {
++                    length = bytesInFile (length);
+                     HeapBlock<CueChunk> cue;
+                     cue.calloc (jmax ((size_t) length + 1, sizeof (CueChunk)), 1);
+                     input->read (cue, (int) length);
+@@ -1388,7 +1410,7 @@ public:
+                     input->readIntoMemoryBlock (ixml, (ssize_t) length);
+                     IXMLChunk::addToMetadata (dict, ixml.toString());
+                 }
+-                else if (chunkType == chunkName ("LIST"))
++                else if (chunkType == chunkName ("LIST") && takeMetadata (length))
+                 {
+                     auto subChunkType = input->readInt();
+ 
+@@ -1414,7 +1436,9 @@ public:
+                                     prefix << "CueNote" << cueNoteIndex++;
+ 
+                                 auto identifier = (uint32) input->readInt();
+-                                auto stringLength = (int) adtlLength - 4;
++                                // Atlas: a negative length would read the rest of the file.
++                                auto stringLength = (int) jlimit ((int64) 0, jmax ((int64) 0, adtlChunkEnd - input->getPosition()),
++                                                                  (int64) adtlLength - 4);
+ 
+                                 MemoryBlock textBlock;
+                                 input->readIntoMemoryBlock (textBlock, stringLength);
+@@ -1432,10 +1456,11 @@ public:
+                                 auto language       = (uint16) input->readShort();
+                                 auto dialect        = (uint16) input->readShort();
+                                 auto codePage       = (uint16) input->readShort();
+-                                auto stringLength   = adtlLength - 20;
++                                auto stringLength   = (int) jlimit ((int64) 0, jmax ((int64) 0, adtlChunkEnd - input->getPosition()),
++                                                                    (int64) adtlLength - 20);
+ 
+                                 MemoryBlock textBlock;
+-                                input->readIntoMemoryBlock (textBlock, (int) stringLength);
++                                input->readIntoMemoryBlock (textBlock, stringLength);
+ 
+                                 dict[prefix + "Identifier"]   = String (identifier);
+                                 dict[prefix + "SampleLength"] = String (sampleLength);
+@@ -1455,7 +1480,7 @@ public:
+                 {
+                     AcidChunk (*input, length).addToMetadata (dict);
+                 }
+-                else if (chunkType == chunkName ("Trkn"))
++                else if (chunkType == chunkName ("Trkn") && takeMetadata (length))
+                 {
+                     MemoryBlock tracktion;
+                     input->readIntoMemoryBlock (tracktion, (ssize_t) length);
+@@ -1496,6 +1521,13 @@ public:
              char tempBuffer[tempBufSize];
  
              auto numThisTime = jmin (tempBufSize / bytesPerFrame, numSamples);
@@ -87,7 +274,7 @@ index ce472b5..0e7c166 100644
              auto bytesRead = input->read (tempBuffer, numThisTime * bytesPerFrame);
  
              if (bytesRead < numThisTime * bytesPerFrame)
-@@ -1984,6 +1991,16 @@ bool WavAudioFormat::isChannelLayoutSupported (const AudioChannelSet& channelSet
+@@ -1984,6 +2016,16 @@ bool WavAudioFormat::isChannelLayoutSupported (const AudioChannelSet& channelSet
      return true;
  }
  
@@ -104,7 +291,7 @@ index ce472b5..0e7c166 100644
  AudioFormatReader* WavAudioFormat::createReaderFor (InputStream* sourceStream, bool deleteStreamIfOpeningFails)
  {
      std::unique_ptr<WavAudioFormatReader> r (new WavAudioFormatReader (sourceStream));
-@@ -1996,7 +2013,7 @@ AudioFormatReader* WavAudioFormat::createReaderFor (InputStream* sourceStream, b
+@@ -1996,7 +2038,7 @@ AudioFormatReader* WavAudioFormat::createReaderFor (InputStream* sourceStream, b
      }
     #endif
  
@@ -113,7 +300,7 @@ index ce472b5..0e7c166 100644
          return r.release();
  
      if (! deleteStreamIfOpeningFails)
-@@ -2016,7 +2033,7 @@ MemoryMappedAudioFormatReader* WavAudioFormat::createMemoryMappedReader (FileInp
+@@ -2016,7 +2058,7 @@ MemoryMappedAudioFormatReader* WavAudioFormat::createMemoryMappedReader (FileInp
      {
          WavAudioFormatReader reader (fin);
  

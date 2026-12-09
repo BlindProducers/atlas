@@ -165,6 +165,9 @@ namespace multisample {
     return text;
   }
 
+  constexpr double kMinDecodedSampleRate = 1000.0;
+  constexpr double kMaxDecodedSampleRate = 768000.0;
+
   std::shared_ptr<SampleData> decodeSample(const void* data, size_t size, std::string& error) {
     auto stream = std::make_unique<juce::MemoryInputStream>(data, size, false);
     std::unique_ptr<juce::AudioFormatReader> reader(formatManager().createReaderFor(std::move(stream)));
@@ -176,7 +179,13 @@ namespace multisample {
     auto sample = std::make_shared<SampleData>();
     sample->num_channels = std::max(1, std::min(2, static_cast<int>(reader->numChannels)));
     sample->frames = reader->lengthInSamples;
-    sample->sample_rate = reader->sampleRate > 0.0 ? reader->sampleRate : 44100.0;
+    // Playback steps through the sample by its rate over the host's: a rate
+    // no recording has would read far past each block.
+    if (!(reader->sampleRate >= kMinDecodedSampleRate && reader->sampleRate <= kMaxDecodedSampleRate)) {
+      error = "unsupported sample rate";
+      return nullptr;
+    }
+    sample->sample_rate = reader->sampleRate;
     // A header can claim any length (a damaged RF64 even a negative one), and
     // the reader would zero-fill past the end of the file. Check the length
     // against the data before sizing anything from it. DecentSampler

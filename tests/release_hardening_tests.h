@@ -714,11 +714,13 @@ namespace {
   // larger than JUCE's read buffer looped for ever, and a count of 0x8000 or
   // more read as a negative one. Readers are refused; a real file still opens.
   void testCraftedAudioHeadersAreRefused() {
-    auto wav = [](uint16 channels) {
+    // `metadata` names a chunk ("smpl", "cue ") whose header claims `claimed`
+    // bytes and as many loops or cue points as fit in 2 GB.
+    auto wav = [](uint16 channels, const char* metadata = nullptr, int claimed = 0) {
       MemoryOutputStream out;
       const uint16 block = static_cast<uint16>(channels * 2u);
       out.write("RIFF", 4);
-      out.writeInt(36 + 8000);
+      out.writeInt(36 + 8000 + (metadata != nullptr ? 48 : 0));
       out.write("WAVEfmt ", 8);
       out.writeInt(16);
       out.writeShort(1);
@@ -727,6 +729,12 @@ namespace {
       out.writeInt(static_cast<int>(44100u * block));
       out.writeShort(static_cast<short>(block));
       out.writeShort(16);
+      if (metadata != nullptr) {
+        out.write(metadata, 4);
+        out.writeInt(claimed);
+        for (int i = 0; i < 10; ++i)
+          out.writeInt(0x7fffffff);
+      }
       out.write("data", 4);
       out.writeInt(8000);
       for (int i = 0; i < 8000; ++i)
@@ -763,6 +771,18 @@ namespace {
     expect(!opens(wav_format, wav(3000)) && !opens(wav_format, wav(0xffff)) && !opens(wav_format, wav(65)) &&
                !opens(aiff_format, aiff(3000)) && !opens(aiff_format, aiff(0xffff)),
            "WAV and AIFF headers with more than 64 channels are refused");
+
+    // Metadata chunks claiming far more than the file holds, past the
+    // metadata budget or within it: skipped, or parsed from the bytes there
+    // are, in moments.
+    const auto start = std::chrono::steady_clock::now();
+    for (const char* chunk : { "smpl", "cue ", "bext", "LIST" }) {
+      opens(wav_format, wav(2, chunk, 0x7ffffff0));
+      opens(wav_format, wav(2, chunk, 0xffff0));
+    }
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    expect(seconds < 1.0, "WAV metadata chunks claiming more than the file holds open in moments (" +
+                              std::to_string(seconds) + " s)");
   }
 
   int runReleaseHardeningTests() {

@@ -111,22 +111,38 @@ Renderer::~Renderer() = default;
 // kMaxMidiSeconds, each note still on at the end ended there.
 juce::String Renderer::readMidiFile(const juce::File& file, int transpose, double patch_bpm, double& bpm) {
   // The user's choice, read on the message thread: only a regular file, and
-  // far more than a preview's minute of notes needs.
+  // far more bytes than a preview's minute of notes needs.
   static constexpr juce::int64 kMaxMidiFileBytes = 8 << 20;
   const juce::String name = file.getFileName();
   std::string bytes;
   if (!LoadSave::readFileBytes(file, kMaxMidiFileBytes, bytes))
     return "Unable to read " + name;
   juce::MemoryInputStream input(bytes.data(), bytes.size(), false);
+  // Notes are paired below, so JUCE doesn't pair them (quadratic for repeated
+  // note-ons). Timing every event looks through the tempo changes before it:
+  // both counts are capped far above what a minute of music holds.
+  static constexpr int kMaxMidiEvents = 200000;
+  static constexpr int kMaxTempoEvents = 1000;
   juce::MidiFile midi;
-  if (!midi.readFrom(input))
+  if (!midi.readFrom(input, false))
     return name + " is not a MIDI file";
+  int num_events = 0;
+  int num_tempo_events = 0;
+  for (int track = 0; track < midi.getNumTracks(); ++track) {
+    for (const auto* event : *midi.getTrack(track)) {
+      ++num_events;
+      if (event->message.isTempoMetaEvent() || event->message.isTimeSignatureMetaEvent())
+        ++num_tempo_events;
+    }
+  }
+  if (num_events > kMaxMidiEvents || num_tempo_events > kMaxTempoEvents)
+    return name + " has too many events";
   midi.convertTimestampTicksToSeconds();
+  juce::MidiMessageSequence tempos;
+  midi.findAllTempoEvents(tempos);
 
   // A file without a tempo, as Atlas's own are, plays at the patch's, which
   // JUCE timed at 120 BPM; one timed in SMPTE frames has no tempo to follow.
-  juce::MidiMessageSequence tempos;
-  midi.findAllTempoEvents(tempos);
   const double seconds_per_quarter =
       tempos.getNumEvents() > 0 ? tempos.getEventPointer(0)->message.getTempoSecondsPerQuarterNote() : 0.0;
   bpm = seconds_per_quarter > 0.0 ? 60.0 / seconds_per_quarter : patch_bpm;

@@ -100,7 +100,11 @@ Fetched by default, needed to build Atlas:
     count near 2^32, and a frame larger than `readSamples`' 5,760-byte
     buffer read no frames per pass and looped for ever. The count is read
     unsigned, and `createReaderFor` and `createMemoryMappedReader` refuse
-    more than 64 channels or a frame larger than that buffer.
+    more than 64 channels or a frame larger than that buffer. Metadata
+    chunks (bext, smpl, inst, cue, LIST, Trkn; AIFF MARK, COMT, INST, cate)
+    share 4 MB per file, so one that would take more is skipped unread, and
+    each is parsed from the bytes the file holds rather than the length it
+    claims: a 100-byte file could ask for tens of GB.
   - `juce8-literal-tilde-child.patch`: off Windows, `File::getChildFile`
     read a child name starting with `~` as a home folder (`~Intro.atp` as
     the home of a user called `Intro.atp`). `getSiblingFile`,

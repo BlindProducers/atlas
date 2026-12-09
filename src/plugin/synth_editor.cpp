@@ -1175,11 +1175,15 @@ namespace {
 
   // An audio file's header comes from the file. Atlas reads at most its
   // first two channels and kMaxLength frames, so a buffer sized from the
-  // header stays small whatever it claims.
+  // header stays small whatever it claims. Playback and resampling size
+  // their buffers by the file's rate over the host's, so the rate must be
+  // one a recording has.
   bool hasReadableLayout(const AudioFormatReader& reader) {
     static constexpr unsigned int kMaxAudioChannels = 64;
-    return reader.numChannels >= 1 && reader.numChannels <= kMaxAudioChannels && reader.sampleRate > 0.0 &&
-           reader.lengthInSamples > 0;
+    static constexpr double kMinSampleRate = 1000.0;
+    static constexpr double kMaxSampleRate = 768000.0;
+    return reader.numChannels >= 1 && reader.numChannels <= kMaxAudioChannels &&
+           reader.sampleRate >= kMinSampleRate && reader.sampleRate <= kMaxSampleRate && reader.lengthInSamples > 0;
   }
 
   // Reads one or two channels of `reader` into `destination`; the frame count.
