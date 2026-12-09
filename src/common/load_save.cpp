@@ -1922,148 +1922,169 @@ namespace {
   }
 }
 
-String LoadSave::getAuthorFromFile(const File& file) {
-  static constexpr int kMaxCharacters = 40;
-  static constexpr int kMinSize = 60;
-  std::unique_ptr<InputStream> stream_owner = openPresetStream(file);
-  if (stream_owner == nullptr)
-    return "";
-  InputStream& file_stream = *stream_owner;
+namespace {
+  // Where the JSON string whose opening quote is text[quote] closes, or npos:
+  // the first quote no backslash escapes.
+  size_t jsonStringEnd(std::string_view text, size_t quote) {
+    size_t end = quote + 1;
+    while (end < text.size() && text[end] != '"')
+      end += text[end] == '\\' ? 2 : 1;
+    return end < text.size() ? end : std::string_view::npos;
+  }
+}
 
-  if (file_stream.getTotalLength() < kMinSize)
-    return "";
-
-  file_stream.readByte();
-  file_stream.readByte();
-  MemoryBlock author_memory_block;
-  file_stream.readIntoMemoryBlock(author_memory_block, 6);
-
-  char end_quote = file_stream.readByte();
-  char colon = file_stream.readByte();
-  char begin_quote = file_stream.readByte();
-  if (author_memory_block.toString() != "author" || end_quote != '"' || colon != ':' || begin_quote != '"') {
-    try {
-      json parsed_json_state = json::parse(loadPresetText(file), nullptr, false);
-      return getAuthor(parsed_json_state);
+bool LoadSave::jsonDepthWithinLimit(std::string_view text) {
+  int depth = 0;
+  for (size_t i = 0; i < text.size(); ++i) {
+    const char c = text[i];
+    if (c == '"') {
+      i = jsonStringEnd(text, i);
+      if (i == std::string_view::npos)
+        return true;
     }
-    catch (const json::exception& e) {
-      return "";
+    else if (c == '[' || c == '{') {
+      if (++depth > kMaxJsonDepth)
+        return false;
     }
+    else if ((c == ']' || c == '}') && depth > 0)
+      --depth;
+  }
+  return true;
+}
+
+json LoadSave::parseJsonText(const std::string& text, bool allow_exceptions) {
+  if (!jsonDepthWithinLimit(text)) {
+    if (allow_exceptions)
+      throw json::parse_error::create(101, 0, "JSON nested too deeply");
+    return json(json::value_t::discarded);
+  }
+  return json::parse(text, nullptr, allow_exceptions);
+}
+
+namespace {
+  // Preset files come from shared banks and downloads, so their bytes reach a
+  // juce::String only once the JSON parser has checked them: JUCE sizes a
+  // String by bytes and writes each invalid UTF-8 byte as three.
+
+  // Decodes the JSON string whose opening quote is text[quote]. False when it
+  // ends past the text or is not valid UTF-8.
+  bool readJsonString(const std::string& text, size_t quote, String& result) {
+    if (quote >= text.size() || text[quote] != '"')
+      return false;
+    const size_t end = jsonStringEnd(text, quote);
+    if (end == std::string::npos)
+      return false;
+    const json value = json::parse(text.substr(quote, end - quote + 1), nullptr, false);
+    if (!value.is_string())
+      return false;
+    result = String::fromUTF8(value.get_ref<const std::string&>().c_str());
+    return true;
   }
 
-  MemoryBlock name_memory_block;
-  file_stream.readIntoMemoryBlock(name_memory_block, kMaxCharacters);
-  String name = name_memory_block.toString();
+  // Where the value of the first "key" in text starts, or npos.
+  size_t jsonValueStart(const std::string& text, const std::string& key) {
+    const std::string quoted_key = "\"" + key + "\"";
+    const size_t key_index = text.find(quoted_key);
+    if (key_index == std::string::npos)
+      return std::string::npos;
+    return text.find_first_not_of(" \t\r\n:", key_index + quoted_key.size());
+  }
 
-  if (!name.contains("\""))
-    return name.toStdString();
+  // The string value of the first "key" in text, or empty.
+  String jsonStringField(const std::string& text, const std::string& key) {
+    String result;
+    if (!readJsonString(text, jsonValueStart(text, key), result))
+      return {};
+    return result;
+  }
 
-  StringArray tokens;
-  tokens.addTokens(name, "\"", "");
+  // The first bytes of a preset, where its metadata keys are: they sort before
+  // "settings".
+  std::string readPresetHead(InputStream& stream, int size) {
+    MemoryBlock block;
+    stream.readIntoMemoryBlock(block, size);
+    return { static_cast<const char*>(block.getData()), block.getSize() };
+  }
+}
 
-  return tokens[0];
+String LoadSave::getAuthorFromFile(const File& file) {
+  // Atlas and Vital write the author first, so most presets answer from their
+  // first bytes without being parsed whole.
+  static constexpr int kHeadSize = 1024;
+  static constexpr int kMinSize = 60;
+  std::unique_ptr<InputStream> stream = openPresetStream(file);
+  if (stream == nullptr || stream->getTotalLength() < kMinSize)
+    return "";
+
+  static const std::string kAuthorPrefix = "{\"author\":\"";
+  const std::string head = readPresetHead(*stream, kHeadSize);
+  String author;
+  if (head.compare(0, kAuthorPrefix.size(), kAuthorPrefix) == 0 &&
+      readJsonString(head, kAuthorPrefix.size() - 1, author))
+    return author;
+
+  // The parser rejects text that is not valid UTF-8.
+  try {
+    return getAuthor(parseJsonText(loadPresetText(file)));
+  }
+  catch (const json::exception&) {
+    return "";
+  }
 }
 
 String LoadSave::getStyleFromFile(const File& file) {
   static constexpr int kMinSize = 5000;
-  std::unique_ptr<InputStream> stream_owner = openPresetStream(file);
-  if (stream_owner == nullptr)
+  std::unique_ptr<InputStream> stream = openPresetStream(file);
+  if (stream == nullptr || stream->getTotalLength() < kMinSize)
     return "";
-  InputStream& file_stream = *stream_owner;
-
-  if (file_stream.getTotalLength() < kMinSize)
-    return "";
-
-  MemoryBlock style_memory_block;
-  file_stream.readIntoMemoryBlock(style_memory_block, kMinSize);
-
-  StringArray tokens;
-  tokens.addTokens(style_memory_block.toString(), "\"", "");
-  bool found_style = false;
-  for (String token : tokens) {
-    if (found_style && token.trim() != ":")
-      return token;
-    if (token == "preset_style")
-      found_style = true;
-  }
-
-  return "";
+  return jsonStringField(readPresetHead(*stream, kMinSize), "preset_style");
 }
 
 String LoadSave::getTagsFromFile(const File& file) {
   static constexpr int kMetadataScanSize = 16384;
-  std::unique_ptr<InputStream> stream_owner = openPresetStream(file);
-  if (stream_owner == nullptr)
-    return "";
-  InputStream& file_stream = *stream_owner;
-
-  MemoryBlock memory_block;
-  file_stream.readIntoMemoryBlock(memory_block, kMetadataScanSize);
-  const String text = memory_block.toString();
-  const String key = "\"preset_tags\"";
-  const int key_index = text.indexOf(key);
-  if (key_index < 0)
+  std::unique_ptr<InputStream> stream = openPresetStream(file);
+  if (stream == nullptr)
     return "";
 
-  const int colon = text.indexOfChar(key_index + key.length(), ':');
-  if (colon < 0)
+  const std::string text = readPresetHead(*stream, kMetadataScanSize);
+  const size_t value_start = jsonValueStart(text, "preset_tags");
+  if (value_start == std::string::npos)
+    return "";
+  if (text[value_start] == '"')
+    return jsonStringField(text, "preset_tags");
+  if (text[value_start] != '[')
     return "";
 
-  int value_start = colon + 1;
-  while (value_start < text.length() && CharacterFunctions::isWhitespace(text[value_start]))
-    ++value_start;
-
-  if (value_start >= text.length())
-    return "";
-
-  if (text[value_start] == '"') {
-    const int value_end = text.indexOfChar(value_start + 1, '"');
-    if (value_end > value_start)
-      return text.substring(value_start + 1, value_end);
+  // The array ends at the first closing bracket outside a string.
+  size_t value_end = value_start + 1;
+  while (value_end < text.size() && text[value_end] != ']') {
+    if (text[value_end] == '"' && (value_end = jsonStringEnd(text, value_end)) == std::string::npos)
+      return "";
+    ++value_end;
   }
-  else if (text[value_start] == '[') {
-    const int value_end = text.indexOfChar(value_start + 1, ']');
-    if (value_end > value_start) {
-      StringArray tags;
-      StringArray tokens;
-      tokens.addTokens(text.substring(value_start + 1, value_end), ",", "");
-      for (auto token : tokens) {
-        token = token.trim().unquoted().trim();
-        if (token.isNotEmpty())
-          tags.add(token);
-      }
-      return tags.joinIntoString(", ");
-    }
-  }
+  if (value_end >= text.size())
+    return "";
 
-  return "";
+  const json values = parseJsonText(text.substr(value_start, value_end - value_start + 1));
+  if (!values.is_array())
+    return "";
+  StringArray tags;
+  for (const json& value : values) {
+    if (!value.is_string())
+      continue;
+    const String tag = String::fromUTF8(value.get_ref<const std::string&>().c_str()).trim();
+    if (tag.isNotEmpty())
+      tags.add(tag);
+  }
+  return tags.joinIntoString(", ");
 }
 
 String LoadSave::getPresetNameFromFile(const File& file) {
-  // The metadata keys sort before "settings", so they lead the file.
   static constexpr int kMetadataScanSize = 16384;
-  std::unique_ptr<InputStream> stream_owner = openPresetStream(file);
-  if (stream_owner == nullptr)
+  std::unique_ptr<InputStream> stream = openPresetStream(file);
+  if (stream == nullptr)
     return "";
-
-  MemoryBlock memory_block;
-  stream_owner->readIntoMemoryBlock(memory_block, kMetadataScanSize);
-  const std::string text = memory_block.toString().toStdString();
-  const std::string key = "\"preset_name\"";
-  const size_t key_index = text.find(key);
-  if (key_index == std::string::npos)
-    return "";
-  const size_t value_start = text.find_first_not_of(" \t\r\n:", key_index + key.size());
-  if (value_start == std::string::npos || text[value_start] != '"')
-    return "";
-  // The closing quote is the first one no backslash escapes.
-  size_t value_end = value_start + 1;
-  while (value_end < text.size() && text[value_end] != '"')
-    value_end += text[value_end] == '\\' ? 2 : 1;
-  if (value_end >= text.size())
-    return "";
-  const json name = json::parse(text.substr(value_start, value_end - value_start + 1), nullptr, false);
-  return name.is_string() ? String::fromUTF8(name.get<std::string>().c_str()) : String();
+  return jsonStringField(readPresetHead(*stream, kMetadataScanSize), "preset_name");
 }
 
 std::string LoadSave::getAuthor(json data) {
@@ -2250,7 +2271,7 @@ namespace {
 
     json parsed;
     try {
-      parsed = json::parse(config_file.loadFileAsString().toStdString(), nullptr, false);
+      parsed = LoadSave::parseJsonText(config_file.loadFileAsString().toStdString());
       if (parsed.is_discarded() || !parsed.is_object())
         parsed = json();
     }
@@ -2278,7 +2299,7 @@ json LoadSave::getFavoritesJson() {
     return json();
 
   try {
-    json parsed = json::parse(favorites_file.loadFileAsString().toStdString(), nullptr, false);
+    json parsed = parseJsonText(favorites_file.loadFileAsString().toStdString());
     if (parsed.is_discarded() || !parsed.is_object())
       return json();
     return parsed;
@@ -2552,7 +2573,7 @@ json LoadSave::getAvailablePacks() {
     return json();
 
   try {
-    json parsed = json::parse(packs_file.loadFileAsString().toStdString(), nullptr, false);
+    json parsed = parseJsonText(packs_file.loadFileAsString().toStdString());
     if (parsed.is_discarded())
       return json();
     return parsed;
@@ -2581,7 +2602,7 @@ json LoadSave::getInstalledPacks() {
     return json();
 
   try {
-    json parsed = json::parse(packs_file.loadFileAsString().toStdString(), nullptr, false);
+    json parsed = parseJsonText(packs_file.loadFileAsString().toStdString());
     if (parsed.is_discarded())
       return json();
     return parsed;

@@ -1470,7 +1470,7 @@ namespace {
     try {
       std::string text;
       vital::multisample::container::readPresetText(preset, text);
-      const json data = json::parse(text, nullptr, false);
+      const json data = LoadSave::parseJsonText(text);
       if (!data.is_discarded() && data.count(field) && data[field].is_string())
         return String(data[field].get<std::string>());
     }
@@ -1484,7 +1484,7 @@ namespace {
       std::string text;
       if (!vital::multisample::container::readPresetText(preset, text))
         return false;
-      json data = json::parse(text, nullptr, false);
+      json data = LoadSave::parseJsonText(text);
       if (data.is_discarded() || !data.is_object())
         return false;
       data["preset_name"] = name.toStdString();
@@ -1688,7 +1688,7 @@ namespace {
       return items;
 
     try {
-      const json data = json::parse(database.loadFileAsString().toStdString(), nullptr, false);
+      const json data = LoadSave::parseJsonText(database.loadFileAsString().toStdString());
       if (data.is_discarded() || !data.is_object() ||
           data.value("schema", 0) != kPresetIndexSchemaVersion ||
           !data.count("presets") || !data["presets"].is_array())
@@ -12586,7 +12586,7 @@ bool SynthEditor::chooseDefaultPatch(const File& preset, Component* returnTo) {
   MemoryBlock chosen;
   std::string text;
   const bool readable = preset.loadFileAsData(chosen) && vital::multisample::container::readPresetText(preset, text) &&
-                        json::parse(text, nullptr, false).is_object();
+                        LoadSave::parseJsonText(text).is_object();
   if (!readable) {
     showWarningBox("Unable to choose the default patch", name + " is not a patch Atlas can open.", returnTo);
     postSettingsAnnouncement("Unable to choose " + name + " as the default patch");
@@ -13927,6 +13927,10 @@ void SynthEditor::updateDownloadProgress() {
   download_progress_said_ = percent;
   download_progress_said_ms_ = now;
   postPresetActionAnnouncement(download_progress_->spokenPercent(), AccessibilityHandler::AnnouncementPriority::medium);
+}
+
+String SynthEditor::presetCommentsForTesting(const File& preset) {
+  return presetJsonStringField(preset, "comments");
 }
 
 int SynthEditor::downloadProgressPercentForTesting() const {
@@ -21673,7 +21677,7 @@ bool SynthEditor::loadWavetableIntoCreator(WavetableCreator& creator, const File
         throw std::runtime_error("Unable to decode audio file");
     }
     else {
-      data = json::parse(file.loadFileAsString().toStdString(), nullptr, false);
+      data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
       if (data.is_discarded())
         throw std::runtime_error("Unable to parse wavetable JSON");
     }
@@ -25793,7 +25797,7 @@ void SynthEditor::loadLfoPresetFile(int lfoIndex, const File& file) {
   if (!isPositiveAndBelow(lfoIndex, vital::kNumLfos) || !file.existsAsFile())
     return;
 
-  json data = json::parse(file.loadFileAsString().toStdString(), nullptr, false);
+  json data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
   if (data.is_discarded() || !LineGenerator::isValidJson(data)) {
     showWarningBox("Unable to import LFO preset",
                    "The selected file is not a valid Atlas LFO preset.");
@@ -25934,7 +25938,7 @@ void SynthEditor::loadEffectPresetFile(const String& sectionName, const File& fi
   if (effect_id.isEmpty() || !file.existsAsFile())
     return;
 
-  json data = json::parse(file.loadFileAsString().toStdString(), nullptr, false);
+  json data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
   if (data.is_discarded() || !data.count("parameters") || !data["parameters"].is_object()) {
     showWarningBox("Unable to import FX preset",
                    "The selected file is not a valid Atlas FX preset.");
@@ -25984,7 +25988,7 @@ namespace {
   String effectOfPresetFile(const File& file) {
     if (file.getSize() > (4 << 20))
       return {};
-    const json data = json::parse(file.loadFileAsString().toStdString(), nullptr, false);
+    const json data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
     if (data.is_object() && data.count("effect") && data["effect"].is_string())
       return String(data["effect"].get<std::string>());
     return {};
@@ -26191,7 +26195,7 @@ bool SynthEditor::loadEffectPresetIntoSlot(const String& sectionName, int slot, 
     return false;
   const String effect_id = strings::kEffectOrder[type - 1];
   const String effect_name = effectName(type - 1);
-  json data = json::parse(file.loadFileAsString().toStdString(), nullptr, false);
+  json data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
   if (data.is_discarded() || !data.is_object() || !data.count("parameters") || !data["parameters"].is_object()) {
     showWarningBox("Unable to import FX preset", "The selected file is not a valid Atlas FX preset.");
     postPluginAnnouncement("Unable to import FX preset", AccessibilityHandler::AnnouncementPriority::high);
@@ -26339,7 +26343,7 @@ void SynthEditor::loadFxBusPresetFile(const String& sectionName, const File& fil
   const int bus = fxBusForSection(sectionName);
   const String bus_name = fxBusNameForSection(sectionName);
   String error;
-  const json data = json::parse(file.loadFileAsString().toStdString(), nullptr, false);
+  const json data = LoadSave::parseJsonText(file.loadFileAsString().toStdString());
   if (synth_.loadFxBusPreset(bus, data, error)) {
     scheduleEffectChainRebuild(sectionName, focusTitle);
     postPluginAnnouncement("Loaded " + bus_name + " preset " + file.getFileNameWithoutExtension(),

@@ -7,7 +7,10 @@
 #include "load_save.h"
 #include "wave_line_source.h"
 #include "wavetable_group.h"
+#include "screen_reader_speech.h"
 #include "../src/synthesis/utilities/value_switch.h"
+
+#include <thread>
 
 namespace {
   bool hasMapping(const std::vector<std::pair<int, std::string>>& mappings, int controller, const std::string& name) {
@@ -298,6 +301,11 @@ namespace {
   // The editor's first timer tick rebuilt every row it had just built, since
   // the glide setting it compares with was never recorded.
   void testEditorFirstTickKeepsItsRows() {
+    // Silent until the editor is gone, so nothing reaches the screen reader.
+    struct SilentSpeech {
+      SilentSpeech() { atlas::speech::setObserverForTesting([](const String&) {}); }
+      ~SilentSpeech() { atlas::speech::setObserverForTesting({}); }
+    } silent_speech;
     SynthPlugin synth;
     SynthEditor editor(synth);
     std::vector<Component*> rows;
@@ -313,6 +321,70 @@ namespace {
     rows.clear();
     collect(editor);
     expect(!before.empty() && rows == before, "the first timer tick keeps the rows the editor opened with");
+  }
+
+  // Preset metadata is read from shared banks and downloads. Bytes that are
+  // not UTF-8 reached a juce::String unchecked and overflowed its buffer, and
+  // later stopped the scan's index dump; real names keep reading as before.
+  void testPresetMetadataReadsOnlyValidUtf8() {
+    auto presetFile = [](const std::string& text) {
+      auto file = std::make_unique<TemporaryFile>(".atp");
+      file->getFile().replaceWithData(text.data(), text.size());
+      return file;
+    };
+    const std::string padding = ",\"settings\":{\"pad\":\"" + std::string(6000, 'x') + "\"}}";
+
+    const std::string bad(40, '\xff');
+    auto hostile = presetFile("{\"author\":\"" + bad + "\",\"preset_name\":\"" + bad + "\",\"preset_style\":\"" + bad +
+                              "\",\"preset_tags\":[\"" + bad + "\"]" + padding);
+    expect(LoadSave::getAuthorFromFile(hostile->getFile()).isEmpty() &&
+           LoadSave::getPresetNameFromFile(hostile->getFile()).isEmpty() &&
+           LoadSave::getStyleFromFile(hostile->getFile()).isEmpty() &&
+           LoadSave::getTagsFromFile(hostile->getFile()).isEmpty(),
+           "preset metadata that is not UTF-8 reads as empty");
+
+    const String author = String(CharPointer_UTF8("Zo\xc3\xab \xe6\x9d\xb1\xe4\xba\xac"));
+    const std::string utf8_author = author.toStdString();
+    auto legit = presetFile("{\"author\":\"" + utf8_author + "\",\"preset_name\":\"Caf\\u00e9 \\\"Lead\\\"\"," +
+                            "\"preset_style\":\"Bass\",\"preset_tags\":[\"Warm\", \"" + utf8_author + "\"]" + padding);
+    expect(LoadSave::getAuthorFromFile(legit->getFile()) == author &&
+           LoadSave::getPresetNameFromFile(legit->getFile()) == String(CharPointer_UTF8("Caf\xc3\xa9 \"Lead\"")) &&
+           LoadSave::getStyleFromFile(legit->getFile()) == "Bass" &&
+           LoadSave::getTagsFromFile(legit->getFile()) == "Warm, " + author,
+           "accented and non-Latin preset metadata reads as written");
+
+    auto author_later = presetFile("{\"comments\":\"\",\"author\":\"" + utf8_author + "\"" + padding);
+    expect(LoadSave::getAuthorFromFile(author_later->getFile()) == author, "an author after other keys reads as written");
+  }
+
+  // The scan reads presets on a thread with about half a megabyte of stack,
+  // and the JSON parser recursed once per bracket: a preset nested a few
+  // thousand levels deep crashed the host at every scan, or when loaded.
+  void testDeeplyNestedPresetIsRefused() {
+    // No metadata key and no settings, so every reader parses the whole file.
+    const std::string deep = "{\"a\":" + std::string(20000, '[') + std::string(20000, ']') + "}";
+    TemporaryFile file(".atp");
+    file.getFile().replaceWithText(deep);
+    SynthPlugin synth;
+    String author = "unread";
+    String comments = "unread";
+    bool loaded = true;
+    std::string error;
+    // A std::thread has the scan thread's stack.
+    std::thread scan([&] {
+      author = LoadSave::getAuthorFromFile(file.getFile());
+      comments = SynthEditor::presetCommentsForTesting(file.getFile());
+      loaded = synth.loadFromFile(file.getFile(), error);
+    });
+    scan.join();
+    expect(author.isEmpty() && comments.isEmpty(), "the scan refuses a preset nested 20000 levels deep");
+    expect(!loaded && error == "Preset file is corrupted.", "loading a preset nested 20000 levels deep fails cleanly");
+
+    const auto nested = [](int depth) { return std::string(depth, '[') + std::string(depth, ']'); };
+    expect(LoadSave::jsonDepthWithinLimit(nested(LoadSave::kMaxJsonDepth)) &&
+           !LoadSave::jsonDepthWithinLimit(nested(LoadSave::kMaxJsonDepth + 1)) &&
+           LoadSave::jsonDepthWithinLimit("[\"" + std::string(500, '[') + "\\\"\"]"),
+           "the depth check counts brackets outside strings only");
   }
 
   // Line Sources saved before 0.7.7 give their point count, which the loader
@@ -370,6 +442,8 @@ namespace {
     testHostStateRestoreReleasesHeldNotes();
     testUserEditsMarkTheHostProjectChanged();
     testEditorFirstTickKeepsItsRows();
+    testPresetMetadataReadsOnlyValidUtf8();
+    testDeeplyNestedPresetIsRefused();
     testOldLineSourcePointCountIsChecked();
     if (failures == 0)
       std::cout << "Atlas release hardening tests passed\n";

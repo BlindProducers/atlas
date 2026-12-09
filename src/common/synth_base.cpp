@@ -722,7 +722,7 @@ bool SynthBase::loadStringBodyFile(int slot, const File& file) {
   std::shared_ptr<vital::ConvolutionReverbModule::IrData> ir;
   if (file.hasFileExtension(vital::kIrExtension.c_str())) {
     try {
-      ir = vital::ConvolutionReverbModule::irFromJson(json::parse(file.loadFileAsString().toStdString()));
+      ir = vital::ConvolutionReverbModule::irFromJson(LoadSave::parseJsonText(file.loadFileAsString().toStdString(), true));
     }
     catch (const json::exception&) {
       return false;
@@ -1397,7 +1397,7 @@ bool SynthBase::loadFromFile(File preset, std::string& error) {
                              ? atlas::library::libraryDirectory(location.library, LoadSave::getDataDirectory())
                              : File();
   try {
-    json parsed_json_state = json::parse(text, nullptr);
+    json parsed_json_state = LoadSave::parseJsonText(text, true);
     if (!loadFromJson(std::move(parsed_json_state))) {
       multisample_container_ = File();
       multisample_library_ = File();

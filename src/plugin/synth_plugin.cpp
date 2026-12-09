@@ -1173,12 +1173,14 @@ void SynthPlugin::setStateInformation(const void* data, int size_in_bytes) {
     size_t size = static_cast<size_t>(size_in_bytes);
     while (size > 0 && text[size - 1] == '\0')
       --size;
-    if (size > 0)
+    // State from another project or machine is no more trusted than a
+    // preset: text nested too deeply is refused, like invalid text.
+    if (size > 0 && LoadSave::jsonDepthWithinLimit({ text, size }))
       json_data = json::parse(text, text + size, nullptr, false);
     if (json_data.is_discarded()) {
       // Not plain UTF-8: read it the way JUCE reads text.
       MemoryInputStream stream(data, static_cast<size_t>(size_in_bytes), false);
-      json_data = json::parse(stream.readEntireStreamAsString().toStdString(), nullptr, false);
+      json_data = LoadSave::parseJsonText(stream.readEntireStreamAsString().toStdString());
     }
   }
 
