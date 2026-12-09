@@ -29,6 +29,8 @@
 #include <iostream>
 #include <string>
 #include <unordered_map>
+#include <filesystem>
+#include <optional>
 #include <vector>
 
 using namespace vital::multisample;
@@ -464,6 +466,19 @@ namespace {
     writeText(root.getChildFile("climb.sfz"), "<region> sample=" + climb + "net/atlas-test.invalid/x.wav\n"
                                               "<region> sample=Samples/c.wav\n");
     SfzParser::Result climbed = SfzParser::parse(root.getChildFile("climb.sfz"));
+    // A parse stops once cancelled, and inheritance has a budget in bytes.
+    std::string many;
+    for (int i = 0; i < 300; ++i)
+      many += "<region> sample=Samples/c.wav\n";
+    SfzParser::Options stop;
+    stop.cancelled = [] { return true; };
+    expect(SfzParser::parseText(many, root.getChildFile("many.sfz"), stop).error == kCancelledError,
+           "a cancelled parse stops");
+    std::string wide = "<group> label=" + std::string(1 << 20, 'x') + "\n";
+    for (int i = 0; i < 80; ++i)
+      wide += "<region> sample=Samples/c.wav\n";
+    expect(SfzParser::parseText(wide, root.getChildFile("wide.sfz")).error == kTooLargeError,
+           "opcodes inherited past the byte budget fail");
     // A folder named "~" in a path matched without case is that folder.
     writeWav(root.getChildFile("./Tilde/~/T.wav"), 440.0, 480);
     writeText(root.getChildFile("tilde.sfz"), "<region> sample=tilde/~/t.wav\n");
@@ -2396,6 +2411,36 @@ namespace {
       juce::ZipFile zip(preset);
       expect(zip.getNumEntries() == 6, "every instrument file survives a metadata edit");
     }
+    {
+      // An entry that holds more than it declares is not copied on.
+      juce::MemoryBlock bytes;
+      preset.loadFileAsData(bytes);
+      auto* data = static_cast<uint8_t*>(bytes.getData());
+      bool patched = false;
+      for (size_t i = 0; !patched && i + 46 < bytes.getSize(); ++i) {
+        if (data[i] != 'P' || data[i + 1] != 'K' || data[i + 2] != 1 || data[i + 3] != 2)
+          continue;
+        const size_t name_length = data[i + 28] | (data[i + 29] << 8);
+        const std::string name(reinterpret_cast<const char*>(data + i + 46), name_length);
+        if (name != container::kPresetEntry) {
+          data[i + 24] = 1;
+          data[i + 25] = data[i + 26] = data[i + 27] = 0;
+          patched = true;
+        }
+      }
+      const juce::File damaged = temp.folder.getChildFile("Damaged.atp");
+      damaged.replaceWithData(bytes.getData(), bytes.getSize());
+      expect(patched && !container::replacePresetText(damaged, text, error), "an entry larger than it says is refused");
+    }
+    // Preset text comes from a regular file, and up to 64 MiB.
+    expect(!container::readPresetText(juce::File("/dev/null"), text), "a device is not read as a preset");
+    const juce::File huge = temp.folder.getChildFile("Huge.atp");
+    huge.create();
+    std::error_code size_error;
+    std::filesystem::resize_file(std::filesystem::u8path(huge.getFullPathName().toStdString()), (64 << 20) + 1, size_error);
+    expect(!size_error && !container::readPresetText(huge, text) && !container::readPresetText(huge, text, 65536),
+           "preset text past the cap is refused");
+    huge.deleteFile();
 
     // A stored path starting with "~" is a name in the folder, never the
     // home folder.
@@ -2683,6 +2728,13 @@ namespace {
       manager(plugin).loadFromUser(0, placed_entry);
       settle(plugin);
       expect(confined(plugin), "nor picked by hand");
+      // Folders named in another case are the same folders.
+      const juce::File variant(placed_entry.getFullPathName().replace("/Multisamples/", "/multisamples/"));
+      if (variant.existsAsFile()) {
+        manager(plugin).loadFromUser(0, variant);
+        settle(plugin);
+        expect(confined(plugin), "nor through another case of its folders");
+      }
     }
     expect(reopen(project), "nor reopened from a project");
 
@@ -2842,32 +2894,47 @@ namespace {
       // A network path no load of the user's led to is never opened, however
       // it is spelled; it stays as text for the next save, as does a path
       // written on the other system.
-      std::vector<std::string> unopened = {
+      // Each path, and whether it is on a server's share the user has not
+      // chosen (offered for loading in the user's own state only).
+      const std::vector<std::pair<std::string, bool>> unopened = {
 #if JUCE_WINDOWS
-        "\\\\atlas-test.invalid\\share\\main.sfz", "C:\\..\\\\\\atlas-test.invalid\\share\\main.sfz",
-        "/Users/someone/Piano/main.sfz"
+        { "\\\\atlas-test.invalid\\share\\main.sfz", true },
+        { "C:\\..\\\\\\atlas-test.invalid\\share\\main.sfz", true },
+        { "\\\\?\\UNC\\atlas-test.invalid\\share\\main.sfz", true },
+        { "\\\\?\\C:\\Piano\\main.sfz", false },
+        { "/Users/someone/Piano/main.sfz", false },
 #else
-        "/net/atlas-test.invalid/share/main.sfz", "/tmp/../net/atlas-test.invalid/share/main.sfz",
-        "/.//Network/Servers/atlas-test.invalid/main.sfz", "C:\\Users\\someone\\Piano\\main.sfz"
+        { "/net/atlas-test.invalid/share/main.sfz", true },
+        { "/tmp/../net/atlas-test.invalid/share/main.sfz", true },
+        { "/.//Network/Servers/atlas-test.invalid/main.sfz", true },
+        { "C:\\Users\\someone\\Piano\\main.sfz", false },
 #endif
       };
-      for (const std::string& path : unopened) {
+      for (const auto& [path, on_share] : unopened) {
         vital::multisample::InstrumentSpec remote;
         remote.format = "sfz";
         remote.name = "Remote";
         remote.path = path;
         bool unchosen_share = false;
-        expect(vital::multisample::openablePath(remote, &unchosen_share) == juce::File(), "not opened: " + path);
-        manager(plugin).applySpec(0, remote, {});
-        settle(plugin);
-        const auto status = manager(plugin).status(0);
-        expect(status.state == vital::multisample::SlotStatus::kFailed && manager(plugin).spec(0).path == path,
-               "kept: " + path);
-        // The user hears why: a share they have not chosen, or a missing file.
-        expect(juce::String(status.error).startsWith(unchosen_share ? "Instrument on a network share: "
-                                                                    : "Instrument not found: ") &&
-                   unchosen_share == (&path != &unopened.back()) && status.unchosen_share == unchosen_share,
-               "said why: " + status.error);
+        expect(vital::multisample::openablePath(remote, &unchosen_share) == juce::File() &&
+                   unchosen_share == on_share, "not opened: " + path);
+        for (const bool own : { false, true }) {
+          {
+            std::optional<vital::multisample::Manager::OwnState> own_state;
+            if (own)
+              own_state.emplace(&manager(plugin));
+            manager(plugin).applySpec(0, remote, {});
+          }
+          settle(plugin);
+          const auto status = manager(plugin).status(0);
+          expect(status.state == vital::multisample::SlotStatus::kFailed && manager(plugin).spec(0).path == path,
+                 "kept: " + path);
+          // The user hears why; only their own state offers the share.
+          expect(juce::String(status.error).startsWith(on_share ? "Instrument on a network share: "
+                                                                : "Instrument not found: ") &&
+                     status.unchosen_share == (on_share && own),
+                 "said why: " + status.error);
+        }
       }
     }
     container::setCacheRootForTesting({});

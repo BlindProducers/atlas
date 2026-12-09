@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "multisample_container.h"
+#include "community_library.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -13,6 +14,9 @@ namespace container {
     // JUCE's zip writer has no ZIP64 support.
     constexpr int64_t kMaxContainerBytes = 0xFFFFFFFFll - (64ll << 20);
     constexpr int kMaxContainerEntries = 65000;
+    // Preset JSON, plain or in a container: a community download may be this
+    // large, and nothing else is.
+    constexpr int64_t kMaxPresetTextBytes = 64ll << 20;
     constexpr const char* kCompleteMarker = ".complete";
 
     std::mutex& cacheRootMutex() {
@@ -65,6 +69,53 @@ namespace container {
       return lines;
     }
 
+    // A zip entry read only as far as the size it declares. Data past it
+    // (a deflate stream may inflate far beyond) or short of it marks the
+    // entry damaged instead of being written.
+    class DeclaredSizeStream : public juce::InputStream {
+     public:
+      DeclaredSizeStream(juce::InputStream* source, int64_t size, bool& damaged)
+          : source_(source), size_(size), damaged_(damaged) {}
+
+      juce::int64 getTotalLength() override { return size_; }
+      juce::int64 getPosition() override { return position_; }
+      bool setPosition(juce::int64) override { return false; }
+
+      bool isExhausted() override {
+        if (ended_ || position_ < size_)
+          return ended_;
+        ended_ = true;
+        char extra = 0;
+        if (source_->read(&extra, 1) > 0)
+          damaged_ = true;
+        return true;
+      }
+
+      int read(void* destination, int bytes) override {
+        const int wanted = static_cast<int>(std::min<int64_t>(bytes, size_ - position_));
+        const int got = wanted > 0 ? source_->read(destination, wanted) : 0;
+        if (got <= 0) {
+          ended_ = true;
+          damaged_ = damaged_ || position_ != size_;
+          return 0;
+        }
+        position_ += got;
+        return got;
+      }
+
+     private:
+      std::unique_ptr<juce::InputStream> source_;
+      const int64_t size_;
+      int64_t position_ = 0;
+      bool ended_ = false;
+      bool& damaged_;
+    };
+
+    bool isRegularFile(const juce::File& file) {
+      std::error_code code;
+      return std::filesystem::is_regular_file(std::filesystem::u8path(file.getFullPathName().toStdString()), code);
+    }
+
     int64_t folderSize(const juce::File& folder) {
       int64_t total = 0;
       // Atlas writes the cache, and never a link into it.
@@ -81,14 +132,10 @@ namespace container {
     for (const juce::String& part : juce::StringArray::fromTokens(juce::String(relative), "/\\", "")) {
       if (part == "..")
         return false;
-#if JUCE_WINDOWS
-      // "aux.wav" names the AUX device on Windows, wherever it is.
-      const juce::String base = part.upToFirstOccurrenceOf(".", false, false).trimEnd().toUpperCase();
-      const bool numbered = base.length() == 4 && (base.startsWith("COM") || base.startsWith("LPT")) &&
-                            base.getLastCharacter() >= '1' && base.getLastCharacter() <= '9';
-      if (numbered || base == "CON" || base == "PRN" || base == "AUX" || base == "NUL")
+      // A name Windows would take as another (a device such as "aux.wav",
+      // or trailing dots and spaces dropped); the same name elsewhere.
+      if (atlas::community::systemFileName(part) != part)
         return false;
-#endif
     }
     return true;
   }
@@ -106,17 +153,28 @@ namespace container {
     return shareRoot(path).isNotEmpty();
   }
 
+  bool isServerShare(const juce::String& share) {
+    return share.isNotEmpty() && !share.endsWithChar('\\');
+  }
+
   juce::String shareRoot(const juce::String& path) {
 #if JUCE_WINDOWS
-    // \\server\share, or the device forms \\?\ and \\.\, refused alike.
     if (path.length() < 2 || (path[0] != '\\' && path[0] != '/') || (path[1] != '\\' && path[1] != '/'))
       return {};
-    juce::StringArray kept;
+    juce::StringArray parts;
     for (const auto& part : juce::StringArray::fromTokens(path, "/\\", "")) {
-      if (part.isNotEmpty() && kept.size() < 2)
-        kept.add(part);
+      if (part.isNotEmpty())
+        parts.add(part);
     }
-    return "\\\\" + kept.joinIntoString("\\");
+    // \\?\UNC\server\share is \\server\share. Any other device form (\\?\C:,
+    // \\.\pipe) is a share of its own that never matches a chosen one.
+    const bool device = parts.size() > 0 && (parts[0] == "?" || parts[0] == ".");
+    if (device && parts.size() > 1 && parts[1].equalsIgnoreCase("UNC"))
+      parts.removeRange(0, 2);
+    else if (device)
+      return "\\\\" + parts[0] + "\\";
+    parts.removeRange(2, parts.size());
+    return parts.size() == 2 ? "\\\\" + parts.joinIntoString("\\") : juce::String("\\\\");
 #else
     // As the system resolves it: "." and empty parts dropped, ".." folded.
     // The automounter connects to the host /net/<host> or
@@ -140,6 +198,16 @@ namespace container {
 #endif
   }
 
+  juce::String serverName(const juce::String& share) {
+    if (!isServerShare(share))
+      return {};
+#if JUCE_WINDOWS
+    return share.substring(2).upToFirstOccurrenceOf("\\", false, false);
+#else
+    return share.fromLastOccurrenceOf("/", false, false);
+#endif
+  }
+
   bool isContainer(const juce::File& file) {
     juce::FileInputStream stream(file);
     if (!stream.openedOk() || stream.getTotalLength() < 4)
@@ -150,31 +218,51 @@ namespace container {
   }
 
   bool readPresetText(const juce::File& file, std::string& text, int64_t max_bytes) {
+    text.clear();
+    if (!isRegularFile(file))
+      return false;
+    // A metadata read takes the start of the text; a full read refuses text
+    // past the cap rather than read it all.
+    const bool truncate = max_bytes > 0 && max_bytes <= kMaxPresetTextBytes;
+    const int64_t limit = truncate ? max_bytes : kMaxPresetTextBytes;
     std::unique_ptr<juce::InputStream> stream;
     std::unique_ptr<juce::ZipFile> zip;
     if (isContainer(file)) {
       zip = std::make_unique<juce::ZipFile>(file);
       const int index = zip->getIndexOfFileName(kPresetEntry);
-      if (index < 0)
+      const juce::ZipFile::ZipEntry* entry = index >= 0 ? zip->getEntry(index) : nullptr;
+      if (entry == nullptr || entry->uncompressedSize > kMaxPresetTextBytes)
         return false;
       stream.reset(zip->createStreamForEntry(index));
     }
-    else
-      stream = std::make_unique<juce::FileInputStream>(file);
-    if (stream == nullptr)
-      return false;
-    if (auto* file_stream = dynamic_cast<juce::FileInputStream*>(stream.get())) {
+    else {
+      if (file.getSize() > kMaxPresetTextBytes)
+        return false;
+      auto file_stream = std::make_unique<juce::FileInputStream>(file);
       if (!file_stream->openedOk())
         return false;
+      stream = std::move(file_stream);
     }
+    if (stream == nullptr)
+      return false;
 
-    juce::MemoryOutputStream output;
-    if (max_bytes > 0)
-      output.writeFromInputStream(*stream, max_bytes);
-    else
-      output.writeFromInputStream(*stream, -1);
-    text.assign(static_cast<const char*>(output.getData()), output.getDataSize());
-    return true;
+    // Whatever the stream says its length is: a deflate stream may run on.
+    std::vector<char> buffer(1 << 16);
+    while (static_cast<int64_t>(text.size()) <= limit) {
+      const int64_t room = limit + 1 - static_cast<int64_t>(text.size());
+      const int read = stream->read(buffer.data(), static_cast<int>(std::min<int64_t>(room, buffer.size())));
+      if (read <= 0)
+        break;
+      text.append(buffer.data(), static_cast<size_t>(read));
+    }
+    if (static_cast<int64_t>(text.size()) <= limit)
+      return true;
+    if (truncate) {
+      text.resize(static_cast<size_t>(limit));
+      return true;
+    }
+    text.clear();
+    return false;
   }
 
   bool write(const juce::File& target, const std::string& preset_json, const std::vector<Instrument>& instruments,
@@ -250,16 +338,20 @@ namespace container {
     juce::ZipFile::Builder builder;
     builder.addEntry(new juce::MemoryInputStream(preset_json.data(), preset_json.size(), true), 0,
                      kPresetEntry, juce::Time::getCurrentTime());
+    // Set by an entry that holds more or less than it declares.
+    bool damaged = false;
     for (int i = 0; i < zip.getNumEntries(); ++i) {
       const juce::ZipFile::ZipEntry* entry = zip.getEntry(i);
       if (entry == nullptr || entry->filename == kPresetEntry)
         continue;
       juce::InputStream* stream = zip.createStreamForEntry(i);
-      if (stream == nullptr) {
+      if (stream == nullptr || entry->uncompressedSize > kMaxContainerBytes) {
+        delete stream;
         error = "The preset is damaged.";
         return false;
       }
-      builder.addEntry(stream, isTextFile(entry->filename) ? 6 : 0, entry->filename, entry->fileTime);
+      builder.addEntry(new DeclaredSizeStream(stream, static_cast<int64_t>(entry->uncompressedSize), damaged),
+                       isTextFile(entry->filename) ? 6 : 0, entry->filename, entry->fileTime);
     }
 
     juce::TemporaryFile temporary(file);
@@ -270,6 +362,14 @@ namespace container {
         return false;
       }
       output.flush();
+      if (output.getStatus().failed()) {
+        error = "Cannot write " + file.getFullPathName().toStdString() + ": the disk may be full.";
+        return false;
+      }
+    }
+    if (damaged) {
+      error = "The preset is damaged.";
+      return false;
     }
     if (!temporary.overwriteTargetFileWithTemporary()) {
       error = "Cannot replace " + file.getFullPathName().toStdString();
@@ -342,7 +442,17 @@ namespace container {
 
     int64_t total = 0;
     for (const FileInfo& info : files)
-      total += info.size;
+      total += std::max<int64_t>(0, info.size);
+    if (total > kMaxContainerBytes || static_cast<int64_t>(files.size()) > kMaxContainerEntries) {
+      error = "The preset's instruments are too large.";
+      folder.deleteRecursively();
+      return false;
+    }
+    if (folder.getBytesFreeOnVolume() < total) {
+      error = "Not enough disk space for the preset's instruments.";
+      folder.deleteRecursively();
+      return false;
+    }
     int64_t done = 0;
     std::vector<char> buffer(1 << 20);
     for (const FileInfo& info : files) {
@@ -373,12 +483,15 @@ namespace container {
       }
       uint32_t crc = 0;
       int64_t size = 0;
-      while (!input->isExhausted()) {
-        const int read = input->read(buffer.data(), static_cast<int>(buffer.size()));
+      // At most one byte past the declared size: a deflate stream may run on.
+      bool written = true;
+      while (written && size <= info.size) {
+        const int64_t room = info.size + 1 - size;
+        const int read = input->read(buffer.data(), static_cast<int>(std::min<int64_t>(room, buffer.size())));
         if (read <= 0)
           break;
         crc = crc32(buffer.data(), static_cast<size_t>(read), crc);
-        output.write(buffer.data(), static_cast<size_t>(read));
+        written = output.write(buffer.data(), static_cast<size_t>(read));
         size += read;
         done += read;
         if (progress && !progress(static_cast<float>(done) / std::max<int64_t>(1, total))) {
@@ -388,7 +501,7 @@ namespace container {
         }
       }
       output.flush();
-      if (output.getStatus().failed()) {
+      if (!written || output.getStatus().failed()) {
         error = "Cannot write " + target.getFullPathName().toStdString() + ": the disk may be full.";
         folder.deleteRecursively();
         return false;

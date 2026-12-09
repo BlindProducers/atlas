@@ -36,8 +36,16 @@ namespace multisample {
     // The machine and share a network path reaches, "\\server\share" or
     // "/net/host"; empty for a local path.
     juce::String shareRoot(const juce::String& path);
-    // The preset JSON of a plain or container preset; at most `max_bytes`
-    // bytes when positive (metadata reads).
+    // Whether a share root names a server and share ("\\server\share",
+    // "/net/host"), rather than a Windows device path (\\?\C:, \\.\pipe),
+    // which is never opened or chosen.
+    bool isServerShare(const juce::String& share);
+    // The server a share root names: "server" for "\\server\share", "host"
+    // for "/net/host"; empty for anything else.
+    juce::String serverName(const juce::String& share);
+    // The preset JSON of a plain or container preset, from a regular file
+    // only. Text over 64 MiB is refused; a positive `max_bytes` reads only
+    // that much of the start (metadata reads).
     bool readPresetText(const juce::File& file, std::string& text, int64_t max_bytes = -1);
 
     struct Instrument {

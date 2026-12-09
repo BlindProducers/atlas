@@ -4,6 +4,7 @@
 #include "JuceHeader.h"
 #include "multisample_instrument.h"
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -14,6 +15,10 @@ namespace multisample {
 
   // The most text one instrument may read, its main file and every include together.
   constexpr int64_t kMaxInstrumentTextBytes = 32ll << 20;
+  // The longest path an instrument may name; longer ones are refused unread.
+  constexpr size_t kMaxInstrumentPathBytes = 4096;
+  // The error of a parse its options' `cancelled` stopped.
+  constexpr const char* kCancelledError = "Loading was cancelled.";
 
   // Which files an instrument from other people may read: with folders
   // given, nothing outside them, followed through links. Without, any file.
@@ -21,10 +26,16 @@ namespace multisample {
     public:
       explicit PathPolicy(const std::vector<juce::File>& folders = {});
       bool allows(const juce::File& file) const;
+      // A folder's entries by lower-cased name, listed once per parse for
+      // paths whose case does not match. Listing stops at a budget for the
+      // parse, past which a mismatched name is missing.
+      const std::map<juce::String, juce::File>& listing(const juce::File& folder) const;
 
     private:
       std::vector<juce::File> folders_;
       std::vector<juce::File> real_folders_;
+      mutable std::map<juce::String, std::map<juce::String, juce::File>> listings_;
+      mutable size_t listed_entries_ = 0;
   };
 
   // Finds a file an instrument names: an override first, then each root in
@@ -69,6 +80,9 @@ namespace multisample {
         // DecentSampler: control values by Control::index, replacing the
         // file's own (the user turned a knob).
         std::map<int, double> control_values;
+        // Asked now and then: true stops the parse with kCancelledError (the
+        // slot moved on, or the plugin is closing).
+        std::function<bool()> cancelled;
       };
 
       struct SampleReference {

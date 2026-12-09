@@ -34,7 +34,7 @@ namespace multisample {
     }
 
     // Retries a missing relative path matching each component without case.
-    juce::File findIgnoringCase(const juce::File& root, const std::string& relative) {
+    juce::File findIgnoringCase(const juce::File& root, const std::string& relative, const PathPolicy& policy) {
       juce::File current = root;
       juce::StringArray parts = juce::StringArray::fromTokens(juce::String(relative), "/", "");
       for (const juce::String& part : parts) {
@@ -54,17 +54,11 @@ namespace multisample {
           current = exact;
           continue;
         }
-        bool found = false;
-        for (const auto& entry : juce::RangedDirectoryIterator(current, false, "*",
-                                                               juce::File::findFilesAndDirectories)) {
-          if (entry.getFile().getFileName().equalsIgnoreCase(part)) {
-            current = entry.getFile();
-            found = true;
-            break;
-          }
-        }
-        if (!found)
+        const auto& listing = policy.listing(current);
+        const auto entry = listing.find(part.toLowerCase());
+        if (entry == listing.end())
           return {};
+        current = entry->second;
       }
       return current;
     }
@@ -105,6 +99,25 @@ namespace multisample {
     return false;
   }
 
+  const std::map<juce::String, juce::File>& PathPolicy::listing(const juce::File& folder) const {
+    // Entries one parse may list: about 64 MB of names.
+    constexpr size_t kMaxListedEntries = 1 << 18;
+    const juce::String key = folder.getFullPathName();
+    auto found = listings_.find(key);
+    if (found != listings_.end())
+      return found->second;
+    auto& entries = listings_[key];
+    if (listed_entries_ >= kMaxListedEntries)
+      return entries;
+    for (const auto& entry : juce::RangedDirectoryIterator(folder, false, "*", juce::File::findFilesAndDirectories)) {
+      const juce::File file = entry.getFile();
+      entries.emplace(file.getFileName().toLowerCase(), file);
+      if (++listed_entries_ >= kMaxListedEntries)
+        break;
+    }
+    return entries;
+  }
+
   bool isAbsoluteInstrumentPath(const std::string& path) {
     return isAbsolutePath(path);
   }
@@ -122,6 +135,8 @@ namespace multisample {
     auto override_entry = overrides.find(written);
     if (override_entry != overrides.end())
       return policy.allows(override_entry->second) ? override_entry->second : juce::File();
+    if (written.size() > kMaxInstrumentPathBytes)
+      return {};
     // A leading "~" is a name in the folder (getChildFile is literal), not
     // a home folder. A path may stay on a root's share, but reach no other.
     if (isAbsolutePath(written)) {
@@ -146,7 +161,7 @@ namespace multisample {
       candidates.push_back(candidate);
     }
     for (const juce::File& root : allowed_roots) {
-      const juce::File candidate = findIgnoringCase(root, written);
+      const juce::File candidate = findIgnoringCase(root, written, policy);
       if (candidate != juce::File() && policy.allows(candidate))
         return candidate;
     }
@@ -175,6 +190,12 @@ namespace multisample {
     constexpr size_t kMaxExpandWork = size_t(1) << 30;
     // Opcodes applied to regions: each region applies those of its global, master and group.
     constexpr size_t kMaxAppliedOpcodes = size_t(1) << 24;
+    // Their bytes, names, values and default_path together.
+    constexpr size_t kMaxAppliedBytes = size_t(64) << 20;
+    // An opcode name longer than any real one is ignored.
+    constexpr size_t kMaxOpcodeNameBytes = 256;
+    // How often the parse asks whether it was cancelled.
+    constexpr unsigned kCancelCheckInterval = 256;
 
     struct Opcode {
       std::string name;
@@ -212,7 +233,8 @@ namespace multisample {
     }
 
     double toNumber(const std::string& text) {
-      return juce::String(text).trim().getDoubleValue();
+      // No number needs more; a long value is not copied whole.
+      return juce::String(text.substr(0, 64)).trim().getDoubleValue();
     }
 
     int toInt(const std::string& text) {
@@ -290,6 +312,13 @@ namespace multisample {
             result_.error = kTooLargeError;
         }
 
+        // Fails the parse once its options say it was cancelled.
+        bool stopped() {
+          if (!failed() && options_.cancelled && ++cancel_checks_ % kCancelCheckInterval == 0 && options_.cancelled())
+            result_.error = kCancelledError;
+          return failed();
+        }
+
         // Counts text read against the instrument's limit.
         bool addText(int64_t bytes) {
           text_bytes_ += bytes;
@@ -345,7 +374,7 @@ namespace multisample {
               // Every definition is compared at each '$': bound that work as
               // well as the text the replacements add.
               expand_work_ += define_name_bytes_;
-              if (expand_work_ > kMaxExpandWork) {
+              if (expand_work_ > kMaxExpandWork || stopped()) {
                 fail();
                 return {};
               }
@@ -383,7 +412,7 @@ namespace multisample {
               i++;
           };
 
-          while (i < size && !failed()) {
+          while (i < size && !stopped()) {
             const char c = text[i];
             if (isSpace(c)) {
               i++;
@@ -551,6 +580,10 @@ namespace multisample {
         }
 
         void opcode(const std::string& name, const std::string& value) {
+          if (name.size() > kMaxOpcodeNameBytes) {
+            unsupported("(overlong opcode name)");
+            return;
+          }
           switch (level_) {
             case Level::kControl:
               controlOpcode(name, value);
@@ -713,10 +746,16 @@ namespace multisample {
           if (!in_region_)
             return;
           in_region_ = false;
-          if (failed())
+          if (stopped())
             return;
           applied_opcodes_ += global_.size() + master_.size() + group_.size() + region_.size();
-          if (result_.instrument->regions.size() >= kMaxRegions || applied_opcodes_ > kMaxAppliedOpcodes)
+          applied_bytes_ += default_path_.size();
+          for (const OpcodeList* list : { &global_, &master_, &group_, &region_ }) {
+            for (const Opcode& op : *list)
+              applied_bytes_ += op.name.size() + op.value.size();
+          }
+          if (result_.instrument->regions.size() >= kMaxRegions || applied_opcodes_ > kMaxAppliedOpcodes ||
+              applied_bytes_ > kMaxAppliedBytes)
             return fail();
 
           Region region;
@@ -1052,6 +1091,8 @@ namespace multisample {
         OpcodeList master_;
         OpcodeList group_;
         OpcodeList region_;
+        size_t applied_bytes_ = 0;
+        unsigned cancel_checks_ = 0;
         std::string default_path_;
         int note_offset_ = 0;
         int octave_offset_ = 0;

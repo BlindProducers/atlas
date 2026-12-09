@@ -136,16 +136,17 @@ same way, from the preset's folder, ignoring case when the exact path is missing
   - Direct loads are hard-linked into it, or copied when under 2 GB.
   - It is trimmed, least recently used first, above 20 GB, never removing an instrument a slot uses.
   - Editing a cached SFZ or DecentSampler preset works on a copy of its text in `Working/<hash>`.
-- **Size limits:** JUCE's zip code has no ZIP64, so a container holds at most 4 GB and 65,000 files.
+- **Size limits:** JUCE's zip code has no ZIP64, so a container holds at most 4 GB and 65,000 files. Preset JSON, plain or in a container, is read only from a regular file and only up to 64 MiB. A container entry is unpacked or copied only up to the size it declares, and unpacking needs the free disk space for all of it.
   - A sample file has no length cap: DecentSampler instruments often slice one recording of most of an hour. A WAV or AIFF must hold every frame its header claims, and no file may decode to more than the instrument's memory budget (70% of RAM). A file's bytes count against the budget while it is read.
 - **Instruments from other people:** a load fails past these limits, most with "Instrument too large.":
   - At most 65,536 regions in any format, and 4.2 million zones and generators visited to build one SF2 preset.
-  - SFZ: 32 MB of text with every include, 4,096 includes read, 16 MB of text added by `#define` expansion, 16.7 million opcodes applied to regions. `#include` reads only `.sfz` and `.sfzh` files.
+  - SFZ: 32 MB of text with every include, 4,096 includes read, 16 MB of text added by `#define` expansion, 16.7 million opcodes and 64 MB of opcode text applied to regions, opcode names up to 256 bytes and paths up to 4,096 bytes. A path whose case does not match is looked up in its folder's listing, made once per load and at most 262,144 entries in all. `#include` reads only `.sfz` and `.sfzh` files.
   - DecentSampler: 4 MB of text; JUCE's `XmlDocument` with `setParseLimits` (`third_party/patches/juce8-xml-parse-limits.patch`): 64 levels of nesting, 131,072 elements, 524,288 attributes, and no DTD entity expansion.
   - Only regular files are read, never a device or a folder. A sample that does not decode is not stored in a preset.
   - A path an instrument writes may not reach a network share other than the one the instrument is on. A leading "~" is a name in the instrument's folder, not a home folder.
-  - Instruments in the cache, which come with presets, read only from their cache folder and working copy; instruments in the Community and Third Party libraries read only from that library's Multisamples folder. Both are checked by real path, so a link cannot lead out. Instruments the user keeps elsewhere, the User and Factory libraries included, read from anywhere. Refused paths are reported as a warning.
-  - A preset from a bank or a container may not name a network path for its instrument; host state and other presets may.
+  - Instruments in the cache, which come with presets, read only from their cache folder and working copy; instruments in the Community and Third Party libraries read only from that library's Multisamples folder. Where an instrument is kept is decided on its real path, so another spelling of a folder (case, a link, a short name) changes nothing, and what it reads is checked by real path, so a link cannot lead out. Instruments the user keeps elsewhere, the User and Factory libraries included, read from anywhere. Refused paths are reported as a warning.
+  - A preset, project or `last_browsed_file` path on a network share is opened only from a share the user chose: one they loaded an instrument from (kept in the config as `instrument_shares` once it loads), the one the library is on, or the source of their own cached copy. Otherwise the slot fails with "Instrument on a network share", and in the user's own state (host state, the default patch, a User library preset) the instrument group offers to load it from there, which chooses that share.
+  - A load stops soon after the slot moves on or the plugin closes: the SFZ parser asks `SfzParser::Options::cancelled` (the DecentSampler parser gets the same options), decoding asks its progress callback, and closing waits for the loader instead of killing it.
 
 ## Tests
 

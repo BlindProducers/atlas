@@ -70,6 +70,12 @@ namespace multisample {
   // the other system, or a network path on a share the user did not choose
   // (`unchosen_share` set). Choosing a file there records its share.
   juce::File openablePath(const InstrumentSpec& spec, bool* unchosen_share = nullptr);
+  // The same for any path a preset or project names (`hash`: the
+  // instrument's, whose own cached copy may name its source).
+  juce::File openableFile(const std::string& path, const std::string& hash = {}, bool* unchosen_share = nullptr);
+  // The user chose `file`: its share, if it is on one, is opened from now on.
+  // Writes the config; call on the message thread.
+  void rememberChosenShare(const juce::File& file);
 
   class Manager : private juce::AsyncUpdater {
     public:
@@ -83,8 +89,28 @@ namespace multisample {
       explicit Manager(ApplyCallback apply);
       ~Manager() override;
 
-      // The user chose a file.
+      // The user chose a file. Its share, if it is on one, joins the shares
+      // the user chose once it loads.
       void loadFromUser(int slot, const juce::File& file);
+      // Loads the slot's instrument from the network share its spec names,
+      // which applySpec left unopened (status().unchosen_share): the user's
+      // choice of that share, recorded once it loads. The spec's preset,
+      // controls and checksum stay. False when the slot is not waiting so.
+      bool loadFromChosenShare(int slot);
+      // While one lives, applySpec takes specs as the user's own state (host
+      // state, the default patch): an instrument on a share the user has not
+      // chosen is offered for loading from there. Presets in the User library
+      // are the user's own too; others are not.
+      class OwnState {
+       public:
+        explicit OwnState(Manager* manager);
+        ~OwnState();
+        OwnState(const OwnState&) = delete;
+        OwnState& operator=(const OwnState&) = delete;
+
+       private:
+        Manager* manager_;
+      };
       // Switches an SF2 slot to another preset of the same file, built in
       // the background from its samples; the spec names it at once.
       // Returns the switch's request, or 0 when nothing started.
@@ -157,6 +183,10 @@ namespace multisample {
         juce::File pending_file;
         SfzParser::Options pending_options;
         bool pending_from_cache = false;
+        // The current request's file joins the chosen shares once it loads,
+        // and then waits here for the message thread to record it.
+        bool record_share = false;
+        juce::File share_to_record;
       };
 
       struct Job {
@@ -173,7 +203,20 @@ namespace multisample {
         // Another preset of the playing SF2 file, built from its samples.
         std::shared_ptr<const LoadResult> sf2_source;
         int sf2_preset = -1;
+        // How run() decides, off the message thread (the file may be on a
+        // share), where load.file is kept and so what it may read: a file
+        // the user chose, one a spec names (whose hash the libraries and the
+        // cache may hold when it is gone), or a reload's.
+        enum class Classify { kNone, kChosen, kNamed, kReload };
+        Classify classify = Classify::kNone;
+        bool record_share = false;
       };
+      // A job for `spec` in `slot`, its SF2 preset chosen.
+      static Job specJob(int slot, const InstrumentSpec& spec);
+      // Decides load.file's placement for a classifying job; false when it
+      // is nowhere to be found.
+      bool classifyJob(Job& job) const;
+      void recordChosenShares();
 
       void handleAsyncUpdate() override;
       uint64_t start(Job job);
@@ -204,6 +247,7 @@ namespace multisample {
       std::atomic<int> loading_ { 0 };
       std::atomic<int> caching_ { 0 };
       std::atomic<bool> shutting_down_ { false };
+      std::atomic<int> own_state_ { 0 };
       juce::ThreadPool pool_ { 1 };
       // The cache copy of a loaded instrument (up to 2 GB from another drive)
       // must not hold up the next load.

@@ -24531,18 +24531,18 @@ void SynthEditor::addMultiSampleControlsGroup(int oscillator, Component& parent,
   auto* manager = synth_.getMultiSampleManager();
   const auto result = manager != nullptr ? manager->result(oscillator) : nullptr;
   const int ui_state = multiSampleUiState(oscillator);
-  // The project names an instrument on a share Atlas does not open on its
-  // own: one press opens it, which is the user's choice of that share.
+  // The user's own state names an instrument on a share Atlas does not open
+  // on its own: one press loads the slot's instrument from there, as saved
+  // (SF2 preset, control values), and once it loads that share is chosen.
   if (ui_state == 5) {
-    const File shared(String::fromUTF8(manager->spec(oscillator).path.c_str()));
-    add_button("Load instrument from network share", "Load " + shared.getFullPathName() + " into " + section_name,
-               [this, oscillator, shared, section_name] {
-                 if (!shared.existsAsFile()) {
-                   postPluginAnnouncement("Instrument not found: " + shared.getFullPathName(),
-                                          AccessibilityHandler::AnnouncementPriority::high);
+    namespace container = vital::multisample::container;
+    const String server =
+        container::serverName(container::shareRoot(String::fromUTF8(manager->spec(oscillator).path.c_str())));
+    add_button("Load instrument from " + server, "Load the instrument from " + server + " into " + section_name,
+               [this, oscillator, section_name] {
+                 auto* current = synth_.getMultiSampleManager();
+                 if (current == nullptr || !current->loadFromChosenShare(oscillator))
                    return;
-                 }
-                 loadInstrumentFile(oscillator, shared);
                  // This button goes once the load starts: rebuild after the
                  // click returns and stay on Load instrument.
                  Component::SafePointer<SynthEditor> safe_this(this);
@@ -25372,8 +25372,12 @@ void SynthEditor::chooseSampleFile(int sample_target) {
   launchFileChooser(*sample_chooser_, FileBrowserComponent::openMode | FileBrowserComponent::canSelectFiles,
                                       [this, sample_target](const FileChooser& chooser) {
     const auto file = chooser.getResult();
-    if (file.existsAsFile())
+    if (file.existsAsFile()) {
+      // A sample picked on a network share chooses that share, so the
+      // project reopens with it as the place Next and Previous sample step.
+      vital::multisample::rememberChosenShare(file);
       loadSampleFile(file, sample_target);
+    }
     sample_chooser_.reset();
   });
 }

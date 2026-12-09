@@ -20,6 +20,7 @@
 #include "prepared_effect_module.h"
 #include "sample_stretch.h"
 #include "synth_constants.h"
+#include "multisample_manager.h"
 
 #include <algorithm>
 #include <map>
@@ -632,8 +633,12 @@ namespace vital {
     }
     else
       loadSample(buffer.get(), length, sample_rate);
-    if (data.count("last_browsed_file") && data["last_browsed_file"].is_string())
-      last_browsed_file_ = data["last_browsed_file"].get<std::string>();
+    // Where Next, Previous and the chooser start: a preset or project may
+    // name someone's server, which is only reached when the user chose it.
+    if (data.count("last_browsed_file") && data["last_browsed_file"].is_string()) {
+      const juce::File browsed = multisample::openableFile(data["last_browsed_file"].get<std::string>());
+      last_browsed_file_ = browsed == juce::File() ? std::string() : browsed.getFullPathName().toStdString();
+    }
   }
 
   struct SampleSource::StretchState {

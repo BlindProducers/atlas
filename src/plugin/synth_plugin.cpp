@@ -216,6 +216,8 @@ void SynthPlugin::loadDefaultPatch() {
   {
     // Where the instance starts: no step to undo, nothing for the host to save.
     const ScopedValueSetter<bool> restoring(restoring_state_, true);
+    // The user's own patch: its instruments may be on their shares.
+    const vital::multisample::Manager::OwnState own_state(getMultiSampleManager());
     std::string error;
     if (!loadFromFile(default_patch, error))
       loadInitPreset();
@@ -1207,7 +1209,11 @@ void SynthPlugin::setStateInformation(const void* data, int size_in_bytes) {
       const json fx_automation = has_fx_automation ? std::move(json_data[kFxAutomationStateKey]) : json();
       const json tuning = has_tuning ? std::move(json_data["tuning"]) : json();
       const json browser = has_browser ? std::move(json_data[kPresetBrowserStateKey]) : json();
-      LoadSave::jsonToState(this, save_info_, std::move(json_data));
+      {
+        // The host's state is the user's own: its instruments may be on their shares.
+        const vital::multisample::Manager::OwnState own_state(getMultiSampleManager());
+        LoadSave::jsonToState(this, save_info_, std::move(json_data));
+      }
       prepareSelectedSources();
 
       if (has_fx_automation)
@@ -1303,9 +1309,12 @@ void SynthPlugin::loadPresetBrowserState(const json& data) {
   read_text("tag", memory.preset_tag);
   read_text("search", memory.preset_search);
   read_text("preset", memory.preset_path);
-  // A path saved before the library moved.
-  if (File::isAbsolutePath(memory.preset_path))
-    memory.preset_path = atlas::library::currentPath(File(memory.preset_path)).getFullPathName();
+  // Only a preset in the library, or where it was before a move, from the
+  // text alone: nothing else is looked at, since a project may name a share.
+  const File saved = File::isAbsolutePath(memory.preset_path) ? File(memory.preset_path) : File();
+  const File library = LoadSave::getLibraryLocation();
+  const File kept = saved.isAChildOf(library) ? saved : atlas::library::mappedFromPreviousLocation(saved).value_or(File());
+  memory.preset_path = kept.isAChildOf(library) ? kept.getFullPathName() : String();
   if (const auto found = data.find("sort_column"); found != data.end() && found->is_number_integer())
     memory.preset_sort_column = found->get<int>();
   read_bool("sort_ascending", memory.preset_sort_ascending);
