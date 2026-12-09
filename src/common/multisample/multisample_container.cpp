@@ -14,9 +14,6 @@ namespace container {
     // JUCE's zip writer has no ZIP64 support.
     constexpr int64_t kMaxContainerBytes = 0xFFFFFFFFll - (64ll << 20);
     constexpr int kMaxContainerEntries = 65000;
-    // Preset JSON, plain or in a container: a community download may be this
-    // large, and nothing else is.
-    constexpr int64_t kMaxPresetTextBytes = 64ll << 20;
     constexpr const char* kCompleteMarker = ".complete";
 
     std::mutex& cacheRootMutex() {

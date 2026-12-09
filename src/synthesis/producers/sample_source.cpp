@@ -20,6 +20,7 @@
 #include "prepared_effect_module.h"
 #include "sample_stretch.h"
 #include "synth_constants.h"
+#include "multisample_container.h"
 #include "multisample_manager.h"
 
 #include <algorithm>
@@ -407,6 +408,13 @@ namespace vital {
                                         default_variant_(default_variant) {
     init();
   }
+
+  // A preset embeds every slot's sample. Four times the longest in each slot
+  // must fit the preset text cap, leaving room for wavetables, impulse
+  // responses and string bodies.
+  static_assert(kNumOscillators * Sample::stateTextBytes(Sample::kMaxLength) * 4 <=
+                    multisample::container::kMaxPresetTextBytes,
+                "presets Atlas writes must stay readable");
 
   std::unique_ptr<Sample::SampleData> Sample::createData(const mono_float* left_buffer, const mono_float* right_buffer,
                                                          int size, int sample_rate) {

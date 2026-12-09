@@ -51,6 +51,11 @@ namespace vital {
       // The most samples a file keeps per channel, two minutes at 48 kHz; a
       // longer file keeps its start.
       static constexpr int kMaxLength = 5760000;
+      // The most text stateToJson writes for `length` frames: base64 of
+      // 16-bit PCM for two channels, and room for the name and path.
+      static constexpr int64_t stateTextBytes(int64_t length) {
+        return 2 * (4 * ((2 * length + 2) / 3)) + 16384;
+      }
 
       struct SampleData {
         SampleData(int l, int sr, bool s) : length(l), sample_rate(sr), stereo(s) { }

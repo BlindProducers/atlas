@@ -19,6 +19,7 @@
 #include "decentsampler_parser.h"
 #include "sf2_parser.h"
 #include "sfz_parser.h"
+#include "sample_source.h"
 
 #include <algorithm>
 #include <chrono>
@@ -479,6 +480,21 @@ namespace {
       wide += "<region> sample=Samples/c.wav\n";
     expect(SfzParser::parseText(wide, root.getChildFile("wide.sfz")).error == kTooLargeError,
            "opcodes inherited past the byte budget fail");
+    // A large real instrument passes: 20,000 regions under about 3 KB of
+    // <global> and <group> opcodes each.
+    std::string headers;
+    for (int i = 0; i < 150; ++i)
+      headers += "ampeg_release=0.35 ";
+    std::string large = "<global> " + headers + "\n<group> " + headers + "\n";
+    for (int i = 0; i < 20000; ++i)
+      large += "<region> sample=Samples/c.wav key=" + std::to_string(i % 128) + "\n";
+    const auto large_start = std::chrono::steady_clock::now();
+    SfzParser::Result large_result = SfzParser::parseText(large, root.getChildFile("large.sfz"));
+    const auto large_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - large_start).count();
+    std::cout << "20,000 regions parsed in " << large_ms << " ms\n";
+    expect(large_result.error.empty() && large_result.instrument && large_result.instrument->regions.size() == 20000,
+           "a large real instrument is within the budgets: " + large_result.error);
     // A folder named "~" in a path matched without case is that folder.
     writeWav(root.getChildFile("./Tilde/~/T.wav"), 440.0, 480);
     writeText(root.getChildFile("tilde.sfz"), "<region> sample=tilde/~/t.wav\n");
@@ -2432,15 +2448,29 @@ namespace {
       damaged.replaceWithData(bytes.getData(), bytes.getSize());
       expect(patched && !container::replacePresetText(damaged, text, error), "an entry larger than it says is refused");
     }
-    // Preset text comes from a regular file, and up to 64 MiB.
+    // Preset text comes from a regular file, up to the cap, which holds
+    // what Atlas writes for a slot's sample.
     expect(!container::readPresetText(juce::File("/dev/null"), text), "a device is not read as a preset");
+    {
+      vital::Sample sample;
+      std::vector<float> audio(48000, 0.25f);
+      sample.loadSample(audio.data(), audio.data(), static_cast<int>(audio.size()), 48000);
+      sample.setName(std::string(255, 'n'));
+      expect(sample.stateToJson().dump().size() <= static_cast<size_t>(vital::Sample::stateTextBytes(48000)),
+             "a sample's text is within the size the cap is worked out from");
+    }
     const juce::File huge = temp.folder.getChildFile("Huge.atp");
     huge.create();
+    const auto huge_path = std::filesystem::u8path(huge.getFullPathName().toStdString());
     std::error_code size_error;
-    std::filesystem::resize_file(std::filesystem::u8path(huge.getFullPathName().toStdString()), (64 << 20) + 1, size_error);
+    std::filesystem::resize_file(huge_path, (64 << 20) + 1, size_error);
+    expect(!size_error && container::readPresetText(huge, text) && text.size() == (64 << 20) + 1,
+           "preset text past 64 MiB is read");
+    std::filesystem::resize_file(huge_path, container::kMaxPresetTextBytes + 1, size_error);
     expect(!size_error && !container::readPresetText(huge, text) && !container::readPresetText(huge, text, 65536),
            "preset text past the cap is refused");
     huge.deleteFile();
+    std::string().swap(text);
 
     // A stored path starting with "~" is a name in the folder, never the
     // home folder.
@@ -2886,7 +2916,8 @@ namespace {
       settle(plugin);
       const auto status = manager(plugin).status(0);
       expect(status.state == vital::multisample::SlotStatus::kFailed &&
-             status.error.find("not found") != std::string::npos, "a missing instrument is reported");
+             status.error.find("not found") != std::string::npos && status.missing,
+             "a missing instrument is reported, as missing");
       juce::MemoryBlock again;
       plugin.getStateInformation(again);
       expect(again.toString().contains(juce::String(hash)), "the missing instrument stays in the saved state");

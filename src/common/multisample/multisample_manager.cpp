@@ -6,6 +6,7 @@
 
 #include <cctype>
 #include <chrono>
+#include <deque>
 #include <filesystem>
 #include <thread>
 
@@ -16,6 +17,65 @@ namespace multisample {
     // A direct load is linked into the cache; copying is limited to this size.
     constexpr int64_t kMaxCacheCopyBytes = 2ll << 30;
     constexpr int64_t kCacheBudgetBytes = 20ll << 30;
+    // How long closing waits for loads to stop before leaving them to end on
+    // their own.
+    constexpr int kShutdownWaitMs = 1000;
+
+    // Worker threads still running, which the plugin's code must outlive.
+    std::atomic<int> running_workers { 0 };
+
+    // When the plugin's code unloads, its static objects go first: give a
+    // worker still inside a read a moment to end.
+    struct WorkersAtUnload {
+      ~WorkersAtUnload() {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (running_workers > 0 && std::chrono::steady_clock::now() < deadline)
+          std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      }
+    } workers_at_unload;
+
+    // Runs queued work in order on one thread, started when work is queued
+    // and ended once the queue is empty. The thread holds `keep` (what owns
+    // this worker), so it may outlive whoever queued the work.
+    class Worker {
+      public:
+        void add(std::function<void()> work, std::shared_ptr<void> keep) {
+          std::lock_guard<std::mutex> lock(mutex_);
+          queue_.push_back(std::move(work));
+          if (running_)
+            return;
+          running_ = true;
+          running_workers++;
+          std::thread([this, keep = std::move(keep)]() mutable {
+            for (;;) {
+              std::function<void()> next;
+              {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (queue_.empty()) {
+                  running_ = false;
+                  break;
+                }
+                next = std::move(queue_.front());
+                queue_.pop_front();
+              }
+              next();
+            }
+            // Last, so nothing of this thread runs once it is counted out.
+            keep.reset();
+            running_workers--;
+          }).detach();
+        }
+
+        bool idle() const {
+          std::lock_guard<std::mutex> lock(mutex_);
+          return !running_;
+        }
+
+      private:
+        mutable std::mutex mutex_;
+        std::deque<std::function<void()>> queue_;
+        bool running_ = false;
+    };
 
     std::string stringField(const nlohmann::json& data, const char* key) {
       auto found = data.find(key);
@@ -389,20 +449,55 @@ namespace multisample {
     return spec;
   }
 
-  Manager::Manager(ApplyCallback apply) : apply_(std::move(apply)) { }
+  struct Manager::Core : std::enable_shared_from_this<Core> {
+    std::mutex mutex;
+    std::array<Slot, kNumSlots> slots;
+    std::atomic<bool> shutting_down { false };
+    std::atomic<int> loading { 0 };
+    std::atomic<int> caching { 0 };
+    Worker loads;
+    // The cache copy of a loaded instrument (up to 2 GB from another drive)
+    // must not hold up the next load.
+    Worker caches;
+    // The Manager to tell when a result waits, until it goes.
+    std::mutex owner_mutex;
+    Manager* owner = nullptr;
+
+    // The slot moved on, or the plugin is closing.
+    bool cancelled(int slot, uint64_t request) {
+      std::lock_guard<std::mutex> lock(mutex);
+      return shutting_down || slots[static_cast<size_t>(slot)].request != request;
+    }
+    void run(Job job);
+    void finish(int slot, uint64_t request, std::shared_ptr<const LoadResult> result, const std::string& notice,
+                const juce::File& loaded_file, const SfzParser::Options& options, bool from_cache,
+                bool rebuild = false, bool missing = false);
+    std::set<std::string> hashesInUse();
+  };
+
+  Manager::Manager(ApplyCallback apply)
+      : apply_(std::move(apply)), core_(std::make_shared<Core>()), mutex_(core_->mutex), slots_(core_->slots) {
+    core_->owner = this;
+  }
 
   Manager::~Manager() {
-    shutting_down_ = true;
+    core_->shutting_down = true;
     {
       std::lock_guard<std::mutex> lock(mutex_);
       for (Slot& slot : slots_)
         slot.request = next_request_++;
     }
-    // Every job checks for this soon (a parse through its options' cancelled,
-    // decoding through its progress, a cache copy within one piece), so wait
-    // for them to end: a thread is never killed.
-    pool_.removeAllJobs(true, -1);
-    cache_pool_.removeAllJobs(true, -1);
+    {
+      std::lock_guard<std::mutex> lock(core_->owner_mutex);
+      core_->owner = nullptr;
+    }
+    // Jobs stop soon once cancelled (a parse through its options, decoding
+    // through its progress, a cache copy within one piece). One inside a
+    // read that does not return holds the core and ends on its own; no
+    // thread is killed.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kShutdownWaitMs);
+    while (!(core_->loads.idle() && core_->caches.idle()) && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
     cancelPendingUpdate();
   }
 
@@ -411,6 +506,7 @@ namespace multisample {
     SlotStatus& status = slots_[static_cast<size_t>(slot)].status;
     status.request = slots_[static_cast<size_t>(slot)].request;
     status.unchosen_share = false;
+    status.missing = false;
     status.state = state;
     status.phase = phase;
     status.progress = progress;
@@ -433,27 +529,27 @@ namespace multisample {
       if (!job.rebuild && job.sf2_source == nullptr)
         setStatus(job.slot, SlotStatus::kLoading, "Loading", 0.0f);
     }
-    loading_++;
-    pool_.addJob([this, job] {
-      // An exception must not leave the slot loading for ever, or escape the pool.
+    core_->loading++;
+    core_->loads.add([core = core_.get(), job] {
+      // An exception must not leave the slot loading for ever, or end the thread.
       try {
-        run(job);
+        core->run(job);
       }
       catch (const std::exception&) {
         try {
           auto result = std::make_shared<LoadResult>();
           result->error = "The instrument did not load.";
-          finish(job.slot, job.request, result, {}, {}, {}, job.from_cache);
+          core->finish(job.slot, job.request, result, {}, {}, {}, job.from_cache);
         }
         catch (const std::exception&) {
         }
       }
-      loading_--;
-    });
+      core->loading--;
+    }, core_);
     return job.request;
   }
 
-  SfzParser::Options Manager::cacheOptions(const InstrumentSpec& spec, const juce::File& entry) const {
+  SfzParser::Options Manager::cacheOptions(const InstrumentSpec& spec) {
     SfzParser::Options options;
     const juce::File cache = container::cacheFolder(spec.hash);
     const juce::File working = container::workingFolder(spec.hash);
@@ -464,16 +560,15 @@ namespace multisample {
       if (target != juce::File())
         options.path_overrides[path_override.first] = target;
     }
-    (void)entry;
     return options;
   }
 
-  void Manager::run(Job job) {
+  void Manager::Core::run(Job job) {
     const int slot = job.slot;
     const uint64_t request = job.request;
     auto progress = [this, slot, request, &job](float amount, const std::string& phase) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      Slot& state = slots_[static_cast<size_t>(slot)];
+      std::lock_guard<std::mutex> lock(mutex);
+      Slot& state = slots[static_cast<size_t>(slot)];
       if (state.request != request)
         return false;
       if (job.rebuild)
@@ -486,17 +581,20 @@ namespace multisample {
       return true;
     };
 
-    auto fail = [&](const std::string& error) {
+    // A parse stops soon after the slot moves on or the plugin closes.
+    const std::function<bool()> cancelled = [this, slot, request] { return this->cancelled(slot, request); };
+
+    auto fail = [&](const std::string& error, bool missing = false) {
       auto result = std::make_shared<LoadResult>();
       result->error = error;
-      finish(slot, request, result, {}, {}, {}, job.from_cache);
+      finish(slot, request, result, {}, {}, {}, job.from_cache, false, missing);
     };
 
     if (job.sf2_source) {
       std::string notice;
       {
-        std::lock_guard<std::mutex> lock(mutex_);
-        notice = slots_[static_cast<size_t>(slot)].status.notice;
+        std::lock_guard<std::mutex> lock(mutex);
+        notice = slots[static_cast<size_t>(slot)].status.notice;
       }
       finish(slot, request, withSf2Preset(*job.sf2_source, job.sf2_preset), notice, job.load.file,
              job.load.sfz_options, job.from_cache);
@@ -516,8 +614,9 @@ namespace multisample {
       }
     }
 
-    if (job.classify != Job::Classify::kNone && !classifyJob(job)) {
-      fail("Instrument not found: " + job.load.file.getFullPathName().toStdString());
+    if (job.classify != Job::Classify::kNone && !classifyJob(job, cancelled)) {
+      fail("Instrument not found: " + job.load.file.getFullPathName().toStdString(),
+           job.classify == Job::Classify::kNamed);
       return;
     }
 
@@ -529,17 +628,12 @@ namespace multisample {
       const juce::File cached = container::fileBelow(container::cacheFolder(job.spec.hash), job.spec.entry);
       job.load.file = working.existsAsFile() ? working : cached;
       if (isTextInstrument(job.load.file)) {
-        job.load.sfz_options = cacheOptions(job.spec, job.load.file);
+        job.load.sfz_options = cacheOptions(job.spec);
         job.load.sfz_options.control_values = job.spec.control_values;
       }
       job.load.sfz_options.confine_to = placementOf(job.load.file).boundary;
     }
 
-    // A parse stops soon after the slot moves on or the plugin closes.
-    const auto cancelled = [this, slot, request] {
-      std::lock_guard<std::mutex> lock(mutex_);
-      return shutting_down_ || slots_[static_cast<size_t>(slot)].request != request;
-    };
     job.load.sfz_options.cancelled = cancelled;
     std::shared_ptr<LoadResult> result = loadInstrument(job.load, progress);
     if (result == nullptr)
@@ -557,7 +651,7 @@ namespace multisample {
         const juce::File entry = container::fileBelow(container::cacheFolder(job.spec.hash), job.spec.entry);
         cached.load.file = entry;
         if (isTextInstrument(entry)) {
-          cached.load.sfz_options = cacheOptions(job.spec, entry);
+          cached.load.sfz_options = cacheOptions(job.spec);
           cached.load.sfz_options.control_values = job.spec.control_values;
         }
         cached.load.sfz_options.confine_to = placementOf(entry).boundary;
@@ -580,29 +674,29 @@ namespace multisample {
     // wait for it.
     // Only an instrument that reads where it likes is the user's own.
     if (result->error.empty() && job.populate_cache && !job.from_cache && job.load.sfz_options.confine_to.empty() &&
-        !shutting_down_) {
-      caching_++;
-      cache_pool_.addJob([this, hash = result->hash, files = result->files, source = job.load.file] {
-        const auto cancelled = [this] { return shutting_down_.load(); };
+        !shutting_down) {
+      caching++;
+      caches.add([this, hash = result->hash, files = result->files, source = job.load.file] {
+        const auto closing = [this] { return shutting_down.load(); };
         try {
-          if (!cancelled())
-            container::populateCache(hash, files, source, kMaxCacheCopyBytes, cancelled);
-          if (!cancelled())
-            container::pruneCache(kCacheBudgetBytes, hashesInUse(), cancelled);
+          if (!closing())
+            container::populateCache(hash, files, source, kMaxCacheCopyBytes, closing);
+          if (!closing())
+            container::pruneCache(kCacheBudgetBytes, hashesInUse(), closing);
         }
         catch (const std::exception&) {
         }
-        caching_--;
-      });
+        caching--;
+      }, shared_from_this());
     }
   }
 
-  void Manager::finish(int slot, uint64_t request, std::shared_ptr<const LoadResult> result, const std::string& notice,
-                       const juce::File& loaded_file, const SfzParser::Options& options, bool from_cache,
-                       bool rebuild) {
+  void Manager::Core::finish(int slot, uint64_t request, std::shared_ptr<const LoadResult> result,
+                             const std::string& notice, const juce::File& loaded_file,
+                             const SfzParser::Options& options, bool from_cache, bool rebuild, bool missing) {
     {
-      std::lock_guard<std::mutex> lock(mutex_);
-      Slot& state = slots_[static_cast<size_t>(slot)];
+      std::lock_guard<std::mutex> lock(mutex);
+      Slot& state = slots[static_cast<size_t>(slot)];
       if (state.request != request)
         return;
       state.pending = result;
@@ -617,8 +711,11 @@ namespace multisample {
       // A later load asks its own question.
       state.pending_options.cancelled = nullptr;
       state.pending_from_cache = from_cache;
+      state.pending_missing = missing;
     }
-    triggerAsyncUpdate();
+    std::lock_guard<std::mutex> lock(owner_mutex);
+    if (owner != nullptr)
+      owner->triggerAsyncUpdate();
   }
 
   void Manager::handleAsyncUpdate() {
@@ -660,7 +757,7 @@ namespace multisample {
     return job;
   }
 
-  bool Manager::classifyJob(Job& job) const {
+  bool Manager::classifyJob(Job& job, const std::function<bool()>& cancelled) {
     if (job.classify == Job::Classify::kReload) {
       job.populate_cache = !placementOf(job.load.file).in_library;
       return true;
@@ -683,14 +780,14 @@ namespace multisample {
         return true;
       }
     }
-    if (chosen)
+    if (chosen || cancelled())
       return false;
     // A library holds its hash: a project made before the preset or its
     // instrument moved, or a preset copied out of its bank.
     if (!job.spec.hash.empty() &&
         libraryJob(job, atlas::library::findInstrumentAnywhere(job.spec.hash, LoadSave::getDataDirectory())))
       return true;
-    if (container::isCached(job.spec.hash) && !job.spec.entry.empty()) {
+    if (!cancelled() && container::isCached(job.spec.hash) && !job.spec.entry.empty()) {
       job.from_cache = true;
       job.load.file = juce::File();
       return true;
@@ -733,11 +830,13 @@ namespace multisample {
         if (result == nullptr || !result->error.empty() || result->instrument == nullptr) {
           const std::string error = result && !result->error.empty() ? result->error : "The instrument did not load.";
           setStatus(slot, SlotStatus::kFailed, "Failed", 0.0f, error);
+          state.status.missing = state.pending_missing;
           // The previous instrument keeps playing when there was one.
           if (state.current) {
             state.spec = state.applied_spec;
             continue;
           }
+          state.loaded_file = juce::File();
           result = nullptr;
         }
         else {
@@ -1008,11 +1107,11 @@ namespace multisample {
     return true;
   }
 
-  bool Manager::libraryJob(Job& job, const juce::File& entry) const {
+  bool Manager::libraryJob(Job& job, const juce::File& entry) {
     return entry != juce::File() && entry.existsAsFile() && libraryJob(job, entry, placementOf(entry));
   }
 
-  bool Manager::libraryJob(Job& job, const juce::File& entry, const Placement& placement) const {
+  bool Manager::libraryJob(Job& job, const juce::File& entry, const Placement& placement) {
     if (entry == juce::File() || !entry.existsAsFile())
       return false;
     const juce::File data_directory = LoadSave::getDataDirectory();
@@ -1186,7 +1285,7 @@ namespace multisample {
   }
 
   bool Manager::hasPendingLoads() const {
-    if (loading_ > 0)
+    if (core_->loading > 0)
       return true;
     std::lock_guard<std::mutex> lock(mutex_);
     for (const Slot& slot : slots_) {
@@ -1198,7 +1297,7 @@ namespace multisample {
 
   bool Manager::waitForPendingLoads(int timeout_ms) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    while (loading_ > 0) {
+    while (core_->loading > 0) {
       if (std::chrono::steady_clock::now() > deadline)
         return false;
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -1208,7 +1307,7 @@ namespace multisample {
 
   bool Manager::waitForCacheWork(int timeout_ms) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
-    while (loading_ > 0 || caching_ > 0) {
+    while (core_->loading > 0 || core_->caching > 0) {
       if (std::chrono::steady_clock::now() > deadline)
         return false;
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -1239,9 +1338,13 @@ namespace multisample {
   }
 
   std::set<std::string> Manager::hashesInUse() const {
+    return core_->hashesInUse();
+  }
+
+  std::set<std::string> Manager::Core::hashesInUse() {
     std::set<std::string> hashes;
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (const Slot& slot : slots_) {
+    std::lock_guard<std::mutex> lock(mutex);
+    for (const Slot& slot : slots) {
       if (slot.current)
         hashes.insert(slot.current->hash);
       if (!slot.spec.hash.empty())

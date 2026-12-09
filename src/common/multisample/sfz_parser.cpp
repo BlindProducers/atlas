@@ -50,15 +50,9 @@ namespace multisample {
         juce::File exact = current.getChildFile("./" + part);
         if (reachesOtherMachine(exact, root))
           return {};
-        if (exact.exists()) {
-          current = exact;
-          continue;
-        }
-        const auto& listing = policy.listing(current);
-        const auto entry = listing.find(part.toLowerCase());
-        if (entry == listing.end())
+        current = policy.exists(exact) ? exact : policy.findIgnoringCase(current, part);
+        if (current == juce::File())
           return {};
-        current = entry->second;
       }
       return current;
     }
@@ -91,7 +85,15 @@ namespace multisample {
       inside = inside || file.isAChildOf(folder);
     if (!inside)
       return false;
-    const juce::File real = realPath(file);
+    // A plain entry, or one not there, is where its folder really is; a
+    // link, or an entry past the listing budget, is looked up itself.
+    const juce::File parent = file.getParentDirectory();
+    const juce::String name = file.getFileName();
+    const Listing& entries = listing(parent);
+    const auto entry = entries.plain.find(name);
+    const bool plain = entry != entries.plain.end() ? entry->second : entries.complete;
+    const juce::File real_parent = plain ? realFolder(parent) : juce::File();
+    const juce::File real = real_parent != juce::File() ? real_parent.getChildFile("./" + name) : realPath(file);
     for (const juce::File& folder : real_folders_) {
       if (real != juce::File() && folder != juce::File() && real.isAChildOf(folder))
         return true;
@@ -99,23 +101,54 @@ namespace multisample {
     return false;
   }
 
-  const std::map<juce::String, juce::File>& PathPolicy::listing(const juce::File& folder) const {
+  bool PathPolicy::exists(const juce::File& file) const {
+    // A name not listed may still be there in another Unicode form, which
+    // the file system matches.
+    const Listing& entries = listing(file.getParentDirectory());
+    return entries.plain.count(file.getFileName()) > 0 || (!entries.folder_missing && file.exists());
+  }
+
+  juce::File PathPolicy::findIgnoringCase(const juce::File& folder, const juce::String& name) const {
+    const Listing& entries = listing(folder);
+    const auto entry = entries.by_lower_case.find(name.toLowerCase());
+    return entry == entries.by_lower_case.end() ? juce::File() : folder.getChildFile("./" + entry->second);
+  }
+
+  const PathPolicy::Listing& PathPolicy::listing(const juce::File& folder) const {
     // Entries one parse may list: about 64 MB of names.
     constexpr size_t kMaxListedEntries = 1 << 18;
     const juce::String key = folder.getFullPathName();
     auto found = listings_.find(key);
     if (found != listings_.end())
       return found->second;
-    auto& entries = listings_[key];
+    Listing& entries = listings_[key];
     if (listed_entries_ >= kMaxListedEntries)
       return entries;
-    for (const auto& entry : juce::RangedDirectoryIterator(folder, false, "*", juce::File::findFilesAndDirectories)) {
-      const juce::File file = entry.getFile();
-      entries.emplace(file.getFileName().toLowerCase(), file);
-      if (++listed_entries_ >= kMaxListedEntries)
-        break;
+    std::error_code code;
+    std::filesystem::directory_iterator iterator(std::filesystem::u8path(key.toStdString()),
+                                                 std::filesystem::directory_options::skip_permission_denied, code);
+    for (; !code && iterator != std::filesystem::directory_iterator(); iterator.increment(code)) {
+      if (++listed_entries_ > kMaxListedEntries)
+        return entries;
+      // The type comes with the listing; nothing else is read.
+      std::error_code type_code;
+      const auto type = iterator->symlink_status(type_code).type();
+      const juce::String name = juce::String::fromUTF8(iterator->path().filename().u8string().c_str());
+      entries.plain.emplace(name, !type_code && (type == std::filesystem::file_type::regular ||
+                                                 type == std::filesystem::file_type::directory));
+      entries.by_lower_case.emplace(name.toLowerCase(), name);
     }
+    entries.folder_missing = code == std::errc::no_such_file_or_directory;
+    entries.complete = !code || entries.folder_missing;
     return entries;
+  }
+
+  juce::File PathPolicy::realFolder(const juce::File& folder) const {
+    const juce::String key = folder.getFullPathName();
+    auto found = real_paths_.find(key);
+    if (found == real_paths_.end())
+      found = real_paths_.emplace(key, realPath(folder)).first;
+    return found->second;
   }
 
   bool isAbsoluteInstrumentPath(const std::string& path) {
@@ -155,7 +188,7 @@ namespace multisample {
       const juce::File candidate = root.getChildFile(juce::String(written));
       if (reachesOtherMachine(candidate, root) || !policy.allows(candidate))
         continue;
-      if (candidate.exists())
+      if (policy.exists(candidate))
         return candidate;
       allowed_roots.push_back(root);
       candidates.push_back(candidate);
@@ -190,7 +223,12 @@ namespace multisample {
     constexpr size_t kMaxExpandWork = size_t(1) << 30;
     // Opcodes applied to regions: each region applies those of its global, master and group.
     constexpr size_t kMaxAppliedOpcodes = size_t(1) << 24;
-    // Their bytes, names, values and default_path together.
+    // Applying an opcode reads at most this much of a short name or value;
+    // the opcode count bounds that work.
+    constexpr size_t kShortOpcodeBytes = 64;
+    // Longer names and values, which applying may copy whole, and
+    // default_path, joined to every sample path: their bytes over all
+    // regions. Inherited header text counts once per region.
     constexpr size_t kMaxAppliedBytes = size_t(64) << 20;
     // An opcode name longer than any real one is ignored.
     constexpr size_t kMaxOpcodeNameBytes = 256;
@@ -751,8 +789,10 @@ namespace multisample {
           applied_opcodes_ += global_.size() + master_.size() + group_.size() + region_.size();
           applied_bytes_ += default_path_.size();
           for (const OpcodeList* list : { &global_, &master_, &group_, &region_ }) {
-            for (const Opcode& op : *list)
-              applied_bytes_ += op.name.size() + op.value.size();
+            for (const Opcode& op : *list) {
+              for (const std::string* text : { &op.name, &op.value })
+                applied_bytes_ += text->size() > kShortOpcodeBytes ? text->size() : 0;
+            }
           }
           if (result_.instrument->regions.size() >= kMaxRegions || applied_opcodes_ > kMaxAppliedOpcodes ||
               applied_bytes_ > kMaxAppliedBytes)

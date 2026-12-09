@@ -18,6 +18,11 @@ namespace multisample {
   // files stored as they are, SFZ text compressed). Every other preset stays
   // plain JSON. Instruments are played from an extracted copy in the cache.
   namespace container {
+    // The most preset JSON read, plain or in a container: more than Atlas
+    // writes for every slot's longest sample with wavetables, impulse
+    // responses and string bodies (sample_source.cpp checks the arithmetic),
+    // and small enough to read into memory.
+    constexpr int64_t kMaxPresetTextBytes = 1ll << 30;
     constexpr const char* kPresetEntry = "preset.json";
 
     bool isContainer(const juce::File& file);
@@ -44,7 +49,7 @@ namespace multisample {
     // for "/net/host"; empty for anything else.
     juce::String serverName(const juce::String& share);
     // The preset JSON of a plain or container preset, from a regular file
-    // only. Text over 64 MiB is refused; a positive `max_bytes` reads only
+    // only. Text over kMaxPresetTextBytes is refused; a positive `max_bytes` reads only
     // that much of the start (metadata reads).
     bool readPresetText(const juce::File& file, std::string& text, int64_t max_bytes = -1);
 

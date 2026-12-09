@@ -25356,7 +25356,9 @@ void SynthEditor::refreshMultiSampleStatus() {
         message += ". " + String::fromUTF8(status.notice.c_str());
       postPluginAnnouncement(message, AccessibilityHandler::AnnouncementPriority::high);
     }
-    else if (status.state == vital::multisample::SlotStatus::kFailed &&
+    // A preset or project naming an instrument that is not there is no
+    // failure of the user's: the status says so without a warning.
+    else if (status.state == vital::multisample::SlotStatus::kFailed && !status.missing &&
              (previous_state == vital::multisample::SlotStatus::kLoading ||
               (previous_state == vital::multisample::SlotStatus::kLoaded && announced.switch_request != 0 &&
                status.request == announced.switch_request))) {

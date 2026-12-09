@@ -61,6 +61,9 @@ namespace multisample {
     // The failed instrument is on a network share the user has not chosen:
     // choosing its file (the spec's path) loads it and records the share.
     bool unchosen_share = false;
+    // The failed instrument is one a preset or project names that is not
+    // there: said, not warned about, as nothing the user did failed.
+    bool missing = false;
   };
 
   // Loads SFZ/SF2 instruments for the oscillator slots on a background thread
@@ -187,6 +190,8 @@ namespace multisample {
         // and then waits here for the message thread to record it.
         bool record_share = false;
         juce::File share_to_record;
+        // The pending failure is a named instrument not found.
+        bool pending_missing = false;
       };
 
       struct Job {
@@ -211,47 +216,42 @@ namespace multisample {
         Classify classify = Classify::kNone;
         bool record_share = false;
       };
+      // What jobs share with the Manager: the slots, their lock and the
+      // background threads. Jobs hold it, so one stuck in a read (a share
+      // that stopped answering) ends on its own after the Manager is gone.
+      struct Core;
       // A job for `spec` in `slot`, its SF2 preset chosen.
       static Job specJob(int slot, const InstrumentSpec& spec);
       // Decides load.file's placement for a classifying job; false when it
-      // is nowhere to be found.
-      bool classifyJob(Job& job) const;
+      // is nowhere to be found or the job was cancelled.
+      static bool classifyJob(Job& job, const std::function<bool()>& cancelled);
       void recordChosenShares();
 
       void handleAsyncUpdate() override;
       uint64_t start(Job job);
-      void run(Job job);
-      void finish(int slot, uint64_t request, std::shared_ptr<const LoadResult> result, const std::string& notice,
-                  const juce::File& loaded_file, const SfzParser::Options& options, bool from_cache,
-                  bool rebuild = false);
       bool shareLoaded(int slot, const InstrumentSpec& spec);
       void applyNow(int slot, std::shared_ptr<const LoadResult> result, bool keep_sounding = false);
       // Rebuilds a slot whose control values differ from what it plays.
       void rebuildControls(int slot);
       void setStatus(int slot, SlotStatus::State state, const std::string& phase, float progress,
                      const std::string& error = {});
-      SfzParser::Options cacheOptions(const InstrumentSpec& spec, const juce::File& entry) const;
+      static SfzParser::Options cacheOptions(const InstrumentSpec& spec);
       // Where an instrument file is kept and what it may read, found once per
       // load (multisample_manager.cpp).
       struct Placement;
       static Placement placementOf(const juce::File& entry);
       // Makes `job` load the instrument whose entry file in a library's
       // Multisamples is `entry`, as it is there; false when it is not there.
-      bool libraryJob(Job& job, const juce::File& entry, const Placement& placement) const;
-      bool libraryJob(Job& job, const juce::File& entry) const;
+      static bool libraryJob(Job& job, const juce::File& entry, const Placement& placement);
+      static bool libraryJob(Job& job, const juce::File& entry);
 
       ApplyCallback apply_;
-      mutable std::mutex mutex_;
-      std::array<Slot, kNumSlots> slots_;
+      std::shared_ptr<Core> core_;
+      // The core's lock and slots, which the Manager uses as its own.
+      std::mutex& mutex_;
+      std::array<Slot, kNumSlots>& slots_;
       std::atomic<uint64_t> next_request_ { 1 };
-      std::atomic<int> loading_ { 0 };
-      std::atomic<int> caching_ { 0 };
-      std::atomic<bool> shutting_down_ { false };
       std::atomic<int> own_state_ { 0 };
-      juce::ThreadPool pool_ { 1 };
-      // The cache copy of a loaded instrument (up to 2 GB from another drive)
-      // must not hold up the next load.
-      juce::ThreadPool cache_pool_ { 1 };
       std::mutex apply_mutex_;
 
       JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(Manager)

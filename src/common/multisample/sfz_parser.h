@@ -22,19 +22,35 @@ namespace multisample {
 
   // Which files an instrument from other people may read: with folders
   // given, nothing outside them, followed through links. Without, any file.
+  // One lives for one parse: it lists each folder it is asked about once,
+  // and finds each folder's real path once, so a file costs no more disk
+  // work than a link or a name missing from its listing needs.
   class PathPolicy {
     public:
       explicit PathPolicy(const std::vector<juce::File>& folders = {});
       bool allows(const juce::File& file) const;
-      // A folder's entries by lower-cased name, listed once per parse for
-      // paths whose case does not match. Listing stops at a budget for the
-      // parse, past which a mismatched name is missing.
-      const std::map<juce::String, juce::File>& listing(const juce::File& folder) const;
+      // Whether a file or folder is there.
+      bool exists(const juce::File& file) const;
+      // The entry of `folder` named `name` in another case; none when there
+      // is none, or once the parse has listed its budget of entries.
+      juce::File findIgnoringCase(const juce::File& folder, const juce::String& name) const;
 
     private:
+      struct Listing {
+        bool complete = false;
+        bool folder_missing = false;
+        // Each entry's name, and whether it is a plain file or folder (not a
+        // link, whose real path is elsewhere).
+        std::map<juce::String, bool> plain;
+        std::map<juce::String, juce::String> by_lower_case;
+      };
+      const Listing& listing(const juce::File& folder) const;
+      juce::File realFolder(const juce::File& folder) const;
+
       std::vector<juce::File> folders_;
       std::vector<juce::File> real_folders_;
-      mutable std::map<juce::String, std::map<juce::String, juce::File>> listings_;
+      mutable std::map<juce::String, Listing> listings_;
+      mutable std::map<juce::String, juce::File> real_paths_;
       mutable size_t listed_entries_ = 0;
   };
 
