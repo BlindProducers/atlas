@@ -304,7 +304,8 @@ namespace {
     file("User/Serum/Samples/s.wav");
     const bool drums_link = File::createSymbolicLink(data.getChildFile("User/Serum/Samples/Drums"),
                                                      data.getChildFile("Factory/Atlas/Samples").getFullPathName(), true);
-    // A linked Multisamples folder goes in as a link; nothing leaves through it.
+    // A linked Multisamples folder: each instrument in it is linked where
+    // presets look, and nothing leaves through it.
     const File keys = data.getSiblingFile(data.getFileName() + " keys");
     const bool keys_link = writeLayoutFile(keys.getChildFile("Keys/k.sfz")) &&
                            File::createSymbolicLink(data.getChildFile("User/Serum/Multisamples"), keys.getFullPathName(), true);
@@ -350,10 +351,10 @@ namespace {
            "the favourite follows its preset");
     expect(!drums_link || data.getChildFile("User/Samples/Serum/Drums").isSymbolicLink(),
            "the user's own folder link moves with its folder, as a link");
-    expect(!keys_link || (data.getChildFile("User/Multisamples/Serum").isSymbolicLink() &&
-                          keys.getChildFile("Keys/k.sfz").existsAsFile() &&
-                          !data.getChildFile("User/Multisamples/Keys").exists()),
-           "a linked Multisamples folder moves as a link, its instruments where they are");
+    expect(!keys_link || (data.getChildFile("User/Multisamples/Keys").isSymbolicLink() &&
+                          data.getChildFile("User/Multisamples/Keys/k.sfz").existsAsFile() &&
+                          keys.getChildFile("Keys/k.sfz").existsAsFile()),
+           "each instrument in a linked Multisamples folder is linked where presets look, and stays where it is");
     keys.deleteRecursively();
     expect(migrationLog(data).contains("Moved User/Serum/Wavetables to User/Wavetables/Serum"),
            "the log appends to the earlier one");
@@ -680,15 +681,27 @@ namespace {
                  through.isSymbolicLink(),
              "nothing is filed through a link in the library: " + imported.error.toStdString());
       through.deleteFile();
+      // Nor through one below the bank's folder: nothing is filed.
+      const File deep = other.getChildFile("Third Party/Banks/Through");
+      expect(writeLayoutPreset(deep.getChildFile("d.atp"), "Alessio") &&
+                 File::createSymbolicLink(deep.getChildFile("Pads"), outside.getFullPathName(), true),
+             "a bank folder holding a link is made");
+      imported = lib::importBankArchive(through_archive, lib::Library::kThirdParty, other, "Through");
+      expect(imported.error == "The bank folder Through holds a link" && !outside.getChildFile("t.atp").exists() &&
+                 !deep.getChildFile("t.atp").exists(),
+             "nothing is filed into a bank folder holding a link: " + imported.error.toStdString());
+      deep.deleteRecursively();
       through_archive.deleteFile();
       expectLayout(other, { "Third Party/Banks/Alpha/Bass/a.atp", "Third Party/Wavetables/Alpha/w.att" },
                    "after the archive with a link");
     }
 
-    // Two different files at one path refuse the archive: one would replace
-    // the other. The same file twice is taken once.
+    // Two files at one path, as older exports of a folder wrote: the later
+    // one is kept, as imports always did, and logged. The same file twice is
+    // taken once. A file and a folder at one path refuse the archive.
     const File twice = archive.getSiblingFile("Twice.atb");
     const File same = archive.getSiblingFile("Same.atb");
+    const File clash = archive.getSiblingFile("Clash.atb");
     {
       ZipFile::Builder builder;
       builder.addFile(bank.getChildFile("b.atp"), 9, "Twice/Presets/t.atp");
@@ -698,13 +711,22 @@ namespace {
       same_builder.addFile(bank.getChildFile("b.atp"), 9, "Same/Presets/t.atp");
       same_builder.addFile(bank.getChildFile("b.atp"), 9, "Same/Presets/t.atp");
       FileOutputStream same_output(same);
+      ZipFile::Builder clash_builder;
+      clash_builder.addFile(bank.getChildFile("b.atp"), 9, "Clash/Presets/t/x.atp");
+      clash_builder.addFile(bank.getChildFile("b.atp"), 9, "Clash/Presets/t");
+      FileOutputStream clash_output(clash);
       expect(output.openedOk() && builder.writeToStream(output, nullptr) && same_output.openedOk() &&
-                 same_builder.writeToStream(same_output, nullptr),
+                 same_builder.writeToStream(same_output, nullptr) && clash_output.openedOk() &&
+                 clash_builder.writeToStream(clash_output, nullptr),
              "archives naming one path twice are written");
     }
     imported = lib::importBankArchive(twice, lib::Library::kThirdParty, other, "Twice");
-    expect(imported.error.contains("two files at one path") && !other.getChildFile("Third Party/Banks/Twice").exists(),
-           "an archive with two files at one path is refused: " + imported.error.toStdString());
+    const File kept = other.getChildFile("Third Party/Banks/Twice/t.atp");
+    expect(imported.ok() && imported.files == 1 && kept.loadFileAsString() == "Atlas layout test file" &&
+               other.getChildFile("errors.txt").loadFileAsString().contains("a later file at Twice/Presets/t.atp"),
+           "an archive with two files at one path keeps the later one and logs it: " + imported.error.toStdString());
+    other.getChildFile("Third Party/Banks/Twice").deleteRecursively();
+    twice.deleteFile();
     imported = lib::importBankArchive(same, lib::Library::kThirdParty, other, "Same");
     expect(imported.ok() && imported.files == 1 && other.getChildFile("Third Party/Banks/Same/t.atp").existsAsFile(),
            "an archive with one file twice imports it once: " + imported.error.toStdString());
@@ -712,14 +734,15 @@ namespace {
     same.deleteFile();
 
     // Import bank runs on the process's own thread, and its result waits.
-    expect(lib::startImport(twice, other) == lib::JobStart::kStarted, "an Import bank starts");
+    expect(lib::startImport(clash, other) == lib::JobStart::kStarted, "an Import bank starts");
     lib::FinishedImport finished;
     for (int waits = 0; waits < 500 && !lib::takeImportResult(finished); ++waits)
       Thread::sleep(10);
-    expect(finished.archive == twice && finished.result.error.contains("two files") &&
-               other.getChildFile("errors.txt").loadFileAsString().contains("two files at one path"),
-           "its result waits for an editor, and the failure is logged");
-    twice.deleteFile();
+    expect(finished.archive == clash && finished.result.error.contains("a file and a folder") &&
+               other.getChildFile("errors.txt").loadFileAsString().contains("a file and a folder at one path") &&
+               !other.getChildFile("Third Party/Banks/Clash").exists(),
+           "its result waits for an editor, and the failure is logged: " + finished.result.error.toStdString());
+    clash.deleteFile();
 
     // Export bank too, and its archive opens.
     const File job_archive = archive.getSiblingFile("Job.atb");

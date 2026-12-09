@@ -934,7 +934,6 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     void hideShareForm();
     void commitShareForm();
     void populateShareFolders(const File& select);
-    void chooseShareFolder();
     void loadShareGenres();
     // The upload is under way: the bar shows, focused, and says what is being shared.
     void startShareUpload(const String& message);
@@ -1800,7 +1799,6 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     Array<File> share_folders_;
     std::vector<atlas::community::Genre> share_genres_;
     bool share_genres_loading_ = false;
-    std::unique_ptr<FileChooser> share_folder_chooser_;
     FocusReturn share_return_focus_;
     // The preview's source; Atlas's MIDI files (read when the form opens) and
     // the one played as the generated notes (File() for the single note); the

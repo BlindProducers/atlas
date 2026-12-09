@@ -1,8 +1,7 @@
 diff --git a/modules/juce_core/native/juce_Files_windows.cpp b/modules/juce_core/native/juce_Files_windows.cpp
-index ada8d31..4d57b36 100644
 --- a/modules/juce_core/native/juce_Files_windows.cpp
 +++ b/modules/juce_core/native/juce_Files_windows.cpp
-@@ -805,7 +805,72 @@ String File::getVersion() const
+@@ -805,7 +805,140 @@ String File::getVersion() const
  bool File::isSymbolicLink() const
  {
      const auto attributes = WindowsFileHelpers::getAtts (fullPath);
@@ -35,8 +34,15 @@ index ada8d31..4d57b36 100644
 +    if (! isDirectory)
 +        return false;
 +
++    // A junction leads only to a folder on a local volume named by its drive
++    // letter: never to a share or a volume GUID path.
++    const auto targetPath = link.getSiblingFile (nativePathOfTarget).getFullPathName();
++
++    if (targetPath.startsWith ("\\\\") || targetPath.length() < 3 || targetPath[1] != ':')
++        return false;
++
 +    const std::wstring linkPath (link.getFullPathName().toWideCharPointer());
-+    const std::wstring target (link.getSiblingFile (nativePathOfTarget).getFullPathName().toWideCharPointer());
++    const std::wstring target (targetPath.toWideCharPointer());
 +    const std::wstring substitute = L"\\??\\" + target;
 +
 +    if (CreateDirectoryW (linkPath.c_str(), nullptr) == FALSE)
@@ -73,6 +79,67 @@ index ada8d31..4d57b36 100644
 +        RemoveDirectoryW (linkPath.c_str());
 +
 +    return made;
++}
++
++// Atlas: the target a symbolic link or junction holds, as CreateSymbolicLinkW
++// takes it: \??\UNC\server\share as \\server\share, \??\C:\x as C:\x, and
++// another \??\ path (a volume GUID) as \\?\Volume{...}. `relative` only when the
++// link says its target is relative (SYMLINK_FLAG_RELATIVE). False when the
++// link can't be read.
++bool juce_readWindowsLink (const File& link, String& target, bool& relative)
++{
++    target = {};
++    relative = false;
++
++    const auto h = CreateFileW (link.getFullPathName().toWideCharPointer(), FILE_READ_ATTRIBUTES,
++                                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
++                                FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
++
++    if (h == INVALID_HANDLE_VALUE)
++        return false;
++
++    HeapBlock<WindowsFileHelpers::REPARSE_DATA_BUFFER> data;
++    data.calloc (1, MAXIMUM_REPARSE_DATA_BUFFER_SIZE);
++    DWORD returned = 0;
++    const auto read = DeviceIoControl (h, FSCTL_GET_REPARSE_POINT, nullptr, 0, data.getData(),
++                                       MAXIMUM_REPARSE_DATA_BUFFER_SIZE, &returned, nullptr) != FALSE;
++    CloseHandle (h);
++
++    if (! read)
++        return false;
++
++    String substitute;
++
++    if (data->ReparseTag == IO_REPARSE_TAG_SYMLINK)
++    {
++        const auto& symlink = data->SymbolicLinkReparseBuffer;
++        substitute = String (symlink.PathBuffer + symlink.SubstituteNameOffset / sizeof (WCHAR),
++                             symlink.SubstituteNameLength / sizeof (WCHAR));
++        relative = (symlink.Flags & 1 /* SYMLINK_FLAG_RELATIVE */) != 0;
++    }
++    else if (data->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT)
++    {
++        const auto& mount = data->MountPointReparseBuffer;
++        substitute = String (mount.PathBuffer + mount.SubstituteNameOffset / sizeof (WCHAR),
++                             mount.SubstituteNameLength / sizeof (WCHAR));
++    }
++    else
++    {
++        return false;
++    }
++
++    if (relative)
++        target = substitute;
++    else if (substitute.startsWithIgnoreCase ("\\??\\UNC\\"))
++        target = "\\\\" + substitute.substring (8);
++    else if (substitute.startsWith ("\\??\\") && substitute.length() >= 6 && substitute[5] == ':')
++        target = substitute.substring (4);
++    else if (substitute.startsWith ("\\??\\"))
++        target = "\\\\?\\" + substitute.substring (4);
++    else
++        target = substitute;
++
++    return target.isNotEmpty();
  }
  
  bool File::isShortcut() const

@@ -209,8 +209,10 @@ struct ArchiveResult {
 // followed to files Atlas loads. Links and folders left out are counted.
 ArchiveResult writeBankArchive(const juce::File& source, const juce::File& destination,
                                const std::atomic<bool>* cancelled = nullptr, bool sharing = false);
-// The most a bank archive may hold: JUCE's zip writer has no ZIP64.
+// The most a bank archive may hold: JUCE's zip writer has no ZIP64, and its
+// reader takes the entry count as 16 bits.
 constexpr juce::int64 kMaxArchiveBytes = 0xF0000000ll;
+constexpr int kMaxArchiveEntries = 65535;
 
 // ---- Multisample instruments ----
 

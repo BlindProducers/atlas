@@ -7875,15 +7875,9 @@ SynthEditor::SynthEditor(SynthPlugin& synth) :
     };
     addChildComponent(box);
   };
-  configureShareChoice(share_folder_, "Folder to share",
-                       "The library folder to export as a bank and share. Up and Down choose, Return or Space opens "
-                       "the list, whose last item chooses another folder");
+  configureShareChoice(share_folder_, "Folder to share", "The library bank to export and share");
   share_folder_.onChange = [this] {
     const int index = share_folder_.getSelectedItemIndex();
-    if (index == share_folders_.size()) {
-      chooseShareFolder();
-      return;
-    }
     // A bank is named after its folder unless the user typed a name.
     if (isPositiveAndBelow(index, share_folders_.size()))
       share_name_.setText(share_folders_[index].getFileName(), false);
@@ -15767,7 +15761,8 @@ void SynthEditor::stopShareUpload() {
 }
 
 void SynthEditor::populateShareFolders(const File& select) {
-  // Every bank of every library, named with its library, then any other folder.
+  // Every bank of every library, named with its library: only what is in the
+  // Atlas folder is shared.
   const File data_directory = LoadSave::getDataDirectory();
   share_folders_.clear();
   StringArray labels;
@@ -15777,36 +15772,14 @@ void SynthEditor::populateShareFolders(const File& select) {
       labels.add(bank.getFileName() + " (" + atlas::library::libraryName(library) + ")");
     }
   }
-  if (select.isDirectory() && !share_folders_.contains(select)) {
-    share_folders_.add(select);
-    labels.add(select.getFullPathName());
-  }
 
   share_folder_.clear(dontSendNotification);
   for (int i = 0; i < share_folders_.size(); ++i)
     share_folder_.addItem(labels[i], i + 1);
-  share_folder_.addItem("Choose another folder...", share_folders_.size() + 1);
   const int index = jmax(0, share_folders_.indexOf(select));
   share_folder_.setSelectedItemIndex(index, dontSendNotification);
   const File chosen = share_folders_[index];
   share_name_.setText(chosen.isDirectory() ? chosen.getFileName() : String("My Atlas presets"), false);
-}
-
-void SynthEditor::chooseShareFolder() {
-  const File previous = share_folders_[jmax(0, share_folder_.getSelectedItemIndex())];
-  share_folder_chooser_ = std::make_unique<FileChooser>("Choose a folder to share as an Atlas bank",
-                                                        LoadSave::getDataDirectory());
-  launchFileChooser(*share_folder_chooser_, FileBrowserComponent::openMode | FileBrowserComponent::canSelectDirectories,
-                    [this, previous](const FileChooser& chooser) {
-    const File folder = chooser.getResult();
-    share_folder_chooser_.reset();
-    if (!share_form_visible_)
-      return;
-    populateShareFolders(folder.isDirectory() ? folder : previous);
-    if (folder.isDirectory())
-      postPresetActionAnnouncement("Sharing the folder " + folder.getFileName(),
-                                   AccessibilityHandler::AnnouncementPriority::medium);
-  });
 }
 
 void SynthEditor::loadShareGenres() {
