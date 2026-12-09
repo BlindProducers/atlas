@@ -1355,6 +1355,12 @@ namespace {
     return parts;
   }
 
+  // ", left out 3 linked files" after an import or export that left some
+  // out; nothing otherwise.
+  String leftOutText(int count, const String& what) {
+    return count > 0 ? ", left out " + String(count) + " " + what + (count == 1 ? "" : "s") : String();
+  }
+
   // Each folder of a category is one already there of that name (made in
   // Finder, or by an older build), else legalName's.
   File presetCategoryDirectory(File base, String category) {
@@ -12103,6 +12109,10 @@ void SynthEditor::startLibraryMove(const File& to) {
   // Only in a host is content an installer left in the default folder taken
   // in first: a test never touches the real Atlas folder.
   const File installed = synth_.loadedByHost() ? LoadSave::getDefaultDataDirectory() : File();
+  if (atlas::library::importRunning()) {
+    postPresetActionAnnouncement("A bank is being imported", AccessibilityHandler::AnnouncementPriority::high);
+    return;
+  }
   if (!atlas::library::startRelocation(LoadSave::getLibraryLocation(), to, installed)) {
     postPresetActionAnnouncement("The library is already being moved", AccessibilityHandler::AnnouncementPriority::high);
     return;
@@ -13530,24 +13540,29 @@ void SynthEditor::downloadCommunityBank(const PresetBrowserItem& item) {
     // unpacking goes on to its end, and is reported.
     if (cancelled->load() || download_cancelled->load())
       return;
-    if (error.isEmpty()) {
+    String left_out;
+    if (error.isEmpty() && !atlas::library::beginImport())
+      error = "The library is being moved";
+    else if (error.isEmpty()) {
       const auto imported = atlas::library::importBankArchive(file, atlas::library::Library::kCommunity, data_directory,
                                                               name);
+      atlas::library::endImport();
       error = imported.error;
+      left_out = leftOutText(imported.skipped_links, "link");
       if (error.isEmpty())
         atlas::community::recordDownload(file, sha256, data_directory);
     }
     if (cancelled->load())
       return;
-    MessageManager::callAsync([safe_this, file, name, error, generation] {
+    MessageManager::callAsync([safe_this, file, name, error, left_out, generation] {
       if (safe_this != nullptr)
-        safe_this->finishCommunityBankImport(file, name, error, generation);
+        safe_this->finishCommunityBankImport(file, name, error, generation, left_out);
     });
   });
 }
 
 void SynthEditor::finishCommunityBankImport(const File& file, const String& name, const String& error,
-                                            int generation) {
+                                            int generation, const String& left_out) {
   // Dropped by Cancel download while its archive was unpacked: the import
   // went on to its end, so what it made is still reported; a failure is not.
   const bool current = endCommunityDownload(file.getFullPathName().toStdString(), generation);
@@ -13576,7 +13591,7 @@ void SynthEditor::finishCommunityBankImport(const File& file, const String& name
   }
   // The unpacked presets join the list through a rescan of the Atlas folder.
   startPresetListLoad(false, true);
-  postPresetActionAnnouncement("Imported bank " + name, AccessibilityHandler::AnnouncementPriority::medium);
+  postPresetActionAnnouncement("Imported bank " + name + left_out, AccessibilityHandler::AnnouncementPriority::medium);
 }
 
 void SynthEditor::startCommunityListLoad(bool announce, bool forceRefresh) {
@@ -15267,35 +15282,33 @@ void SynthEditor::chooseBankFile() {
 }
 
 void SynthEditor::importBankFile(const File& file) {
-  // One at a time: two imports of one bank would file into the same folders.
-  if (bank_import_running_) {
-    postPresetActionAnnouncement("Already importing a bank", AccessibilityHandler::AnnouncementPriority::high);
-    return;
-  }
-  bank_import_running_ = true;
   const File data_directory = LoadSave::getDataDirectory();
   data_directory.createDirectory();
-  postPresetActionAnnouncement("Importing bank " + file.getFileNameWithoutExtension(),
-                               AccessibilityHandler::AnnouncementPriority::medium);
-  // Unpacked on a background thread, as a community bank is: a big archive
-  // takes a while. Closing the editor cancels it while it unpacks, so the
-  // close does not wait, and leaves nothing filed.
+  // Unpacked on a thread of the process's own, one bank at a time: closing
+  // the editor does not stop it, and its result is said if the editor is
+  // still open.
   Component::SafePointer<SynthEditor> safe_this(this);
-  runPresetBackgroundTask([safe_this, file, data_directory](const std::shared_ptr<std::atomic<bool>>& cancelled) {
+  const auto started = atlas::library::startImport([safe_this, file, data_directory](const std::atomic<bool>& closing) {
     auto imported = std::make_shared<atlas::library::ImportResult>(atlas::library::importBankArchive(
-        file, atlas::library::Library::kThirdParty, data_directory, file.getFileNameWithoutExtension(),
-        cancelled.get()));
-    if (cancelled->load())
+        file, atlas::library::Library::kThirdParty, data_directory, file.getFileNameWithoutExtension(), &closing));
+    if (closing.load())
       return;
     MessageManager::callAsync([safe_this, file, imported] {
       if (safe_this != nullptr)
         safe_this->finishBankImport(file, *imported);
     });
   });
+  constexpr auto kHigh = AccessibilityHandler::AnnouncementPriority::high;
+  if (started == atlas::library::ImportStart::kMoving)
+    postPresetActionAnnouncement("The library is being moved", kHigh);
+  else if (started == atlas::library::ImportStart::kBusy)
+    postPresetActionAnnouncement("Already importing a bank", kHigh);
+  else
+    postPresetActionAnnouncement("Importing bank " + file.getFileNameWithoutExtension(),
+                                 AccessibilityHandler::AnnouncementPriority::medium);
 }
 
 void SynthEditor::finishBankImport(const File& file, const atlas::library::ImportResult& imported) {
-  bank_import_running_ = false;
   if (imported.ok()) {
     LoadSave::markPackInstalled(file.getFileNameWithoutExtension().toStdString());
     refreshPresetList();
@@ -15315,7 +15328,7 @@ void SynthEditor::finishBankImport(const File& file, const atlas::library::Impor
                                (parts.isEmpty() ? String() : ": " + parts.joinIntoString(", and ")) + ", " +
                                String(imported.files) + (imported.files == 1 ? " file" : " files") +
                                (imported.replaced > 0 ? ", " + String(imported.replaced) + " replaced" : String()) +
-                               ". Preset list refreshed.",
+                               leftOutText(imported.skipped_links, "link") + ". Preset list refreshed.",
                            AccessibilityHandler::AnnouncementPriority::high);
     return;
   }
@@ -15394,7 +15407,8 @@ void SynthEditor::exportFolderAsBank(const File& sourceFolder, const File& desti
   }
 
   postPluginAnnouncement("Exported bank " + destination.getFileNameWithoutExtension() +
-                                         " with " + String(result.added) + " files",
+                                         " with " + String(result.added) + " files" +
+                                         leftOutText(result.left_out, "linked file"),
                                          AccessibilityHandler::AnnouncementPriority::high);
 }
 
@@ -16158,6 +16172,7 @@ void SynthEditor::commitShareForm() {
       const File archive = shareFile(scratch, name, "Atlas Bank", "." + String(vital::kBankExtension));
       atlas::community::UploadResult result;
       const auto written = atlas::library::writeBankArchive(folder, archive);
+      const int left_out = written.left_out;
       if (!written.ok())
         result.error = written.error.trimCharactersAtEnd(".");
       else if (archive.getSize() > kMaxSharedBankBytes)
@@ -16168,9 +16183,9 @@ void SynthEditor::commitShareForm() {
       scratch.deleteRecursively();
       if (cancelled->load() || cancelled_share->load())
         return;
-      MessageManager::callAsync([safe_this, result, name, generation] {
+      MessageManager::callAsync([safe_this, result, name, generation, left_out] {
         if (safe_this != nullptr)
-          safe_this->finishShare(result, name, true, generation);
+          safe_this->finishShare(result, name, true, generation, left_out);
       });
     });
     return;
@@ -16237,7 +16252,7 @@ void SynthEditor::commitShareForm() {
 }
 
 void SynthEditor::finishShare(const atlas::community::UploadResult& result, const String& name, bool bank,
-                              int generation) {
+                              int generation, int left_out) {
   if (generation != share_generation_)
     return;
   share_busy_ = false;
@@ -16282,7 +16297,8 @@ void SynthEditor::finishShare(const atlas::community::UploadResult& result, cons
     community_banks_loaded_ = false;
   else
     community_list_loaded_ = false;
-  const String message = "Uploaded " + (result.name.isNotEmpty() ? result.name : name);
+  const String message = "Uploaded " + (result.name.isNotEmpty() ? result.name : name) +
+                        leftOutText(left_out, "linked file");
   {
     // What the focus move says would cut the news short.
     const ScopedAnnouncementHold hold;

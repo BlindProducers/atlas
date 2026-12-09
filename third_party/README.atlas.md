@@ -98,6 +98,11 @@ Fetched by default, needed to build Atlas:
   - `juce8-zip-entry-crc.patch`: `ZipFile::ZipEntry` gains `crc32`, read
     from the central directory, so Atlas's bank import can check each
     entry it unpacks.
+  - `juce8-windows-reparse-links.patch`: on Windows, `File::isSymbolicLink`
+    was true for every reparse point, so OneDrive placeholders (cloud
+    files) counted as links. Now only symbolic links and junctions do,
+    which is what every link check in Atlas and JUCE's directory iterator
+    mean.
 - `nlohmann_json/`: nlohmann json 3.1.2 (MIT), from the release-tracking
   repository https://github.com/ArthurSonzogni/nlohmann_json_cmake_fetchcontent,
   which carries only the released header (`include/nlohmann/json.hpp`, the

@@ -547,13 +547,14 @@ namespace {
     expect(!other.getParentDirectory().getChildFile("escaped.atp").exists() && !other.getChildFile("escaped.atp").exists(),
            "nothing lands outside the library");
 
-    // A link to a file in a library is archived as that file; a link to a
-    // file elsewhere, even the Atlas folder's own errors.txt, stays out, and
-    // a folder link is not followed. A
-    // link inside an archive is refused: filing it would merge what it leads
+    // Outside the User library, a link to a file in a library is archived as
+    // that file; a link to a file elsewhere, even the Atlas folder's own
+    // errors.txt, stays out, and a folder link is not followed; each is
+    // counted. In the User library the user's own links are followed. A
+    // link inside an archive is skipped: filing it would merge what it leads
     // to, here a library into itself, deleting its files. Windows makes links
     // only in Developer Mode.
-    const File linked_pack = data.getChildFile("User/Wavetables/Linked");
+    const File linked_pack = data.getChildFile("Third Party/Wavetables/Linked");
     const File linked_pack_archive = archive.getSiblingFile("Linked pack.atb");
     const File outside = other.getSiblingFile(other.getFileName() + " outside");
     const bool made_link = linked_pack.createDirectory() &&
@@ -578,13 +579,25 @@ namespace {
       expect(linked_written.ok() && imported.ok() && arrived.existsAsFile() && !arrived.isSymbolicLink() &&
                  arrived.loadFileAsString() == "Atlas layout test file",
              "a linked file exports as its contents and imports back: " + imported.error.toStdString());
-      expect(linked_written.added == 1 && !arrived.getSiblingFile("outside.att").exists() &&
+      expect(linked_written.added == 1 && linked_written.left_out == 3 && !arrived.getSiblingFile("outside.att").exists() &&
                  !arrived.getSiblingFile("log.att").exists() && !arrived.getSiblingFile("Elsewhere").exists(),
-             "a link out of the libraries stays out: " + std::to_string(linked_written.added) + " files");
+             "a link out of the libraries stays out: " + std::to_string(linked_written.added) + " files, " +
+                 std::to_string(linked_written.left_out) + " left out");
+      const File own_pack = data.getChildFile("User/Wavetables/Own");
+      expect(own_pack.createDirectory() &&
+                 File::createSymbolicLink(own_pack.getChildFile("outside.att"),
+                                          outside.getChildFile("secret.att").getFullPathName(), true) &&
+                 File::createSymbolicLink(own_pack.getChildFile("Elsewhere"), outside.getFullPathName(), true),
+             "links in the User library are made");
+      const lib::ArchiveResult own_written = lib::writeBankArchive(own_pack, archive.getSiblingFile("Own.atb"));
+      expect(own_written.ok() && own_written.added == 2 && own_written.left_out == 0,
+             "the User library's own links are followed: " + std::to_string(own_written.added) + " files");
+      own_pack.deleteRecursively();
+      archive.getSiblingFile("Own.atb").deleteFile();
 
       // A folder link inside a bank dropped at the top of the Atlas folder
-      // goes before the bank is filed: every scan would follow it, here
-      // round in a circle. What it points at stays.
+      // stays where it is while the rest is filed: every scan would follow
+      // it, here round in a circle.
       const File stray = data.getChildFile("Stray");
       expect(writeLayoutPreset(stray.getChildFile("Presets/p.atp"), "Alessio") &&
                  File::createSymbolicLink(stray.getChildFile("Presets/Loop"),
@@ -593,8 +606,9 @@ namespace {
       lib::adoptStrayBanks(data);
       const File filed = data.getChildFile("Third Party/Banks/Stray");
       expect(filed.getChildFile("p.atp").existsAsFile() && !filed.getChildFile("Loop").isSymbolicLink() &&
-                 !filed.getChildFile("Loop").exists(),
-             "the stray bank is filed without its folder link");
+                 !filed.getChildFile("Loop").exists() && stray.getChildFile("Presets/Loop").isSymbolicLink(),
+             "the stray bank is filed and its folder link stays where it was");
+      stray.deleteRecursively();
 
       expect(File::createSymbolicLink(link, other.getChildFile("Third Party").getFullPathName(), true),
              "a link to the Third Party library is made");
@@ -607,7 +621,9 @@ namespace {
       }
       link.deleteFile();
       imported = lib::importBankArchive(linked, lib::Library::kThirdParty, other, "Linked");
-      expect(!imported.ok() && !other.getChildFile("Third Party/Banks/Linked").exists(), "an archive with a link is refused");
+      expect(imported.ok() && imported.skipped_links == 1 && !other.getChildFile("Third Party/Banks/Linked").exists() &&
+                 other.getChildFile("Third Party/Wavetables/Linked/w.att").existsAsFile(),
+             "an archive's link is skipped and the rest imported: " + imported.error.toStdString());
       expectLayout(other, { "Third Party/Banks/Alpha/Bass/a.atp", "Third Party/Wavetables/Alpha/w.att" },
                    "after the archive with a link");
     }
@@ -621,6 +637,8 @@ namespace {
       builder.addFile(bank.getChildFile("b.atp"), 9, "Tilde/Presets/~/Atlas tilde test.atp");
       builder.addFile(data.getChildFile("User/Wavetables/Alpha/w.att"), 9, "Tilde/Samples/~Atlas tilde test.wav");
       builder.addFile(data.getChildFile("User/Wavetables/Alpha/w.att"), 9, "Tilde/Multisamples/~Atlas tilde test.sfz");
+      // Finder's "Kick 1/2" is "Kick 1:2" on disk; Windows takes neither.
+      builder.addFile(data.getChildFile("User/Wavetables/Alpha/w.att"), 9, "Tilde/Samples/Kick 1:2?.wav");
       FileOutputStream output(tilde);
       expect(output.openedOk() && builder.writeToStream(output, nullptr), "an archive with ~ names is written");
     }
@@ -630,7 +648,12 @@ namespace {
                                             again.error.toStdString());
     expectLayout(other, { "Third Party/Banks/Tilde/~/Atlas tilde test.atp", "Third Party/Samples/Tilde/~Atlas tilde test.wav",
                           "Third Party/Multisamples/~Atlas tilde test.sfz",
-                          "Third Party/Multisamples/~Atlas tilde test 2.sfz" },
+                          "Third Party/Multisamples/~Atlas tilde test 2.sfz",
+#if JUCE_WINDOWS
+                          "Third Party/Samples/Tilde/Kick 12.wav" },
+#else
+                          "Third Party/Samples/Tilde/Kick 1:2?.wav" },
+#endif
                  "after the archive with ~ names");
 
     // A bank or preset whose name starts with ~ maps to itself, and exports

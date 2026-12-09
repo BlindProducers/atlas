@@ -780,7 +780,8 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     // Fetches a bank's archive (unless the copy here is the one the library
     // lists) and unpacks it into the Atlas folder, both in the background.
     void downloadCommunityBank(const PresetBrowserItem& item);
-    void finishCommunityBankImport(const File& file, const String& name, const String& error, int generation);
+    void finishCommunityBankImport(const File& file, const String& name, const String& error, int generation,
+                                   const String& left_out);
     struct CommunityDownload {
       String name;
       int generation = 0;
@@ -878,7 +879,6 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     void chooseBankFile();
     void importBankFile(const File& file);
     void finishBankImport(const File& file, const atlas::library::ImportResult& imported);
-    bool bank_import_running_ = false;
     // Export bank: a menu of every bank in every library, then Other folder,
     // then where to write the archive.
     void chooseBankToExport();
@@ -943,7 +943,8 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     // The form's Cancel is Cancel upload while the upload is on, since it
     // stops the upload then, and Cancel sharing otherwise.
     void nameShareCancel(bool uploading);
-    void finishShare(const atlas::community::UploadResult& result, const String& name, bool bank, int generation);
+    void finishShare(const atlas::community::UploadResult& result, const String& name, bool bank, int generation,
+                     int left_out = 0);
     bool shareFormHasFocus() const;
     // The Share patch form's Preview group: Preview source picks generated
     // notes, a MIDI file or an audio file of the user's. Generated notes shows

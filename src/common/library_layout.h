@@ -169,6 +169,7 @@ struct ImportResult {
   juce::StringArray packs;         // the kind folders that got a pack of its name ("Wavetables")
   int files = 0;                   // entries unpacked
   int replaced = 0;                // files that were there already
+  int skipped_links = 0;           // link entries left out (older builds stored linked files so)
   juce::String error;              // empty once imported
   bool ok() const { return error.isEmpty(); }
 };
@@ -176,8 +177,9 @@ struct ImportResult {
 // files packs named after it, its instruments the library's (one already
 // there by hash is not added again). The bank is named after the archive's
 // top folder, or `fallback_name`. Files already there are replaced and the
-// rest stay. Entries that would land outside are refused, and macOS resource
-// forks are skipped. Setting `cancelled` while it unpacks stops it with the
+// rest stay. An entry that would land outside refuses the archive; links
+// and macOS resource forks are skipped, and a name Windows cannot take is
+// made legal there. Setting `cancelled` while it unpacks stops it with the
 // error "Cancelled" and nothing filed.
 ImportResult importBankArchive(const juce::File& archive, Library library, const juce::File& data_directory,
                                const juce::String& fallback_name, const std::atomic<bool>* cancelled = nullptr);
@@ -188,6 +190,7 @@ juce::File archiveBankDirectory(const juce::File& archive, Library library, cons
 
 struct ArchiveResult {
   int added = 0;                   // files in the archive
+  int left_out = 0;                // linked files left out
   juce::String error;              // why there is none
   juce::String spoken;             // what is said for it
   bool ok() const { return error.isEmpty(); }
@@ -314,6 +317,18 @@ void setRelocationCopiesForTesting(bool copies);
 // message thread. False while a move is running.
 bool startRelocation(const juce::File& from, const juce::File& to, const juce::File& default_directory);
 bool relocationRunning();
+// A library move and bank imports, local or from the community, never
+// overlap in a process: startRelocation is false while an import runs, and
+// beginImport while a move runs. Each beginImport that is true is paired
+// with one endImport.
+bool beginImport();
+void endImport();
+bool importRunning();
+// Runs Import bank's `work` on a thread of its own for the whole process, so
+// closing the editor does not stop it, one at a time and as an import above.
+// `closing` is set when the process unloads Atlas.
+enum class ImportStart { kStarted, kMoving, kBusy };
+ImportStart startImport(std::function<void(const std::atomic<bool>& closing)> work);
 double relocationProgress();
 void cancelRelocation();
 // The result of the move that ended since the last call; false when there is none.
