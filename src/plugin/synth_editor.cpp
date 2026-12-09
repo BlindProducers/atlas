@@ -1718,7 +1718,9 @@ namespace {
     for (const auto& item : items)
       data["presets"].push_back(presetBrowserItemToJson(item));
 
-    database.replaceWithText(String(data.dump(2)));
+    // dumpState repairs text that is not valid UTF-8 (a preset's raw metadata),
+    // on which dump throws.
+    database.replaceWithText(String(LoadSave::dumpState(data)));
   }
 
   CriticalSection& presetBrowserCacheLock() {
@@ -13084,8 +13086,8 @@ void SynthEditor::startPresetListLoad(bool announce, bool forceRefresh) {
   auto finished = std::make_shared<std::atomic<bool>>(false);
   PresetScan scan;
   scan.finished = finished;
-  scan.thread = std::thread([safe_this, generation, announce, forceRefresh, keep_current_list, cancelled, finished,
-                             reorganise] {
+  auto scan_presets = [safe_this, generation, announce, forceRefresh, keep_current_list, cancelled, finished,
+                       reorganise] {
     struct Finish { std::shared_ptr<std::atomic<bool>> flag; ~Finish() { flag->store(true); } } finish { finished };
     auto post = [&cancelled](std::function<void()> message) {
       if (!cancelled->load())
@@ -13200,6 +13202,15 @@ void SynthEditor::startPresetListLoad(bool announce, bool forceRefresh) {
       if (safe_this != nullptr)
         safe_this->applyPresetList(std::move(items), announce, generation);
     });
+  };
+  // An exception that leaves a std::thread ends the host (std::terminate).
+  scan.thread = std::thread([scan_presets = std::move(scan_presets)] {
+    try {
+      scan_presets();
+    }
+    catch (const std::exception& e) {
+      LoadSave::writeErrorLog("Preset scan stopped: " + String::fromUTF8(e.what()));
+    }
   });
   preset_scans_.push_back(std::move(scan));
 }
