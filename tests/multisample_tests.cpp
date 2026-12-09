@@ -452,6 +452,24 @@ namespace {
     SfzParser::Result linked = SfzParser::parse(root.getChildFile("linked.sfz"));
     expect(linked.text_files.size() == 1 && linked.instrument->regions.size() == 1,
            "an include that links to other text is not read");
+    // A sample path that climbs out to an automount path is refused before
+    // anything is opened, however it is spelled.
+    std::string climb;
+    for (int i = 0; i < 40; ++i)
+      climb += "../";
+    writeText(root.getChildFile("climb.sfz"), "<region> sample=" + climb + "net/atlas-test.invalid/x.wav\n"
+                                              "<region> sample=Samples/c.wav\n");
+    SfzParser::Result climbed = SfzParser::parse(root.getChildFile("climb.sfz"));
+    // A folder named "~" in a path matched without case is that folder.
+    writeWav(root.getChildFile("./Tilde/~/T.wav"), 440.0, 480);
+    writeText(root.getChildFile("tilde.sfz"), "<region> sample=tilde/~/t.wav\n");
+    SfzParser::Result tilde = SfzParser::parse(root.getChildFile("tilde.sfz"));
+    expect(tilde.samples.size() == 1 && tilde.samples[0].file == root.getChildFile("./Tilde/~/T.wav"),
+           "a ~ folder inside a path is a folder");
+    bool refused = false;
+    for (const auto& warning : climbed.instrument->warnings)
+      refused = refused || juce::String(warning).startsWith("Refused unsafe path");
+    expect(refused, "a path out to another machine is refused");
 #endif
     expect(isRegularInstrumentFile(root.getChildFile("other.sfz")) && !isRegularInstrumentFile(root),
            "a folder is not a file to read");
@@ -2683,6 +2701,54 @@ namespace {
     }
     expect(reopen(project), "nor reopened from a project");
 
+#if JUCE_MAC
+    // Another spelling of the cache (/var is /private/var) confines the same.
+    {
+      SynthPlugin plugin;
+      preparePlayback(plugin);
+      std::string error;
+      plugin.loadFromFile(elsewhere, error);
+      settle(plugin);
+      const juce::String working = manager(plugin).editableFile(0).getFullPathName();
+      if (working.startsWith("/var/")) {
+        manager(plugin).loadFromUser(0, juce::File("/private" + working));
+        settle(plugin);
+        expect(confined(plugin), "nor through another spelling of the cache");
+      }
+    }
+#endif
+
+    // The library moves while a confined instrument plays: reloaded, it
+    // still reads its own samples, now in the new place.
+    {
+      SynthPlugin plugin;
+      preparePlayback(plugin);
+      std::string error;
+      plugin.loadFromFile(kept, error);
+      settle(plugin);
+      auto counts = [&plugin] {
+        const auto result = manager(plugin).result(0);
+        return result && result->instrument
+                   ? std::make_pair(result->instrument->regions.size(), result->instrument->missing_files.size())
+                   : std::make_pair(size_t { 0 }, size_t { 0 });
+      };
+      const auto before = counts();
+      const auto previous = manager(plugin).result(0);
+      const juce::File moved = temp.folder.getChildFile("Atlas Moved");
+      expect(data.moveFileTo(moved), "the library moves");
+      nlohmann::json contents = LoadSave::getConfigJson();
+      contents["data_directory"] = moved.getFullPathName().toStdString();
+      contents["previous_data_directories"] = { data.getFullPathName().toStdString() };
+      LoadSave::saveJsonToConfig(contents);
+      manager(plugin).followLibraryLocation();
+      manager(plugin).reload(0);
+      settle(plugin);
+      expect(manager(plugin).status(0).state == vital::multisample::SlotStatus::kLoaded &&
+             manager(plugin).result(0) != previous && before.first > 0 && counts() == before && confined(plugin),
+             "a confined instrument reloads with its samples after the library moves: " +
+                 manager(plugin).status(0).error);
+    }
+
     LoadSave::setConfigFileForTesting({});
     container::setCacheRootForTesting({});
     return finish("bank");
@@ -2769,19 +2835,29 @@ namespace {
       plugin.getStateInformation(again);
       expect(again.toString().contains(juce::String(hash)), "the missing instrument stays in the saved state");
 
-      // A network path no load of the user's led to is not opened, or kept.
-      vital::multisample::InstrumentSpec remote;
-      remote.format = "sfz";
-      remote.name = "Remote";
+      // A network path no load of the user's led to is never opened, however
+      // it is spelled; it stays as text for the next save, as does a path
+      // written on the other system.
+      std::vector<std::string> unopened = {
 #if JUCE_WINDOWS
-      remote.path = "\\\\atlas-test.invalid\\share\\main.sfz";
+        "\\\\atlas-test.invalid\\share\\main.sfz", "C:\\..\\\\\\atlas-test.invalid\\share\\main.sfz",
+        "/Users/someone/Piano/main.sfz"
 #else
-      remote.path = "/net/atlas-test.invalid/share/main.sfz";
+        "/net/atlas-test.invalid/share/main.sfz", "/tmp/../net/atlas-test.invalid/share/main.sfz",
+        "/.//Network/Servers/atlas-test.invalid/main.sfz", "C:\\Users\\someone\\Piano\\main.sfz"
 #endif
-      manager(plugin).applySpec(0, remote, {});
-      settle(plugin);
-      expect(manager(plugin).status(0).state == vital::multisample::SlotStatus::kFailed &&
-             manager(plugin).spec(0).path.empty(), "a network path from a project is refused");
+      };
+      for (const std::string& path : unopened) {
+        vital::multisample::InstrumentSpec remote;
+        remote.format = "sfz";
+        remote.name = "Remote";
+        remote.path = path;
+        expect(vital::multisample::openablePath(remote) == juce::File(), "not opened: " + path);
+        manager(plugin).applySpec(0, remote, {});
+        settle(plugin);
+        expect(manager(plugin).status(0).state == vital::multisample::SlotStatus::kFailed &&
+               manager(plugin).spec(0).path == path, "kept: " + path);
+      }
     }
     container::setCacheRootForTesting({});
     return finish("host state");
@@ -2803,9 +2879,10 @@ namespace {
       settle(plugin);
       auto first = manager(plugin).result(0);
       expect(first && first->instrument && first->instrument->preset_names.size() == 2, "two presets listed");
-      manager(plugin).selectSf2Preset(0, 1);
+      const uint64_t request = manager(plugin).selectSf2Preset(0, 1);
       expect(manager(plugin).spec(0).sf2_name == "Hats", "the spec names a chosen preset at once");
       settle(plugin);
+      expect(request != 0 && manager(plugin).status(0).request == request, "the status names the switch it is about");
       auto second = manager(plugin).result(0);
       expect(second && second->sf2_pool == first->sf2_pool, "switching presets shares the sample pool");
       expect(manager(plugin).spec(0).sf2_bank == 128 && manager(plugin).spec(0).sf2_name == "Hats",

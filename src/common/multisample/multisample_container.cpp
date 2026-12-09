@@ -67,7 +67,9 @@ namespace container {
 
     int64_t folderSize(const juce::File& folder) {
       int64_t total = 0;
-      for (const auto& entry : juce::RangedDirectoryIterator(folder, true, "*", juce::File::findFiles))
+      // Atlas writes the cache, and never a link into it.
+      for (const auto& entry : juce::RangedDirectoryIterator(folder, true, "*", juce::File::findFiles,
+                                                             juce::File::FollowSymlinks::no))
         total += entry.getFileSize();
       return total;
     }
@@ -79,6 +81,14 @@ namespace container {
     for (const juce::String& part : juce::StringArray::fromTokens(juce::String(relative), "/\\", "")) {
       if (part == "..")
         return false;
+#if JUCE_WINDOWS
+      // "aux.wav" names the AUX device on Windows, wherever it is.
+      const juce::String base = part.upToFirstOccurrenceOf(".", false, false).trimEnd().toUpperCase();
+      const bool numbered = base.length() == 4 && (base.startsWith("COM") || base.startsWith("LPT")) &&
+                            base.getLastCharacter() >= '1' && base.getLastCharacter() <= '9';
+      if (numbered || base == "CON" || base == "PRN" || base == "AUX" || base == "NUL")
+        return false;
+#endif
     }
     return true;
   }
@@ -93,12 +103,40 @@ namespace container {
   }
 
   bool isNetworkPath(const juce::String& path) {
+    return shareRoot(path).isNotEmpty();
+  }
+
+  juce::String shareRoot(const juce::String& path) {
 #if JUCE_WINDOWS
-    return path.length() > 1 && (path[0] == '\\' || path[0] == '/') && (path[1] == '\\' || path[1] == '/');
+    // \\server\share, or the device forms \\?\ and \\.\, refused alike.
+    if (path.length() < 2 || (path[0] != '\\' && path[0] != '/') || (path[1] != '\\' && path[1] != '/'))
+      return {};
+    juce::StringArray kept;
+    for (const auto& part : juce::StringArray::fromTokens(path, "/\\", "")) {
+      if (part.isNotEmpty() && kept.size() < 2)
+        kept.add(part);
+    }
+    return "\\\\" + kept.joinIntoString("\\");
 #else
-    // The automounter connects to the host a path under /net names.
-    return path.startsWithIgnoreCase("/net/") || path.startsWithIgnoreCase("/Network/") ||
-           path.startsWith("//") || path.startsWith("\\\\");
+    // As the system resolves it: "." and empty parts dropped, ".." folded.
+    // The automounter connects to the host /net/<host> or
+    // /Network/Servers/<host> names.
+    if (!path.startsWithChar('/'))
+      return {};
+    juce::StringArray parts;
+    for (const auto& part : juce::StringArray::fromTokens(path, "/", "")) {
+      if (part == "..")
+        parts.removeRange(parts.size() - 1, 1);
+      else if (part.isNotEmpty() && part != ".")
+        parts.add(part);
+    }
+    const int depth = parts.size() > 0 && parts[0].equalsIgnoreCase("net") ? 2
+                    : parts.size() > 1 && parts[0].equalsIgnoreCase("Network") && parts[1].equalsIgnoreCase("Servers") ? 3
+                    : 0;
+    if (depth == 0 || parts.size() < depth)
+      return {};
+    parts.removeRange(depth, parts.size());
+    return "/" + parts.joinIntoString("/");
 #endif
   }
 
@@ -281,12 +319,6 @@ namespace container {
 
   bool isCached(const std::string& hash) {
     return isValidHash(hash) && cacheFolder(hash).getChildFile(kCompleteMarker).existsAsFile();
-  }
-
-  bool isShared(const std::string& hash) {
-    const juce::StringArray lines = markerLines(hash);
-    // An entry an older build cached may have come with a preset.
-    return !lines.isEmpty() && (lines.size() < 2 || lines[1].trim() != kOwnOrigin);
   }
 
   juce::String ownSource(const std::string& hash) {

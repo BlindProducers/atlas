@@ -23,6 +23,16 @@ namespace multisample {
       return path.size() > 2 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':' && path[2] == '/';
     }
 
+    // Whether opening `file` would reach a machine other than the one `root`
+    // is on: a path the instrument names may stay on the share its own folder
+    // is on, but never lead to another. Decided on the path as it will be
+    // opened, after ".." and doubled separators are folded.
+    bool reachesOtherMachine(const juce::File& file, const juce::File& root) {
+      const juce::String share = container::shareRoot(file.getFullPathName());
+      return share.isNotEmpty() &&
+             (root == juce::File() || !share.equalsIgnoreCase(container::shareRoot(root.getFullPathName())));
+    }
+
     // Retries a missing relative path matching each component without case.
     juce::File findIgnoringCase(const juce::File& root, const std::string& relative) {
       juce::File current = root;
@@ -32,9 +42,14 @@ namespace multisample {
           continue;
         if (part == "..") {
           current = current.getParentDirectory();
+          if (reachesOtherMachine(current, root))
+            return {};
           continue;
         }
-        juce::File exact = current.getChildFile(part);
+        // Literally: a part named "~" is a name, not a home folder.
+        juce::File exact = current.getChildFile("./" + part);
+        if (reachesOtherMachine(exact, root))
+          return {};
         if (exact.exists()) {
           current = exact;
           continue;
@@ -115,14 +130,14 @@ namespace multisample {
       if (absolute)
         *absolute = true;
       const juce::File file { juce::String(written) };
-      return policy.allows(file) ? file : juce::File();
+      return !reachesOtherMachine(file, {}) && policy.allows(file) ? file : juce::File();
     }
     // Only roots the path stays allowed under are looked in.
     std::vector<juce::File> allowed_roots;
     std::vector<juce::File> candidates;
     for (const juce::File& root : roots) {
       const juce::File candidate = root.getChildFile(juce::String(written));
-      if (!policy.allows(candidate))
+      if (reachesOtherMachine(candidate, root) || !policy.allows(candidate))
         continue;
       if (candidate.exists())
         return candidate;

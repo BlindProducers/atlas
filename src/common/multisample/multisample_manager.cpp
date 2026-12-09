@@ -6,6 +6,7 @@
 
 #include <cctype>
 #include <chrono>
+#include <filesystem>
 #include <thread>
 
 namespace vital {
@@ -26,15 +27,53 @@ namespace multisample {
       return found != data.end() && found->is_number() ? found->get<int>() : fallback;
     }
 
-    // Whether `file` is in a bank's Multisamples folder: the library keeps
+    std::filesystem::path fsPath(const juce::File& file) {
+      return std::filesystem::u8path(file.getFullPathName().toStdString());
+    }
+
+    // The folder above `file`, spelled as `file` is, that is `folder` on disk
+    // under whatever name: a link, a macOS firmlink (/System/Volumes/Data),
+    // a junction, a short name or a mapped drive. None when `file` is not in
+    // `folder`.
+    juce::File ancestorAs(const juce::File& file, const juce::File& folder) {
+      if (folder == juce::File())
+        return {};
+      if (file.isAChildOf(folder))
+        return folder;
+      std::error_code code;
+      const std::filesystem::path target = fsPath(folder);
+      if (!std::filesystem::is_directory(target, code))
+        return {};
+      for (juce::File up = file.getParentDirectory(); up != up.getParentDirectory(); up = up.getParentDirectory()) {
+        if (std::filesystem::equivalent(fsPath(up), target, code))
+          return up;
+      }
+      return {};
+    }
+
+    // `file` as the Atlas folder names it; none when it is not in it.
+    juce::File inDataDirectory(const juce::File& file) {
+      const juce::File data_directory = LoadSave::getDataDirectory();
+      const juce::File root = ancestorAs(file, data_directory);
+      return root == juce::File() ? juce::File() : data_directory.getChildFile("./" + file.getRelativePathFrom(root));
+    }
+
+    bool inCache(const juce::File& file) {
+      return ancestorAs(file, container::cacheRoot()) != juce::File();
+    }
+
+    // Whether `file` is in a library's Multisamples folder: the library keeps
     // such an instrument, so the cache needs no copy of it.
     bool inLibrary(const juce::File& file) {
-      const auto location = atlas::library::locate(file, LoadSave::getDataDirectory());
+      const juce::File named = inDataDirectory(file);
+      if (named == juce::File())
+        return false;
+      const auto location = atlas::library::locate(named, LoadSave::getDataDirectory());
       return location.in_library && location.in_kind && location.kind == atlas::library::Kind::kMultisamples;
     }
 
-    // A full local path, as Atlas saves one. "~" would be expanded to a home
-    // folder; a network path is decided apart (usablePath).
+    // A full local path, as Atlas saves one on this system. "~" would be
+    // expanded to a home folder.
     bool isFullPath(const std::string& path) {
 #if JUCE_WINDOWS
       return path.size() > 2 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':' &&
@@ -44,63 +83,86 @@ namespace multisample {
 #endif
     }
 
-    // The files the user picked in this process. Every instance shares them:
-    // each is a choice of the user's, wherever a project names it again.
-    struct ChosenFiles {
-      std::mutex mutex;
-      std::set<juce::String> paths;
-    };
+    // The shares the user loaded instruments from, kept in the config so that
+    // a project naming one opens it after a restart.
+    constexpr const char* kInstrumentSharesConfigKey = "instrument_shares";
+    constexpr int kMaxInstrumentShares = 32;
 
-    ChosenFiles& chosenFiles() {
-      static ChosenFiles chosen;
-      return chosen;
+    juce::StringArray chosenShares(const nlohmann::json& config) {
+      juce::StringArray shares;
+      auto found = config.is_object() ? config.find(kInstrumentSharesConfigKey) : config.end();
+      if (found != config.end() && found->is_array()) {
+        for (const auto& share : *found) {
+          if (share.is_string())
+            shares.add(juce::String::fromUTF8(share.get<std::string>().c_str()));
+        }
+      }
+      return shares;
     }
 
-    void rememberChosen(const juce::File& file) {
-      ChosenFiles& chosen = chosenFiles();
-      std::lock_guard<std::mutex> lock(chosen.mutex);
-      chosen.paths.insert(file.getFullPathName());
+    void rememberShare(const juce::File& file) {
+      const juce::String share = container::shareRoot(file.getFullPathName());
+      if (share.isEmpty())
+        return;
+      nlohmann::json config = LoadSave::getConfigJson();
+      juce::StringArray shares = chosenShares(config);
+      if (shares.contains(share, true))
+        return;
+      shares.insert(0, share);
+      nlohmann::json list = nlohmann::json::array();
+      for (int i = 0; i < shares.size() && i < kMaxInstrumentShares; ++i)
+        list.push_back(shares[i].toStdString());
+      if (!config.is_object())
+        config = nlohmann::json::object();
+      config[kInstrumentSharesConfigKey] = list;
+      LoadSave::saveJsonToConfig(config);
     }
 
-    // Whether the path a spec names may be opened. Reaching a network path
-    // makes the system connect to that machine, and Windows sends it the
-    // user's credentials, so one is opened only when the user loaded the
-    // instrument from it: picked in this process, or recorded by the cache.
-    // A preset file or host state alone may come from anyone.
-    bool usablePath(const InstrumentSpec& spec) {
-      const juce::String path(spec.path);
-      if (!container::isNetworkPath(path))
-        return isFullPath(spec.path);
-      if (!spec.hash.empty() && container::ownSource(spec.hash) == path)
+    // Whether the user chose to load instruments from the share `file` is
+    // on: one they picked an instrument from, the one they keep the library
+    // on, or the place their own cached copy of the instrument came from.
+    bool userChoseShare(const juce::File& file, const std::string& hash) {
+      if (chosenShares(LoadSave::getConfigJson()).contains(container::shareRoot(file.getFullPathName()), true))
         return true;
-      ChosenFiles& chosen = chosenFiles();
-      std::lock_guard<std::mutex> lock(chosen.mutex);
-      return chosen.paths.count(path) > 0;
+      const juce::File library = LoadSave::getLibraryLocation();
+      if (library != juce::File() && file.isAChildOf(library))
+        return true;
+      const juce::String own = container::ownSource(hash);
+      return own.isNotEmpty() && juce::File(own) == file;
     }
 
-    // What a slot keeps of a spec: no file list, and no path it may not open,
-    // which a project saved later would carry on.
+    // Where a path in a folder the library has left (previous_data_directories,
+    // which library_layout keeps) is now, from its text alone: nothing at
+    // the old place is opened.
+    juce::File followLibraryMoves(const juce::File& file) {
+      const nlohmann::json config = LoadSave::getConfigJson();
+      auto previous = config.is_object() ? config.find("previous_data_directories") : config.end();
+      if (previous == config.end() || !previous->is_array())
+        return file;
+      const juce::File current = LoadSave::getDataDirectory();
+      std::vector<atlas::library::Move> moves;
+      for (const auto& location : *previous) {
+        const juce::String folder = location.is_string() ? juce::String::fromUTF8(location.get<std::string>().c_str())
+                                                         : juce::String();
+        if (isFullPath(folder.toStdString()))
+          moves.push_back({ juce::File(folder), current });
+      }
+      return juce::File(atlas::library::movedPath(file.getFullPathName(), moves));
+    }
+
+    // What a slot keeps of a spec: all but the file list. A path that may not
+    // be opened stays as text for the project's next save.
     InstrumentSpec keptSpec(const InstrumentSpec& spec) {
       InstrumentSpec kept = spec;
       kept.files.clear();
       kept.path_overrides.clear();
-      if (!usablePath(kept))
-        kept.path.clear();
       return kept;
-    }
-
-    // A cached instrument that came with a preset reads only from its folder
-    // in the cache and its working copy. A copy of one of the user's own
-    // instruments reads what the original did.
-    std::vector<juce::File> cacheBoundary(const std::string& hash) {
-      if (!container::isShared(hash))
-        return {};
-      return { container::cacheFolder(hash), container::workingFolder(hash) };
     }
 
     // Instruments in the Community and Third Party libraries come from other
     // people: they read only from that library's Multisamples folder (or the
     // library, for one kept elsewhere in it). The user's own read anything.
+    // `entry` as the Atlas folder names it.
     std::vector<juce::File> libraryBoundary(const juce::File& entry) {
       const juce::File data_directory = LoadSave::getDataDirectory();
       const atlas::library::Location location = atlas::library::locate(entry, data_directory);
@@ -115,28 +177,44 @@ namespace multisample {
     }
 
     // What an instrument file may read, decided by where it is kept, whatever
-    // led to it: a cached instrument by where it came from, one in a folder
-    // whose manifest says it is someone else's only from that folder, one in
-    // the Community or Third Party library only from there.
+    // led to it or however its path is spelled: a cached copy only from its
+    // cache and working folders, unless the cache records it as the user's
+    // own; one whose folder's manifest says it is someone else's only from
+    // that folder; one in the Community or Third Party library only from
+    // there. The folders are spelled as `entry` is, so its own samples
+    // resolve inside them. A file whose real path cannot be found reads only
+    // beside itself.
     std::vector<juce::File> boundaryFor(const juce::File& entry) {
-      const juce::File cache = container::cacheRoot();
-      if (entry.isAChildOf(cache)) {
+      std::error_code code;
+      std::filesystem::weakly_canonical(fsPath(entry), code);
+      if (code)
+        return { entry.getParentDirectory() };
+
+      const juce::File cache = ancestorAs(entry, container::cacheRoot());
+      if (cache != juce::File()) {
         juce::String relative = entry.getRelativePathFrom(cache).replaceCharacter('\\', '/');
         if (relative.startsWith("Working/"))
           relative = relative.substring(8);
-        // Only a copy the cache records as the user's own reads elsewhere: a
-        // working copy outlives its entry, and a folder may be half written.
         const std::string hash = relative.upToFirstOccurrenceOf("/", false, false).toStdString();
         if (!container::isValidHash(hash))
           return { entry.getParentDirectory() };
         if (container::ownSource(hash).isNotEmpty())
           return {};
-        return { container::cacheFolder(hash), container::workingFolder(hash) };
+        return { cache.getChildFile(juce::String(hash)), cache.getChildFile("Working").getChildFile(juce::String(hash)) };
       }
-      const juce::File folder = atlas::library::instrumentFolderOf(entry, LoadSave::getDataDirectory());
-      if (folder != juce::File() && atlas::library::readInstrumentManifest(folder).confined)
-        return { folder };
-      return libraryBoundary(entry);
+
+      const juce::File data_directory = LoadSave::getDataDirectory();
+      const juce::File root = ancestorAs(entry, data_directory);
+      if (root == juce::File())
+        return {};
+      const juce::File named = data_directory.getChildFile("./" + entry.getRelativePathFrom(root));
+      const juce::File folder = atlas::library::instrumentFolderOf(named, data_directory);
+      std::vector<juce::File> bounds = folder != juce::File() && atlas::library::readInstrumentManifest(folder).confined
+                                           ? std::vector<juce::File> { folder }
+                                           : libraryBoundary(named);
+      for (auto& bound : bounds)
+        bound = root.getChildFile("./" + bound.getRelativePathFrom(data_directory));
+      return bounds;
     }
 
     void describePreset(InstrumentSpec& spec, const std::vector<PresetName>& presets, int index) {
@@ -154,6 +232,27 @@ namespace multisample {
       describePreset(spec, instrument.preset_names, instrument.preset_index);
     }
   } // namespace
+
+  // The file a spec's path names, as juce::File will open it, or none when
+  // it may not be opened. A relative path, or one written on the other
+  // system, is never opened. A network path is opened only from a share the
+  // user chose (userChoseShare): a preset or project alone may come from
+  // anyone, and reaching a server makes Windows send it the user's
+  // credentials.
+  juce::File openablePath(const InstrumentSpec& spec) {
+    const juce::String written(spec.path);
+    if (!isFullPath(spec.path) && !container::isNetworkPath(written))
+      return {};
+    // Decided on the folded path: "C:\..\\\server" opens a share on Windows,
+    // "/tmp/../net/host" automounts on macOS.
+    const juce::File file(written);
+    if (!container::isNetworkPath(file.getFullPathName()))
+      return atlas::library::currentPath(file);
+    const juce::File moved = followLibraryMoves(file);
+    if (moved != file && !container::isNetworkPath(moved.getFullPathName()))
+      return moved;
+    return userChoseShare(moved, spec.hash) ? moved : juce::File();
+  }
 
   nlohmann::json InstrumentSpec::toJson(bool with_files) const {
     nlohmann::json data;
@@ -264,6 +363,7 @@ namespace multisample {
   void Manager::setStatus(int slot, SlotStatus::State state, const std::string& phase, float progress,
                           const std::string& error) {
     SlotStatus& status = slots_[static_cast<size_t>(slot)].status;
+    status.request = slots_[static_cast<size_t>(slot)].request;
     status.state = state;
     status.phase = phase;
     status.progress = progress;
@@ -273,7 +373,7 @@ namespace multisample {
     status.revision++;
   }
 
-  void Manager::start(Job job) {
+  uint64_t Manager::start(Job job) {
     {
       std::lock_guard<std::mutex> lock(mutex_);
       job.request = next_request_++;
@@ -302,6 +402,7 @@ namespace multisample {
       }
       loading_--;
     });
+    return job.request;
   }
 
   SfzParser::Options Manager::cacheOptions(const InstrumentSpec& spec, const juce::File& entry) const {
@@ -378,7 +479,7 @@ namespace multisample {
         job.load.sfz_options = cacheOptions(job.spec, job.load.file);
         job.load.sfz_options.control_values = job.spec.control_values;
       }
-      job.load.sfz_options.confine_to = cacheBoundary(job.spec.hash);
+      job.load.sfz_options.confine_to = boundaryFor(job.load.file);
     }
 
     std::shared_ptr<LoadResult> result = loadInstrument(job.load, progress);
@@ -400,7 +501,7 @@ namespace multisample {
           cached.load.sfz_options = cacheOptions(job.spec, entry);
           cached.load.sfz_options.control_values = job.spec.control_values;
         }
-        cached.load.sfz_options.confine_to = cacheBoundary(job.spec.hash);
+        cached.load.sfz_options.confine_to = boundaryFor(entry);
         std::shared_ptr<LoadResult> cached_result = loadInstrument(cached.load, progress);
         if (cached_result == nullptr)
           return;
@@ -541,10 +642,9 @@ namespace multisample {
     if (!inLibrary(file) || !libraryJob(job, file)) {
       job.load.file = file;
       job.load.sfz_options.confine_to = boundaryFor(file);
-      job.populate_cache = !inLibrary(file) && job.load.sfz_options.confine_to.empty() &&
-                           !file.isAChildOf(container::cacheRoot());
+      job.populate_cache = !inLibrary(file) && job.load.sfz_options.confine_to.empty() && !inCache(file);
     }
-    rememberChosen(file);
+    rememberShare(file);
     {
       std::lock_guard<std::mutex> lock(mutex_);
       Slot& state = slots_[static_cast<size_t>(slot)];
@@ -558,9 +658,9 @@ namespace multisample {
     start(job);
   }
 
-  void Manager::selectSf2Preset(int slot, int preset_index) {
+  uint64_t Manager::selectSf2Preset(int slot, int preset_index) {
     if (slot < 0 || slot >= kNumSlots)
-      return;
+      return 0;
     Job job;
     job.slot = slot;
     job.sf2_preset = preset_index;
@@ -568,7 +668,7 @@ namespace multisample {
       std::lock_guard<std::mutex> lock(mutex_);
       Slot& state = slots_[static_cast<size_t>(slot)];
       if (state.current == nullptr || state.current->sf2 == nullptr || state.current->instrument == nullptr)
-        return;
+        return 0;
       // A large preset takes a while to build, so it builds in the background
       // from the playing file's samples. Starting it cancels a load in
       // progress, whose spec names another file; the spec names the chosen
@@ -580,7 +680,7 @@ namespace multisample {
       state.spec = state.applied_spec;
       describePreset(state.spec, state.current->instrument->preset_names, preset_index);
     }
-    start(job);
+    return start(job);
   }
 
   void Manager::reload(int slot) {
@@ -799,8 +899,7 @@ namespace multisample {
     job.load.sf2_name = spec.sf2_name;
 
     // Where the path leads now: the library may have moved since it was saved.
-    const juce::File original = usablePath(spec) ? atlas::library::currentPath(juce::File(juce::String(spec.path)))
-                                                 : juce::File();
+    const juce::File original = openablePath(spec);
     const bool original_exists = original != juce::File() && original.existsAsFile();
     bool found = false;
     // The preset's own library first: the copy it was saved with.
@@ -820,7 +919,7 @@ namespace multisample {
       job.load.file = original;
       job.load.sfz_options.control_values = spec.control_values;
       job.load.sfz_options.confine_to = boundaryFor(original);
-      job.check_hash = !original.isAChildOf(container::cacheRoot());
+      job.check_hash = !inCache(original);
       job.populate_cache = job.check_hash;
       found = true;
     }
@@ -967,8 +1066,13 @@ namespace multisample {
         if (juce::String(spec->path) == before)
           spec->path = now;
       }
+      // What it may read and where it looks move with it.
       for (auto& path_override : slot.sfz_options.path_overrides)
         path_override.second = atlas::library::currentPath(path_override.second);
+      for (auto* folders : { &slot.sfz_options.confine_to, &slot.sfz_options.search_roots }) {
+        for (auto& folder : *folders)
+          folder = atlas::library::currentPath(folder);
+      }
     }
   }
 

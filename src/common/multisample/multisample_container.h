@@ -29,8 +29,13 @@ namespace multisample {
     // none when it is not a safe relative path.
     juce::File fileBelow(const juce::File& folder, const std::string& relative);
     // A path that makes the system connect to another machine: a Windows
-    // share, or a macOS automount path (/net, /Network).
+    // share, or a macOS automount path (/net, /Network). Give the path as it
+    // will be opened (getFullPathName), since ".." and doubled separators
+    // can turn a local spelling into a share.
     bool isNetworkPath(const juce::String& path);
+    // The machine and share a network path reaches, "\\server\share" or
+    // "/net/host"; empty for a local path.
+    juce::String shareRoot(const juce::String& path);
     // The preset JSON of a plain or container preset; at most `max_bytes`
     // bytes when positive (metadata reads).
     bool readPresetText(const juce::File& file, std::string& text, int64_t max_bytes = -1);
@@ -56,9 +61,6 @@ namespace multisample {
     // True for the loader's own 32-digit hex hashes, the only form that may name a cache folder.
     bool isValidHash(const std::string& hash);
     bool isCached(const std::string& hash);
-    // A cached instrument not recorded as one of the user's own loads: one
-    // that came with a preset, or was cached by an older build.
-    bool isShared(const std::string& hash);
     // The file the user loaded a cached instrument of their own from; empty
     // for any other.
     juce::String ownSource(const std::string& hash);

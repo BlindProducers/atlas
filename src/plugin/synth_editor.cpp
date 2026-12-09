@@ -24387,8 +24387,8 @@ void SynthEditor::stepInstrumentPreset(int oscillator, int direction) {
   }
   position = (position + direction + count) % count;
   const auto& preset = presets[static_cast<size_t>(position)];
-  instrument_announcements_[static_cast<size_t>(oscillator)].switch_started = true;
-  manager->selectSf2Preset(oscillator, preset.index);
+  instrument_announcements_[static_cast<size_t>(oscillator)].switch_request =
+      manager->selectSf2Preset(oscillator, preset.index);
   syncInstrumentPresetMenu(oscillator);
   postPluginAnnouncement("Instrument preset " + instrumentPresetLabel(preset),
                          AccessibilityHandler::AnnouncementPriority::high);
@@ -24600,8 +24600,8 @@ void SynthEditor::addMultiSampleControlsGroup(int oscillator, Component& parent,
       const auto current = multisample->result(oscillator);
       if (current == nullptr || current->hash != preset_list)
         return;
-      instrument_announcements_[static_cast<size_t>(oscillator)].switch_started = true;
-      multisample->selectSf2Preset(oscillator, (*presets)[static_cast<size_t>(item)].index);
+      instrument_announcements_[static_cast<size_t>(oscillator)].switch_request =
+          multisample->selectSf2Preset(oscillator, (*presets)[static_cast<size_t>(item)].index);
       postPluginAnnouncement("Instrument preset " + instrumentPresetLabel((*presets)[static_cast<size_t>(item)]),
                              AccessibilityHandler::AnnouncementPriority::high);
     };
@@ -25354,14 +25354,15 @@ void SynthEditor::refreshMultiSampleStatus() {
     }
     else if (status.state == vital::multisample::SlotStatus::kFailed &&
              (previous_state == vital::multisample::SlotStatus::kLoading ||
-              (previous_state == vital::multisample::SlotStatus::kLoaded && announced.switch_started))) {
+              (previous_state == vital::multisample::SlotStatus::kLoaded && announced.switch_request != 0 &&
+               status.request == announced.switch_request))) {
       const String error = String::fromUTF8(status.error.c_str());
       showWarningBox("Unable to load instrument", error);
       postPluginAnnouncement(prefix + " failed to load. " + error, AccessibilityHandler::AnnouncementPriority::high);
     }
-    // The switch has landed, or another load replaced it.
-    if (status.state != vital::multisample::SlotStatus::kLoading)
-      announced.switch_started = false;
+    // The switch has landed, or a later load replaced it.
+    if (status.request >= announced.switch_request)
+      announced.switch_request = 0;
   }
 }
 

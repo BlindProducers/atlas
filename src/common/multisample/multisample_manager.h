@@ -56,10 +56,17 @@ namespace multisample {
     std::string notice;
     // Increases on every change, for the editor to notice.
     uint32_t revision = 0;
+    // The load or switch this status is about, as selectSf2Preset returns it.
+    uint64_t request = 0;
   };
 
   // Loads SFZ/SF2 instruments for the oscillator slots on a background thread
   // and hands finished instruments to the engine on the message thread.
+  // The file a preset's or project's path for an instrument names, as it
+  // will be opened, or none when it may not be: a relative path, one from
+  // the other system, or a network path on a share the user did not choose.
+  juce::File openablePath(const InstrumentSpec& spec);
+
   class Manager : private juce::AsyncUpdater {
     public:
       static constexpr int kNumSlots = 8;
@@ -76,7 +83,8 @@ namespace multisample {
       void loadFromUser(int slot, const juce::File& file);
       // Switches an SF2 slot to another preset of the same file, built in
       // the background from its samples; the spec names it at once.
-      void selectSf2Preset(int slot, int preset_index);
+      // Returns the switch's request, or 0 when nothing started.
+      uint64_t selectSf2Preset(int slot, int preset_index);
       // Parses the SFZ text again (after editing), reusing decoded audio.
       void reload(int slot);
       // Sets one of the instrument's controls and rebuilds its regions in the
@@ -164,7 +172,7 @@ namespace multisample {
       };
 
       void handleAsyncUpdate() override;
-      void start(Job job);
+      uint64_t start(Job job);
       void run(Job job);
       void finish(int slot, uint64_t request, std::shared_ptr<const LoadResult> result, const std::string& notice,
                   const juce::File& loaded_file, const SfzParser::Options& options, bool from_cache,
