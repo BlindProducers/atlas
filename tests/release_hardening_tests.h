@@ -6,6 +6,7 @@
 
 #include "load_save.h"
 #include "../src/common/multisample/decentsampler_parser.h"
+#include "preset_preview.h"
 #include "json_scan.h"
 #include "wave_line_source.h"
 #include "wavetable_group.h"
@@ -780,9 +781,105 @@ namespace {
       opens(wav_format, wav(2, chunk, 0x7ffffff0));
       opens(wav_format, wav(2, chunk, 0xffff0));
     }
+    // A list that claims more than the file holds, cut off after its type.
+    for (const char* list : { "adtl", "INFO" }) {
+      MemoryBlock cut = wav(2);
+      cut.setSize(36, false);   // RIFF, WAVE and fmt, no data
+      MemoryOutputStream out(cut, true);
+      out.write("LIST", 4);
+      out.writeInt(100);
+      out.write(list, 4);
+      out.flush();
+      opens(wav_format, out.getMemoryBlock());
+    }
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     expect(seconds < 1.0, "WAV metadata chunks claiming more than the file holds open in moments (" +
                               std::to_string(seconds) + " s)");
+  }
+
+  // The preview's MIDI reader: times across a tempo change, a real-sized
+  // file with a dense tempo map, and a hostile one of two million events at
+  // one moment (JUCE's reader reorders those in quadratic time).
+  void testPreviewMidiReadsInLinearTime() {
+    auto variable = [](std::string& out, uint32 value) {
+      char bytes[4];
+      int count = 0;
+      do {
+        bytes[count++] = static_cast<char>(value & 0x7f);
+        value >>= 7;
+      } while (value != 0);
+      while (count > 1)
+        out += static_cast<char>(bytes[--count] | 0x80);
+      out += bytes[0];
+    };
+    auto bigEndian = [](std::string& out, uint32 value, int count) {
+      for (int i = count - 1; i >= 0; --i)
+        out += static_cast<char>((value >> (8 * i)) & 0xff);
+    };
+    auto midiFile = [&](const std::vector<std::string>& tracks) {
+      std::string file = "MThd";
+      bigEndian(file, 6, 4);
+      bigEndian(file, 1, 2);
+      bigEndian(file, static_cast<uint32>(tracks.size()), 2);
+      bigEndian(file, 480, 2);
+      for (const std::string& track : tracks) {
+        file += "MTrk";
+        bigEndian(file, static_cast<uint32>(track.size()), 4);
+        file += track;
+      }
+      return file;
+    };
+    auto tempo = [&](std::string& track, uint32 delta, uint32 microseconds) {
+      variable(track, delta);
+      track += "\xff\x51\x03";
+      bigEndian(track, microseconds, 3);
+    };
+    auto note = [&](std::string& track, uint32 delta, uint8 velocity) {
+      variable(track, delta);
+      track += '\x90';
+      track += '\x3c';
+      track += static_cast<char>(velocity);
+    };
+    using atlas::preview::readMidiFileContents;
+
+    // A second a beat, then half a second from beat 1: notes at beats 1 and 2.
+    std::string tempos, notes;
+    tempo(tempos, 0, 1000000);
+    tempo(tempos, 480, 500000);
+    note(notes, 480, 100);
+    note(notes, 480, 0);
+    atlas::preview::MidiFileContents contents;
+    const std::string small = midiFile({ tempos, notes });
+    expect(readMidiFileContents(small.data(), small.size(), 60.0, 1.0, contents) &&
+               contents.messages.size() == 2 && std::abs(contents.messages[0].getTimeStamp() - 1.0) < 1.0e-9 &&
+               std::abs(contents.messages[1].getTimeStamp() - 1.5) < 1.0e-9 && contents.seconds_per_quarter == 1.0,
+           "preview MIDI times follow the tempo map");
+
+    std::string dense_tempos, dense_notes;
+    for (int i = 0; i < 11500; ++i)
+      tempo(dense_tempos, i == 0 ? 0 : 5, 500000);
+    for (int i = 0; i < 50000; ++i) {
+      note(dense_notes, 1, 100);
+      note(dense_notes, 0, 0);
+    }
+    const std::string dense = midiFile({ dense_tempos, dense_notes });
+    auto start = std::chrono::steady_clock::now();
+    const bool dense_read = readMidiFileContents(dense.data(), dense.size(), 60.0, 1.0, contents);
+    double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    expect(dense_read && contents.messages.size() == 100000 && !contents.cut && seconds < 0.5,
+           "a MIDI file of 100,000 notes and 11,500 tempos reads in moments (" + std::to_string(seconds) + " s)");
+
+    std::string hostile("\x00\x90\x3c\x64", 4);
+    for (int i = 1; i < 1000000; ++i)
+      hostile += std::string("\x00\x3c\x64", 3);
+    for (int i = 0; i < 1000000; ++i)
+      hostile += std::string("\x00\x3c\x00", 3);
+    const std::string flood = midiFile({ hostile });
+    start = std::chrono::steady_clock::now();
+    const bool flood_read = readMidiFileContents(flood.data(), flood.size(), 60.0, 1.0, contents);
+    seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    expect(flood_read && contents.messages.size() == 1000000 && seconds < 1.0,
+           "two million MIDI events at one moment read in moments (" + std::to_string(seconds) + " s)");
   }
 
   int runReleaseHardeningTests() {
@@ -802,6 +899,7 @@ namespace {
     testUntrustedXmlIsParsedWithinLimits();
     testDecentSamplerParseStopsPromptly();
     testCraftedAudioHeadersAreRefused();
+    testPreviewMidiReadsInLinearTime();
     if (failures == 0)
       std::cout << "Atlas release hardening tests passed\n";
     return failures == 0 ? 0 : 1;

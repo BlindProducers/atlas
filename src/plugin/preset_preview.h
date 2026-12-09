@@ -5,6 +5,7 @@
 
 #include <functional>
 #include <memory>
+#include <vector>
 
 class SynthPlugin;
 
@@ -23,6 +24,22 @@ namespace atlas::preview {
   // in the order of their names.
   juce::File atlasMidiFolder();
   juce::Array<juce::File> atlasMidiFiles(const juce::File& folder = atlasMidiFolder());
+
+  // The channel messages of a Standard MIDI File, timed in seconds by its
+  // tempo map (120 BPM before its first tempo) and in time order, with note
+  // ons after the other messages of the same moment. A file timed in ticks
+  // with no tempo has its times multiplied by `scale_without_tempo`. Only
+  // messages before `max_seconds` after the first note on are kept, and
+  // `cut` says later ones were left out; past a million, the rest of a track
+  // is. Linear in the file's size, whatever it holds: the file is the
+  // user's. False when it is not a MIDI file.
+  struct MidiFileContents {
+    std::vector<juce::MidiMessage> messages;
+    double seconds_per_quarter = 0.0;   // the first tempo's; 0 without one
+    bool cut = false;
+  };
+  bool readMidiFileContents(const void* data, size_t size, double max_seconds, double scale_without_tempo,
+                            MidiFileContents& contents);
 
   class Renderer {
     public:

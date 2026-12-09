@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <limits>
 #include <set>
 #include <utility>
 #include <vector>
@@ -31,7 +33,7 @@ namespace {
   // The range of the patch's tempo control.
   constexpr double kMinBpm = 20.0;
   constexpr double kMaxBpm = 300.0;
-  // The tempo JUCE reads a MIDI file without one at.
+  // The tempo a MIDI file without one is read at.
   constexpr double kMidiFileBpm = 120.0;
 
   int samplesFor(double seconds) {
@@ -107,6 +109,195 @@ std::unique_ptr<Renderer> Renderer::create(const juce::File& preset, const juce:
 
 Renderer::~Renderer() = default;
 
+namespace {
+  // A variable-length quantity at `pos`, at most four bytes.
+  bool readVariableLength(const uint8_t* data, size_t end, size_t& pos, uint32_t& value) {
+    value = 0;
+    for (int i = 0; i < 4; ++i) {
+      if (pos >= end)
+        return false;
+      const uint8_t byte = data[pos++];
+      value = (value << 7) | (byte & 0x7f);
+      if ((byte & 0x80) == 0)
+        return true;
+    }
+    return false;
+  }
+
+  uint32_t bigEndian(const uint8_t* bytes, int count) {
+    uint32_t value = 0;
+    for (int i = 0; i < count; ++i)
+      value = (value << 8) | bytes[i];
+    return value;
+  }
+
+  // Walks one track's events, calling on_channel(tick, status, data1, data2,
+  // count) and on_tempo(tick, microseconds per quarter); either returns false
+  // to stop. Stops at the track's end or at bytes that are not MIDI.
+  template <typename Channel, typename Tempo>
+  void walkTrack(const uint8_t* data, size_t pos, size_t end, Channel&& on_channel, Tempo&& on_tempo) {
+    uint64_t tick = 0;
+    uint8_t running = 0;
+    while (pos < end) {
+      uint32_t delta = 0;
+      if (!readVariableLength(data, end, pos, delta) || pos >= end)
+        return;
+      tick += delta;
+      uint8_t status = data[pos];
+      if (status & 0x80)
+        ++pos;
+      else if (running != 0)
+        status = running;
+      else
+        return;
+
+      uint32_t length = 0;
+      if (status == 0xff) {
+        if (pos >= end)
+          return;
+        const uint8_t type = data[pos++];
+        if (!readVariableLength(data, end, pos, length) || length > end - pos || type == 0x2f)
+          return;
+        if (type == 0x51 && length >= 3 && !on_tempo(tick, bigEndian(data + pos, 3)))
+          return;
+        pos += length;
+      }
+      else if (status == 0xf0 || status == 0xf7) {
+        if (!readVariableLength(data, end, pos, length) || length > end - pos)
+          return;
+        pos += length;
+      }
+      else if (status > 0xf0) {
+        return;
+      }
+      else {
+        running = status;
+        // Program change and channel pressure carry one data byte.
+        const int count = (status & 0xe0) == 0xc0 ? 1 : 2;
+        if (end - pos < static_cast<size_t>(count))
+          return;
+        if (!on_channel(tick, status, data[pos] & 0x7f, count > 1 ? data[pos + 1] & 0x7f : 0, count))
+          return;
+        pos += static_cast<size_t>(count);
+      }
+    }
+  }
+}
+
+bool readMidiFileContents(const void* bytes, size_t size, double max_seconds, double scale_without_tempo,
+                          MidiFileContents& contents) {
+  // More than any minute of music holds; past it a file is cut.
+  static constexpr size_t kMaxMessages = 1000000;
+  contents = {};
+  const auto* data = static_cast<const uint8_t*>(bytes);
+  // An RMID file wraps the MIDI file in a RIFF chunk.
+  if (size >= 24 && std::memcmp(data, "RIFF", 4) == 0 && std::memcmp(data + 8, "RMID", 4) == 0) {
+    data += 20;
+    size -= 20;
+  }
+  if (size < 14 || std::memcmp(data, "MThd", 4) != 0 || bigEndian(data + 4, 4) < 6)
+    return false;
+  const uint32_t division = bigEndian(data + 12, 2);
+  std::vector<std::pair<size_t, size_t>> tracks;
+  for (size_t pos = 8 + static_cast<size_t>(bigEndian(data + 4, 4)); pos <= size && size - pos >= 8;) {
+    const size_t length = bigEndian(data + pos + 4, 4);
+    const size_t body = pos + 8;
+    if (std::memcmp(data + pos, "MTrk", 4) == 0)
+      tracks.emplace_back(body, body + std::min(length, size - body));
+    if (length > size - body)
+      break;
+    pos = body + length;
+  }
+
+  // The tempo map and the first note, in ticks.
+  struct Tempo {
+    uint64_t tick;
+    uint32_t microseconds;
+  };
+  std::vector<Tempo> tempos;
+  uint64_t first_note = std::numeric_limits<uint64_t>::max();
+  for (const auto& [begin, end] : tracks) {
+    walkTrack(data, begin, end,
+              [&](uint64_t tick, uint8_t status, uint8_t, uint8_t velocity, int) {
+                if ((status & 0xf0) == 0x90 && velocity > 0)
+                  first_note = std::min(first_note, tick);
+                return true;
+              },
+              [&](uint64_t tick, uint32_t microseconds) {
+                tempos.push_back({ tick, microseconds });
+                return true;
+              });
+  }
+  std::stable_sort(tempos.begin(), tempos.end(), [](const Tempo& a, const Tempo& b) { return a.tick < b.tick; });
+
+  // Each stretch of the tempo map: where it starts, in ticks and seconds,
+  // and how long a tick lasts in it. Frame-timed files have one.
+  struct Stretch {
+    uint64_t tick;
+    double seconds;
+    double tick_seconds;
+  };
+  std::vector<Stretch> stretches;
+  double scale = 1.0;
+  if (division & 0x8000) {
+    const int frames_per_second = 256 - static_cast<int>(division >> 8);
+    const int ticks_per_frame = static_cast<int>(division & 0xff);
+    if (frames_per_second <= 0 || ticks_per_frame == 0)
+      return false;
+    stretches.push_back({ 0, 0.0, 1.0 / (frames_per_second * ticks_per_frame) });
+  }
+  else {
+    if (division == 0)
+      return false;
+    stretches.push_back({ 0, 0.0, 0.5 / division });
+    for (const Tempo& tempo : tempos) {
+      const Stretch& last = stretches.back();
+      stretches.push_back({ tempo.tick, last.seconds + static_cast<double>(tempo.tick - last.tick) * last.tick_seconds,
+                            tempo.microseconds / 1.0e6 / division });
+    }
+    if (tempos.empty())
+      scale = scale_without_tempo;
+    else
+      contents.seconds_per_quarter = tempos.front().microseconds / 1.0e6;
+  }
+  // Ticks only grow within a track, so each track walks the map forwards once.
+  auto secondsAt = [&](uint64_t tick, size_t& index) {
+    while (index + 1 < stretches.size() && stretches[index + 1].tick <= tick)
+      ++index;
+    const Stretch& stretch = stretches[index];
+    return (stretch.seconds + static_cast<double>(tick - stretch.tick) * stretch.tick_seconds) * scale;
+  };
+
+  size_t first_index = 0;
+  const double end_seconds = first_note == std::numeric_limits<uint64_t>::max()
+                                 ? max_seconds
+                                 : secondsAt(first_note, first_index) + max_seconds;
+  for (const auto& [begin, end] : tracks) {
+    size_t index = 0;
+    walkTrack(data, begin, end,
+              [&](uint64_t tick, uint8_t status, uint8_t data1, uint8_t data2, int count) {
+                const double seconds = secondsAt(tick, index);
+                if (seconds >= end_seconds) {
+                  contents.cut = true;
+                  return false;
+                }
+                if (contents.messages.size() >= kMaxMessages)
+                  return false;
+                contents.messages.push_back(count > 1 ? juce::MidiMessage(status, data1, data2, seconds)
+                                                      : juce::MidiMessage(status, data1, seconds));
+                return true;
+              },
+              [](uint64_t, uint32_t) { return true; });
+  }
+  std::stable_sort(contents.messages.begin(), contents.messages.end(),
+                   [](const juce::MidiMessage& a, const juce::MidiMessage& b) {
+                     if (a.getTimeStamp() != b.getTimeStamp())
+                       return a.getTimeStamp() < b.getTimeStamp();
+                     return !a.isNoteOn() && b.isNoteOn();
+                   });
+  return true;
+}
+
 // The notes and controllers of `file`, from its first note on and for at most
 // kMaxMidiSeconds, each note still on at the end ended there.
 juce::String Renderer::readMidiFile(const juce::File& file, int transpose, double patch_bpm, double& bpm) {
@@ -117,57 +308,28 @@ juce::String Renderer::readMidiFile(const juce::File& file, int transpose, doubl
   std::string bytes;
   if (!LoadSave::readFileBytes(file, kMaxMidiFileBytes, bytes))
     return "Unable to read " + name;
-  juce::MemoryInputStream input(bytes.data(), bytes.size(), false);
-  // Notes are paired below, so JUCE doesn't pair them (quadratic for repeated
-  // note-ons). Timing every event looks through the tempo changes before it:
-  // both counts are capped far above what a minute of music holds.
-  static constexpr int kMaxMidiEvents = 200000;
-  static constexpr int kMaxTempoEvents = 1000;
-  juce::MidiFile midi;
-  if (!midi.readFrom(input, false))
+  // A file without a tempo, as Atlas's own are, plays at the patch's: its
+  // times, which a file reader gives at 120 BPM, stretch to it. One timed in
+  // SMPTE frames has no tempo to follow.
+  MidiFileContents contents;
+  if (!readMidiFileContents(bytes.data(), bytes.size(), kMaxMidiSeconds, kMidiFileBpm / patch_bpm, contents))
     return name + " is not a MIDI file";
-  int num_events = 0;
-  int num_tempo_events = 0;
-  for (int track = 0; track < midi.getNumTracks(); ++track) {
-    for (const auto* event : *midi.getTrack(track)) {
-      ++num_events;
-      if (event->message.isTempoMetaEvent() || event->message.isTimeSignatureMetaEvent())
-        ++num_tempo_events;
-    }
-  }
-  if (num_events > kMaxMidiEvents || num_tempo_events > kMaxTempoEvents)
-    return name + " has too many events";
-  midi.convertTimestampTicksToSeconds();
-  juce::MidiMessageSequence tempos;
-  midi.findAllTempoEvents(tempos);
-
-  // A file without a tempo, as Atlas's own are, plays at the patch's, which
-  // JUCE timed at 120 BPM; one timed in SMPTE frames has no tempo to follow.
-  const double seconds_per_quarter =
-      tempos.getNumEvents() > 0 ? tempos.getEventPointer(0)->message.getTempoSecondsPerQuarterNote() : 0.0;
-  bpm = seconds_per_quarter > 0.0 ? 60.0 / seconds_per_quarter : patch_bpm;
-  const double stretch = tempos.getNumEvents() == 0 && midi.getTimeFormat() > 0 ? kMidiFileBpm / patch_bpm : 1.0;
+  bytes = {};
+  bpm = contents.seconds_per_quarter > 0.0 ? 60.0 / contents.seconds_per_quarter : patch_bpm;
 
   std::vector<juce::MidiMessage> messages;
-  for (int track = 0; track < midi.getNumTracks(); ++track) {
-    for (const auto* event : *midi.getTrack(track)) {
-      juce::MidiMessage message = event->message;
-      if (message.isNoteOnOrOff() || message.isAftertouch()) {
-        const int note = message.getNoteNumber() + transpose;
-        if (!juce::isPositiveAndBelow(note, 128))
-          continue;
-        message.setNoteNumber(note);
-      }
-      else if (!message.isController() && !message.isPitchWheel() && !message.isChannelPressure()) {
+  for (juce::MidiMessage message : contents.messages) {
+    if (message.isNoteOnOrOff() || message.isAftertouch()) {
+      const int note = message.getNoteNumber() + transpose;
+      if (!juce::isPositiveAndBelow(note, 128))
         continue;
-      }
-      message.setTimeStamp(message.getTimeStamp() * stretch);
-      messages.push_back(message);
+      message.setNoteNumber(note);
     }
+    else if (!message.isController() && !message.isPitchWheel() && !message.isChannelPressure()) {
+      continue;
+    }
+    messages.push_back(message);
   }
-  std::stable_sort(messages.begin(), messages.end(), [](const juce::MidiMessage& a, const juce::MidiMessage& b) {
-    return a.getTimeStamp() < b.getTimeStamp();
-  });
   const auto first_note = std::find_if(messages.begin(), messages.end(),
                                        [](const juce::MidiMessage& message) { return message.isNoteOn(); });
   if (first_note == messages.end())
@@ -196,6 +358,8 @@ juce::String Renderer::readMidiFile(const juce::File& file, int transpose, doubl
     events_.addEvent(message);
     seconds_ = std::max(seconds_, at);
   }
+  if (contents.cut)
+    seconds_ = kMaxMidiSeconds;
   for (const auto& [channel, note] : sounding)
     events_.addEvent(juce::MidiMessage::noteOff(channel, note).withTimeStamp(seconds_));
   for (int channel : sustained)
