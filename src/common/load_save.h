@@ -111,8 +111,8 @@ class LoadSave {
     static bool jsonToState(SynthBase* synth, std::map<std::string, String>& save_info, json state);
 
     // json::parse(text, nullptr, allow_exceptions), refusing text nested too
-    // deeply (json_scan.h) as it refuses invalid text: a json::parse_error
-    // with exceptions, a discarded value without.
+    // deeply or holding too many values (json_scan.h) as it refuses invalid
+    // text: a json::parse_error with exceptions, a discarded value without.
     static json parseJsonText(const std::string& text, bool allow_exceptions = false);
 
     // Reads a JSON file of at most max_bytes and parses it with parseJsonText.

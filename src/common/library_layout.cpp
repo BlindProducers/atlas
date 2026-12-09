@@ -1939,6 +1939,10 @@ bool adoptContainerPreset(const juce::File& preset, const juce::File& data_direc
   catch (const json::exception&) {
     data = json();
   }
+  catch (const std::bad_alloc&) {
+    // Too large for the memory left, which on Windows fails rather than swaps.
+    data = json();
+  }
   if (data.is_discarded() || !data.is_object() || !data.count("settings") || !data["settings"].is_object()) {
     error = "The preset is not valid.";
     return false;

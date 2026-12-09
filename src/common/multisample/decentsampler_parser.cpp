@@ -209,7 +209,11 @@ namespace multisample {
             return std::move(result_);
           }
 
-          juce::XmlDocument document(juce::String::fromUTF8(contents.c_str()));
+          // Decoded as a text file is: a byte order mark is skipped, UTF-16
+          // read by its mark, and bytes that are not UTF-8 read as Windows-1252.
+          juce::XmlDocument document(
+              juce::MemoryInputStream(contents.data(), contents.size(), false).readEntireStreamAsString());
+          contents = {};
           document.setParseLimits(kMaxXmlDepth, kMaxXmlElements, kMaxXmlAttributes);
           std::unique_ptr<juce::XmlElement> root = document.getDocumentElement();
           if (root == nullptr) {
@@ -563,8 +567,10 @@ namespace multisample {
         static std::string translate(const Attributes& binding, double input, double minimum, double maximum) {
           const std::string mode = find(binding, "translation") ? lower(*find(binding, "translation")) : "linear";
           if (mode == "fixed_value") {
+            // Every binding target is a number or a keyword, read from its
+            // first kMaxNumberLength characters: the rest is never copied.
             const std::string* value = find(binding, "translationvalue");
-            return value ? *value : numberText(input);
+            return value ? value->substr(0, kMaxNumberLength) : numberText(input);
           }
           const double factor = find(binding, "factor") ? toNumber(*find(binding, "factor")) : 1.0;
           double value = input * factor;
@@ -654,6 +660,8 @@ namespace multisample {
             if (!spend(tags.size() * (groups_list_.size() + group_tag_count_)))
               return;
             for (Group& group : groups_list_) {
+              if (stopped())
+                return;
               for (const std::string& tag : tags) {
                 if (std::find(group.tags.begin(), group.tags.end(), tag) != group.tags.end()) {
                   group.overrides[attribute] = value;

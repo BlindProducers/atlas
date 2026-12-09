@@ -1,0 +1,124 @@
+diff --git a/modules/juce_audio_formats/codecs/juce_AiffAudioFormat.cpp b/modules/juce_audio_formats/codecs/juce_AiffAudioFormat.cpp
+index 38ac383..3c12147 100644
+--- a/modules/juce_audio_formats/codecs/juce_AiffAudioFormat.cpp
++++ b/modules/juce_audio_formats/codecs/juce_AiffAudioFormat.cpp
+@@ -440,9 +440,9 @@ public:
+                     {
+                         hasGotType = true;
+ 
+-                        numChannels = (unsigned int) input->readShortBigEndian();
++                        numChannels = (unsigned int) (uint16) input->readShortBigEndian();
+                         lengthInSamples = input->readIntBigEndian();
+-                        bitsPerSample = (unsigned int) input->readShortBigEndian();
++                        bitsPerSample = (unsigned int) (uint16) input->readShortBigEndian();
+                         bytesPerFrame = (int) ((numChannels * bitsPerSample) >> 3);
+ 
+                         unsigned char sampleRateBytes[10];
+@@ -599,6 +599,13 @@ public:
+             char tempBuffer [tempBufSize];
+ 
+             const int numThisTime = jmin (tempBufSize / bytesPerFrame, numSamples);
++
++            // Atlas: createReaderFor refuses a frame larger than the buffer, so
++            // every pass reads at least one; this keeps a bad header from
++            // looping for ever.
++            if (numThisTime <= 0)
++                return false;
++
+             const int bytesRead = input->read (tempBuffer, numThisTime * bytesPerFrame);
+ 
+             if (bytesRead < numThisTime * bytesPerFrame)
+@@ -986,11 +993,21 @@ bool AiffAudioFormat::canHandleFile (const File& f)
+ }
+ #endif
+ 
++// Atlas: header values come from the file. More channels than any real file
++// would let a caller size buffers from a count it can't hold, and a frame
++// larger than the read buffer would never advance readSamples.
++static bool aiffLayoutIsReadable (const AudioFormatReader& reader, int bytesPerFrame)
++{
++    return reader.numChannels > 0 && reader.numChannels <= 64
++        && bytesPerFrame > 0 && bytesPerFrame <= 480 * 3 * 4
++        && reader.bitsPerSample > 0 && reader.bitsPerSample <= 32;
++}
++
+ AudioFormatReader* AiffAudioFormat::createReaderFor (InputStream* sourceStream, bool deleteStreamIfOpeningFails)
+ {
+     std::unique_ptr<AiffAudioFormatReader> w (new AiffAudioFormatReader (sourceStream));
+ 
+-    if (w->sampleRate > 0 && w->numChannels > 0)
++    if (w->sampleRate > 0 && aiffLayoutIsReadable (*w, w->bytesPerFrame))
+         return w.release();
+ 
+     if (! deleteStreamIfOpeningFails)
+@@ -1010,7 +1027,7 @@ MemoryMappedAudioFormatReader* AiffAudioFormat::createMemoryMappedReader (FileIn
+     {
+         AiffAudioFormatReader reader (fin);
+ 
+-        if (reader.lengthInSamples > 0)
++        if (reader.lengthInSamples > 0 && aiffLayoutIsReadable (reader, reader.bytesPerFrame))
+             return new MemoryMappedAiffReader (fin->getFile(), reader);
+     }
+ 
+diff --git a/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp b/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp
+index ce472b5..0e7c166 100644
+--- a/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp
++++ b/modules/juce_audio_formats/codecs/juce_WavAudioFormat.cpp
+@@ -1264,7 +1264,7 @@ public:
+                 {
+                     // read the format chunk
+                     auto format = (unsigned short) input->readShort();
+-                    numChannels = (unsigned int) input->readShort();
++                    numChannels = (unsigned int) (uint16) input->readShort();
+                     const auto intSampleRate = (uint32_t) input->readInt();
+                     sampleRate = intSampleRate;
+                     auto bytesPerSec = (uint32_t) input->readInt();
+@@ -1496,6 +1496,13 @@ public:
+             char tempBuffer[tempBufSize];
+ 
+             auto numThisTime = jmin (tempBufSize / bytesPerFrame, numSamples);
++
++            // Atlas: createReaderFor refuses a frame larger than the buffer, so
++            // every pass reads at least one; this keeps a bad header from
++            // looping for ever.
++            if (numThisTime <= 0)
++                return false;
++
+             auto bytesRead = input->read (tempBuffer, numThisTime * bytesPerFrame);
+ 
+             if (bytesRead < numThisTime * bytesPerFrame)
+@@ -1984,6 +1991,16 @@ bool WavAudioFormat::isChannelLayoutSupported (const AudioChannelSet& channelSet
+     return true;
+ }
+ 
++// Atlas: header values come from the file. More channels than any real file
++// would let a caller size buffers from a count it can't hold, and a frame
++// larger than the read buffer would never advance readSamples.
++static bool wavLayoutIsReadable (const AudioFormatReader& reader, int bytesPerFrame)
++{
++    return reader.numChannels > 0 && reader.numChannels <= 64
++        && bytesPerFrame > 0 && bytesPerFrame <= 480 * 3 * 4
++        && reader.bitsPerSample <= 32;
++}
++
+ AudioFormatReader* WavAudioFormat::createReaderFor (InputStream* sourceStream, bool deleteStreamIfOpeningFails)
+ {
+     std::unique_ptr<WavAudioFormatReader> r (new WavAudioFormatReader (sourceStream));
+@@ -1996,7 +2013,7 @@ AudioFormatReader* WavAudioFormat::createReaderFor (InputStream* sourceStream, b
+     }
+    #endif
+ 
+-    if (r->sampleRate > 0 && r->numChannels > 0 && r->bytesPerFrame > 0 && r->bitsPerSample <= 32)
++    if (r->sampleRate > 0 && wavLayoutIsReadable (*r, r->bytesPerFrame))
+         return r.release();
+ 
+     if (! deleteStreamIfOpeningFails)
+@@ -2016,7 +2033,7 @@ MemoryMappedAudioFormatReader* WavAudioFormat::createMemoryMappedReader (FileInp
+     {
+         WavAudioFormatReader reader (fin);
+ 
+-        if (reader.lengthInSamples > 0)
++        if (reader.lengthInSamples > 0 && wavLayoutIsReadable (reader, reader.bytesPerFrame))
+             return new MemoryMappedWavReader (fin->getFile(), reader);
+     }
+ 

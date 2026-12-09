@@ -670,7 +670,99 @@ namespace {
     options.cancelled = [] { return true; };
     expect(DecentSamplerParser::parseText(text, preset, options).error == vital::multisample::kCancelledError,
            "a cancelled DecentSampler parse stops");
+
+    // A fixed binding value of a megabyte, set on 20,000 groups by their tag.
+    std::string bound = "<DecentSampler><ui><tab><labeled-knob value=\"1\"><binding level=\"group\" "
+                        "parameter=\"ENV_ATTACK\" translation=\"fixed_value\" tags=\"t\" translationValue=\"" +
+                        std::string(1 << 20, '1') + "\"/></labeled-knob></tab></ui><groups>";
+    for (int i = 0; i < 20000; ++i)
+      bound += "<group tags=\"t\"><sample path=\"a.wav\"/></group>";
+    bound += "</groups></DecentSampler>";
+    const auto bound_start = std::chrono::steady_clock::now();
+    const auto bound_parsed = DecentSamplerParser::parseText(bound, preset);
+    const double bound_seconds =
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - bound_start).count();
+    expect(bound_seconds < 3.0, "a long binding value set on many groups parses in moments (" +
+                                    std::to_string(bound_seconds) + " s, '" + bound_parsed.error + "')");
+
+    // Presets saved by other editors: a UTF-8 byte order mark, UTF-16, and
+    // Windows-1252 for a sample named with an accent.
+    const File accented = folder.getChildFile(String::fromUTF8("Caf\xc3\xa9.wav"));
+    accented.create();
+    const std::string body = "<DecentSampler><groups><group><sample path=\"Caf\xe9.wav\"/></group></groups>"
+                             "</DecentSampler>";
+    auto playsAccented = [&](const std::string& bytes) {
+      const File file = folder.getChildFile("Encoded.dspreset");
+      file.replaceWithData(bytes.data(), bytes.size());
+      const auto result = DecentSamplerParser::parse(file);
+      return result.error.empty() && result.samples.size() == 1 && result.samples[0].file == accented;
+    };
+    const String text_of_body = String::fromUTF8("<DecentSampler><groups><group><sample path=\"Caf\xc3\xa9.wav\"/>"
+                                                 "</group></groups></DecentSampler>");
+    std::string utf16 = "\xff\xfe";
+    for (auto c = text_of_body.getCharPointer(); !c.isEmpty(); ++c) {
+      utf16 += static_cast<char>(*c & 0xff);
+      utf16 += static_cast<char>((*c >> 8) & 0xff);
+    }
+    expect(playsAccented("\xef\xbb\xbf" + text_of_body.toStdString()) && playsAccented(utf16) &&
+               playsAccented(body),
+           "DecentSampler presets with a byte order mark, in UTF-16 or in Windows-1252 load");
     folder.deleteRecursively();
+  }
+
+  // WAV and AIFF headers with more channels than any real file: a frame
+  // larger than JUCE's read buffer looped for ever, and a count of 0x8000 or
+  // more read as a negative one. Readers are refused; a real file still opens.
+  void testCraftedAudioHeadersAreRefused() {
+    auto wav = [](uint16 channels) {
+      MemoryOutputStream out;
+      const uint16 block = static_cast<uint16>(channels * 2u);
+      out.write("RIFF", 4);
+      out.writeInt(36 + 8000);
+      out.write("WAVEfmt ", 8);
+      out.writeInt(16);
+      out.writeShort(1);
+      out.writeShort(static_cast<short>(channels));
+      out.writeInt(44100);
+      out.writeInt(static_cast<int>(44100u * block));
+      out.writeShort(static_cast<short>(block));
+      out.writeShort(16);
+      out.write("data", 4);
+      out.writeInt(8000);
+      for (int i = 0; i < 8000; ++i)
+        out.writeByte(0);
+      return out.getMemoryBlock();
+    };
+    auto aiff = [](uint16 channels) {
+      MemoryOutputStream out;
+      out.write("FORM", 4);
+      out.writeIntBigEndian(4 + 26 + 16 + 8000);
+      out.write("AIFFCOMM", 8);
+      out.writeIntBigEndian(18);
+      out.writeShortBigEndian(static_cast<short>(channels));
+      out.writeIntBigEndian(1);
+      out.writeShortBigEndian(16);
+      const uint8 rate[10] = { 0x40, 0x0e, 0xac, 0x44, 0, 0, 0, 0, 0, 0 };  // 44100 Hz
+      out.write(rate, 10);
+      out.write("SSND", 4);
+      out.writeIntBigEndian(8 + 8000);
+      out.writeIntBigEndian(0);
+      out.writeIntBigEndian(0);
+      for (int i = 0; i < 8000; ++i)
+        out.writeByte(0);
+      return out.getMemoryBlock();
+    };
+    auto opens = [](AudioFormat& format, const MemoryBlock& bytes) {
+      std::unique_ptr<AudioFormatReader> reader(
+          format.createReaderFor(new MemoryInputStream(bytes, true), true));
+      return reader != nullptr;
+    };
+    WavAudioFormat wav_format;
+    AiffAudioFormat aiff_format;
+    expect(opens(wav_format, wav(2)) && opens(aiff_format, aiff(2)), "a stereo WAV and AIFF open");
+    expect(!opens(wav_format, wav(3000)) && !opens(wav_format, wav(0xffff)) && !opens(wav_format, wav(65)) &&
+               !opens(aiff_format, aiff(3000)) && !opens(aiff_format, aiff(0xffff)),
+           "WAV and AIFF headers with more than 64 channels are refused");
   }
 
   int runReleaseHardeningTests() {
@@ -689,6 +781,7 @@ namespace {
     testDamagedWavetablesAreRefused();
     testUntrustedXmlIsParsedWithinLimits();
     testDecentSamplerParseStopsPromptly();
+    testCraftedAudioHeadersAreRefused();
     if (failures == 0)
       std::cout << "Atlas release hardening tests passed\n";
     return failures == 0 ? 0 : 1;

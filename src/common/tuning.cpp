@@ -17,6 +17,7 @@
 #include "tuning.h"
 
 #include "utils.h"
+#include "load_save.h"
 
 #include <algorithm>
 
@@ -204,9 +205,21 @@ void Tuning::loadScalaFile(const StringArray& scala_lines) {
   default_ = false;
 }
 
+namespace {
+  // A tuning file's lines. The file is the user's choice: only a regular file
+  // of at most a megabyte is read, which no real scale or map comes near.
+  StringArray readTuningLines(const File& file) {
+    static constexpr int64 kMaxTuningFileBytes = 1 << 20;
+    StringArray lines;
+    std::string bytes;
+    if (LoadSave::readFileBytes(file, kMaxTuningFileBytes, bytes))
+      lines.addLines(MemoryInputStream(bytes.data(), bytes.size(), false).readEntireStreamAsString());
+    return lines;
+  }
+}
+
 void Tuning::loadScalaFile(File scala_file) {
-  StringArray lines;
-  scala_file.readLines(lines);
+  StringArray lines = readTuningLines(scala_file);
   loadScalaFile(lines);
   tuning_name_ = scala_file.getFileNameWithoutExtension().toStdString();
 }
@@ -214,8 +227,7 @@ void Tuning::loadScalaFile(File scala_file) {
 void Tuning::loadKeyboardMapFile(File kbm_file) {
   static constexpr int kHeaderSize = 7;
 
-  StringArray lines;
-  kbm_file.readLines(lines);
+  StringArray lines = readTuningLines(kbm_file);
 
   float header_data[kHeaderSize];
   memset(header_data, 0, kHeaderSize * sizeof(float));
@@ -258,8 +270,7 @@ void Tuning::loadTunFile(File tun_file) {
   keyboard_mapping_.clear();
 
   TunReadingState state = kScanningForSection;
-  StringArray lines;
-  tun_file.readLines(lines);
+  StringArray lines = readTuningLines(tun_file);
 
   int last_read_note = 0;
   float base_frequency = vital::kMidi0Frequency;

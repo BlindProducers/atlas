@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "preset_preview.h"
+#include "load_save.h"
 #include "synth_plugin.h"
 #include "tape_noise_library.h"
 
@@ -109,10 +110,14 @@ Renderer::~Renderer() = default;
 // The notes and controllers of `file`, from its first note on and for at most
 // kMaxMidiSeconds, each note still on at the end ended there.
 juce::String Renderer::readMidiFile(const juce::File& file, int transpose, double patch_bpm, double& bpm) {
+  // The user's choice, read on the message thread: only a regular file, and
+  // far more than a preview's minute of notes needs.
+  static constexpr juce::int64 kMaxMidiFileBytes = 8 << 20;
   const juce::String name = file.getFileName();
-  juce::FileInputStream input(file);
-  if (!input.openedOk())
+  std::string bytes;
+  if (!LoadSave::readFileBytes(file, kMaxMidiFileBytes, bytes))
     return "Unable to read " + name;
+  juce::MemoryInputStream input(bytes.data(), bytes.size(), false);
   juce::MidiFile midi;
   if (!midi.readFrom(input))
     return name + " is not a MIDI file";

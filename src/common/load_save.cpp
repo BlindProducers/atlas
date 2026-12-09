@@ -964,7 +964,13 @@ void LoadSave::loadWavetables(SynthBase* synth, const json& wavetables) {
       wavetable_creator->jsonToState(wavetable, false);
       synth->renderWavetable(i);
     }
-    catch (const json::exception&) { }
+    catch (const json::exception& error) {
+      // The slot plays the default table, not whatever it held before.
+      wavetable_creator->clear();
+      wavetable_creator->loadDefaultCreator();
+      synth->renderWavetable(i);
+      writeErrorLog("Oscillator " + String(i + 1) + "'s wavetable did not load: " + error.what());
+    }
     i++;
   }
 }
@@ -1911,8 +1917,11 @@ bool LoadSave::jsonToState(SynthBase* synth, std::map<std::string, String>& save
 }
 
 namespace {
-  // Preset metadata reads work on plain and container presets alike.
+  // Preset metadata reads work on plain and container presets alike, from
+  // regular files only: a pipe named like a preset would block the open.
   std::unique_ptr<InputStream> openPresetStream(const File& file) {
+    if (!LoadSave::isRegularFile(file))
+      return nullptr;
     if (vital::multisample::container::isContainer(file)) {
       std::string text;
       if (!vital::multisample::container::readPresetText(file, text, 65536))
@@ -1925,17 +1934,22 @@ namespace {
     return stream;
   }
 
-  std::string loadPresetText(const File& file) {
+  // The whole text of a preset whose metadata its first bytes don't give,
+  // which Atlas and Vital never write; none over kMaxContentFileBytes.
+  std::string loadMetadataFallbackText(const File& file) {
+    static constexpr int64 kMaxBytes = LoadSave::kMaxContentFileBytes;
     std::string text;
-    vital::multisample::container::readPresetText(file, text);
+    if (!vital::multisample::container::readPresetText(file, text, kMaxBytes + 1) ||
+        static_cast<int64>(text.size()) > kMaxBytes)
+      return {};
     return text;
   }
 }
 
 json LoadSave::parseJsonText(const std::string& text, bool allow_exceptions) {
-  if (!atlas::json_scan::depthWithinLimit(text)) {
+  if (!atlas::json_scan::withinLimits(text)) {
     if (allow_exceptions)
-      throw json::parse_error::create(101, 0, "JSON nested too deeply");
+      throw json::parse_error::create(101, 0, "JSON nested too deeply or holding too many values");
     return json(json::value_t::discarded);
   }
   return json::parse(text, nullptr, allow_exceptions);
@@ -1953,12 +1967,13 @@ bool LoadSave::readFileBytes(const File& file, int64 max_bytes, std::string& tex
   // One byte past the limit says the file is larger.
   auto nextRead = [&] { return std::min(kChunk, limit + 1 - text.size()); };
 #if JUCE_WINDOWS
-  std::error_code error;
-  if (!std::filesystem::is_regular_file(std::filesystem::path(file.getFullPathName().toWideCharPointer()), error))
+  if (!isRegularFile(file))
     return false;
   FileInputStream stream(file);
   if (!stream.openedOk())
     return false;
+  text.reserve(static_cast<size_t>(std::min<int64>(std::max<int64>(stream.getTotalLength(), 0),
+                                                   static_cast<int64>(limit))) + 1);
   for (;;) {
     const size_t used = text.size();
     const size_t wanted = nextRead();
@@ -2082,7 +2097,7 @@ String LoadSave::getAuthorFromFile(const File& file) {
 
   // The parser rejects text that is not valid UTF-8.
   try {
-    return getAuthor(parseJsonText(loadPresetText(file)));
+    return getAuthor(parseJsonText(loadMetadataFallbackText(file)));
   }
   catch (const json::exception&) {
     return "";
@@ -2162,7 +2177,7 @@ String LoadSave::getPresetStringField(const File& file, const std::string& key) 
   }
 
   try {
-    const json data = parseJsonText(loadPresetText(file));
+    const json data = parseJsonText(loadMetadataFallbackText(file));
     if (data.is_object() && data.count(key) && data[key].is_string())
       return String::fromUTF8(data[key].get_ref<const std::string&>().c_str());
   }

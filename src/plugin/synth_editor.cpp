@@ -1173,6 +1173,24 @@ namespace {
     return "";
   }
 
+  // An audio file's header comes from the file. Atlas reads at most its
+  // first two channels and kMaxLength frames, so a buffer sized from the
+  // header stays small whatever it claims.
+  bool hasReadableLayout(const AudioFormatReader& reader) {
+    static constexpr unsigned int kMaxAudioChannels = 64;
+    return reader.numChannels >= 1 && reader.numChannels <= kMaxAudioChannels && reader.sampleRate > 0.0 &&
+           reader.lengthInSamples > 0;
+  }
+
+  // Reads one or two channels of `reader` into `destination`; the frame count.
+  int readAudioChannels(AudioFormatReader& reader, AudioSampleBuffer& destination) {
+    const int num_samples = static_cast<int>(std::min<int64>(reader.lengthInSamples, vital::Sample::kMaxLength));
+    const int channels = std::min(2, static_cast<int>(reader.numChannels));
+    destination.setSize(channels, num_samples);
+    reader.read(&destination, 0, num_samples, 0, true, channels > 1);
+    return num_samples;
+  }
+
   int loadAudioFile(AudioSampleBuffer& destination, InputStream* audio_stream) {
     AudioFormatManager format_manager;
     format_manager.registerBasicFormats();
@@ -1180,12 +1198,10 @@ namespace {
     audio_stream->setPosition(0);
     std::unique_ptr<AudioFormatReader> format_reader(
         format_manager.createReaderFor(std::unique_ptr<InputStream>(audio_stream)));
-    if (format_reader == nullptr)
+    if (format_reader == nullptr || !hasReadableLayout(*format_reader))
       return 0;
 
-    int num_samples = static_cast<int>(format_reader->lengthInSamples);
-    destination.setSize(format_reader->numChannels, num_samples);
-    format_reader->read(&destination, 0, num_samples, 0, true, true);
+    readAudioChannels(*format_reader, destination);
     return static_cast<int>(format_reader->sampleRate);
   }
 
@@ -14006,8 +14022,9 @@ void SynthEditor::playCommunityPreview(const File& file, const String& name, int
     preview_formats_.registerBasicFormats();
     preview_formats_registered_ = true;
   }
-  std::unique_ptr<AudioFormatReader> reader(preview_formats_.createReaderFor(file));
-  if (reader == nullptr || reader->sampleRate <= 0.0 || reader->lengthInSamples <= 0) {
+  std::unique_ptr<AudioFormatReader> reader(LoadSave::isRegularFile(file) ? preview_formats_.createReaderFor(file)
+                                                                         : nullptr);
+  if (reader == nullptr || !hasReadableLayout(*reader)) {
     preview_file_ = File();
     preview_name_.clear();
     updatePresetManagementControls();
@@ -21658,6 +21675,8 @@ bool SynthEditor::loadWavetableIntoCreator(WavetableCreator& creator, const File
     json data;
 
     if (is_audio_file) {
+      if (!LoadSave::isRegularFile(file))
+        throw std::runtime_error("Unable to open audio file");
       auto input_stream = std::make_unique<FileInputStream>(file);
       if (!input_stream->openedOk())
         throw std::runtime_error("Unable to open audio file");
@@ -23390,6 +23409,8 @@ void SynthEditor::addWavetableLayer(int oscillator, int sourceType) {
 
 namespace {
   bool decodeAudioFile(const File& file, AudioSampleBuffer& buffer, int& sample_rate) {
+    if (!LoadSave::isRegularFile(file))
+      return false;
     auto input_stream = std::make_unique<FileInputStream>(file);
     if (!input_stream->openedOk())
       return false;
@@ -25486,17 +25507,17 @@ void SynthEditor::loadSampleFile(const File& file, int sample_target) {
   try {
     AudioFormatManager format_manager;
     format_manager.registerBasicFormats();
-    std::unique_ptr<AudioFormatReader> format_reader(format_manager.createReaderFor(file));
+    std::unique_ptr<AudioFormatReader> format_reader(LoadSave::isRegularFile(file) ? format_manager.createReaderFor(file)
+                                                                                   : nullptr);
     if (format_reader == nullptr)
       throw std::runtime_error("Unable to decode audio file");
-
-    const int num_samples = static_cast<int>(std::min<int64>(format_reader->lengthInSamples, vital::Sample::kMaxLength));
-    if (num_samples <= 0)
+    if (format_reader->lengthInSamples <= 0)
       throw std::runtime_error("Audio file is empty");
+    if (!hasReadableLayout(*format_reader))
+      throw std::runtime_error("Unable to decode audio file");
 
     AudioSampleBuffer sample_buffer;
-    sample_buffer.setSize(static_cast<int>(format_reader->numChannels), num_samples);
-    format_reader->read(&sample_buffer, 0, num_samples, 0, true, true);
+    const int num_samples = readAudioChannels(*format_reader, sample_buffer);
 
     auto* sample = isPositiveAndBelow(sample_target, vital::kNumOscillators) ? synth_.getSample(sample_target) : nullptr;
     if (sample == nullptr)

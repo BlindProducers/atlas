@@ -95,6 +95,14 @@ Fetched by default, needed to build Atlas:
     DecentSampler parser and the WAV reader's iXML and axml chunks set it;
     other XML parses as before. It also fixes a read past the end after a
     numeric character reference and the quadratic time on text full of `&`.
+    With limits set, an entity stays text, and the WAV reader skips iXML and
+    axml chunks over 1 MB.
+  - `juce8-audio-reader-limits.patch`: the WAV and AIFF readers took their
+    channel count from a signed 16-bit field, so 0x8000 or more became a
+    count near 2^32, and a frame larger than `readSamples`' 5,760-byte
+    buffer read no frames per pass and looped for ever. The count is read
+    unsigned, and `createReaderFor` and `createMemoryMappedReader` refuse
+    more than 64 channels or a frame larger than that buffer.
   - `juce8-literal-tilde-child.patch`: off Windows, `File::getChildFile`
     read a child name starting with `~` as a home folder (`~Intro.atp` as
     the home of a user called `Intro.atp`). `getSiblingFile`,

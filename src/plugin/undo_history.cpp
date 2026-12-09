@@ -837,18 +837,23 @@ UndoHistory::Outcome UndoHistory::redo() {
 bool UndoHistory::applyFile(const FileChange& change, bool undoing, String& failure) {
   // The file must still be what the step left (or found), or something else
   // has written it since (another Atlas saving its own default): leave it.
-  std::optional<MemoryBlock> current;
-  if (change.file.existsAsFile()) {
-    MemoryBlock data;
-    if (!change.file.loadFileAsData(data)) {
+  const std::optional<MemoryBlock>& left = undoing ? change.after : change.before;
+  bool unchanged = !change.file.existsAsFile() && !left.has_value();
+  if (change.file.existsAsFile() && left.has_value()) {
+    // Only a regular file of the size the step left is read and compared.
+    if (!LoadSave::isRegularFile(change.file)) {
       failure = "Could not read " + change.file.getFileName();
       return false;
     }
-    current = std::move(data);
+    MemoryBlock current;
+    if (change.file.getSize() == static_cast<int64>(left->getSize())) {
+      if (!change.file.loadFileAsData(current)) {
+        failure = "Could not read " + change.file.getFileName();
+        return false;
+      }
+      unchanged = current == *left;
+    }
   }
-  const std::optional<MemoryBlock>& left = undoing ? change.after : change.before;
-  const MemoryBlock* expected = left.has_value() ? &*left : nullptr;
-  const bool unchanged = current.has_value() == (expected != nullptr) && (!current.has_value() || *current == *expected);
   if (!unchanged) {
     failure = change.file.getFileNameWithoutExtension() + " has changed since, so it was left as it is";
     return false;
