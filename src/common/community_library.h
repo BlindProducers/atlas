@@ -121,6 +121,7 @@ juce::String bankContentsText(const RemoteBank& bank);
 juce::File communityDirectory(const juce::File& data_directory);
 // Where `preset` lands: <data>/Community/Banks/<uploader>/<style>/<file name>,
 // so the browser shows the uploader as its bank and the style as its category.
+// These give none for a path that would leave the Community folder.
 juce::File localFile(const RemotePreset& preset, const juce::File& data_directory);
 // Where downloaded bank archives are kept: <data>/Community/Archives/<uploader>/
 // <file name>. The archive itself is filed into the Community library (its
@@ -174,6 +175,7 @@ juce::String fetchAllBanks(const juce::String& library_url, std::vector<RemoteBa
 using DownloadProgress = std::function<bool(juce::int64 bytes_received, juce::int64 bytes_total)>;
 // Downloads `url` to `target`, through a .part file beside it, and keeps it
 // only when it is `expected_size` bytes (when known) hashing to `expected_sha256`.
+// A `target` of none (a local path that left the Community folder) is refused.
 juce::String downloadFile(const juce::URL& url, const juce::File& target, const juce::String& expected_sha256,
                           juce::int64 expected_size, const std::atomic<bool>* cancelled = nullptr,
                           const DownloadProgress& progress = {});

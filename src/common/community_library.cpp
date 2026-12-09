@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "community_library.h"
 #include "credential_store.h"
+#include "library_layout.h"
 #include "load_save.h"
 #include "nlohmann/json.hpp"
 #include <algorithm>
@@ -557,6 +558,18 @@ juce::File communityDirectory(const juce::File& data_directory) {
   return data_directory.getChildFile("Community");
 }
 
+namespace {
+  // `parts`, each made by pathPart, joined literally below `folder`
+  // (getChildFile reads a name starting with '~' as a home folder); none
+  // should the result leave it.
+  juce::File joinedBelow(const juce::File& folder, std::initializer_list<juce::String> parts) {
+    juce::File file = folder;
+    for (const auto& part : parts)
+      file = atlas::library::childNamed(file, part);
+    return file.isAChildOf(folder) ? file : juce::File();
+  }
+}
+
 juce::File localFile(const RemotePreset& preset, const juce::File& data_directory) {
   const juce::String extension = preset.extension.isNotEmpty() ? preset.extension : juce::String("atp");
   juce::String name = preset.file_name;
@@ -566,11 +579,9 @@ juce::File localFile(const RemotePreset& preset, const juce::File& data_director
     name += "." + extension;
   const juce::String uploader = preset.uploader.isNotEmpty() ? preset.uploader : preset.uploader_name;
   const juce::String style = preset.style_label.isNotEmpty() ? preset.style_label : juce::String("Other");
-  return communityDirectory(data_directory)
-      .getChildFile("Banks")
-      .getChildFile(pathPart(uploader, "Unknown uploader"))
-      .getChildFile(pathPart(style, "Other"))
-      .getChildFile(pathPart(name, "Preset." + extension));
+  return joinedBelow(communityDirectory(data_directory).getChildFile("Banks"),
+                     { pathPart(uploader, "Unknown uploader"), pathPart(style, "Other"),
+                       pathPart(name, "Preset." + extension) });
 }
 
 juce::File banksDirectory(const juce::File& data_directory) {
@@ -585,9 +596,8 @@ juce::File localFile(const RemoteBank& bank, const juce::File& data_directory) {
   if (!name.endsWithIgnoreCase("." + extension))
     name += "." + extension;
   const juce::String uploader = bank.uploader.isNotEmpty() ? bank.uploader : bank.uploader_name;
-  return banksDirectory(data_directory)
-      .getChildFile(pathPart(uploader, "Unknown uploader"))
-      .getChildFile(pathPart(name, "Bank." + extension));
+  return joinedBelow(banksDirectory(data_directory),
+                     { pathPart(uploader, "Unknown uploader"), pathPart(name, "Bank." + extension) });
 }
 
 juce::File previewDirectory(const juce::File& data_directory) {
@@ -596,18 +606,16 @@ juce::File previewDirectory(const juce::File& data_directory) {
 
 juce::File localPreviewFile(const RemotePreset& preset, const juce::File& data_directory) {
   const juce::String uploader = preset.uploader.isNotEmpty() ? preset.uploader : preset.uploader_name;
-  return previewDirectory(data_directory)
-      .getChildFile("Presets")
-      .getChildFile(pathPart(uploader, "Unknown uploader"))
-      .getChildFile(pathPart(previewFileName(preset.preview, preset.name), "Preview.mp3"));
+  return joinedBelow(previewDirectory(data_directory).getChildFile("Presets"),
+                     { pathPart(uploader, "Unknown uploader"),
+                       pathPart(previewFileName(preset.preview, preset.name), "Preview.mp3") });
 }
 
 juce::File localPreviewFile(const RemoteBank& bank, const juce::File& data_directory) {
   const juce::String uploader = bank.uploader.isNotEmpty() ? bank.uploader : bank.uploader_name;
-  return previewDirectory(data_directory)
-      .getChildFile("Banks")
-      .getChildFile(pathPart(uploader, "Unknown uploader"))
-      .getChildFile(pathPart(previewFileName(bank.preview, bank.name), "Preview.mp3"));
+  return joinedBelow(previewDirectory(data_directory).getChildFile("Banks"),
+                     { pathPart(uploader, "Unknown uploader"),
+                       pathPart(previewFileName(bank.preview, bank.name), "Preview.mp3") });
 }
 
 namespace {
@@ -760,6 +768,9 @@ juce::String fetchAllBanks(const juce::String& library_url, std::vector<RemoteBa
 juce::String downloadFile(const juce::URL& url, const juce::File& target, const juce::String& expected_sha256,
                           juce::int64 expected_size, const std::atomic<bool>* cancelled,
                           const DownloadProgress& progress) {
+  // localFile and localPreviewFile give none for a path outside the Community folder.
+  if (target == juce::File())
+    return "The download has no place in the library";
   const juce::File folder = target.getParentDirectory();
   if (!folder.createDirectory())
     return "Could not create the folder " + folder.getFullPathName();
@@ -769,7 +780,7 @@ juce::String downloadFile(const juce::URL& url, const juce::File& target, const 
   if (stream == nullptr)
     return error;
 
-  const juce::File part = target.getSiblingFile(target.getFileName() + ".part");
+  const juce::File part = atlas::library::childNamed(folder, target.getFileName() + ".part");
   part.deleteFile();
   {
     juce::FileOutputStream out(part);

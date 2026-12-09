@@ -1352,28 +1352,16 @@ namespace {
     return parts;
   }
 
-  String sanitizePresetPathPart(String text, const String& fallback) {
-    text = text.trim().removeCharacters("\\/:*?\"<>|");
-    while (text.contains(".."))
-      text = text.replace("..", ".");
-#if !JUCE_WINDOWS
-    // As legalName does: getChildFile and getSiblingFile read a name starting
-    // with '~' as a home folder, outside the preset's folder.
-    text = text.trimCharactersAtStart("~ ");
-    if (text.isEmpty())
-      return fallback.trimCharactersAtStart("~ ");
-#endif
-    return text.isNotEmpty() ? text : fallback;
-  }
-
+  // Each folder of a category is joined literally (childNamed), so a name
+  // starting with '~' stays a name.
   File presetCategoryDirectory(File base, String category) {
     category = category.replaceCharacter('\\', '/');
     StringArray parts;
     parts.addTokens(category, "/", "");
-    for (auto part : parts) {
-      part = sanitizePresetPathPart(part, "");
-      if (part.isNotEmpty() && part != ".")
-        base = base.getChildFile(part);
+    for (const auto& part : parts) {
+      const String name = atlas::library::legalName(part, {});
+      if (name.isNotEmpty())
+        base = atlas::library::childNamed(base, name);
     }
     return base;
   }
@@ -14712,8 +14700,8 @@ void SynthEditor::renameSelectedPreset() {
                                    AccessibilityHandler::AnnouncementPriority::high);
       return;
     }
-    const String name = sanitizePresetPathPart(value, file.getFileNameWithoutExtension());
-    const File destination = file.getSiblingFile(name + file.getFileExtension());
+    const String name = atlas::library::legalName(value, file.getFileNameWithoutExtension());
+    const File destination = atlas::library::childNamed(file.getParentDirectory(), name + file.getFileExtension());
     if (destination == file) {
       postPresetActionAnnouncement("Preset name unchanged", AccessibilityHandler::AnnouncementPriority::medium);
       return;
@@ -15451,10 +15439,10 @@ namespace {
     return folder;
   }
 
-  String shareFileName(const String& name, const String& fallback) {
-    String legal = atlas::community::systemFileName(
-        File::createLegalFileName(name.trim()).trimCharactersAtStart(".").trim());
-    return legal.isNotEmpty() ? legal : fallback;
+  // The share's file `name`, joined literally so a name starting with '~'
+  // stays in the scratch folder.
+  File shareFile(const File& scratch, const String& name, const String& fallback, const String& suffix) {
+    return atlas::library::childNamed(scratch, atlas::library::legalName(name, fallback) + suffix);
   }
 }
 
@@ -16196,7 +16184,7 @@ void SynthEditor::commitShareForm() {
     runPresetBackgroundTask([safe_this, folder, name, fields, token, library_url, generation, cancelled_share, progress](
                                 const std::shared_ptr<std::atomic<bool>>& cancelled) {
       const File scratch = shareScratchFolder();
-      const File archive = scratch.getChildFile(shareFileName(name, "Atlas Bank") + "." + String(vital::kBankExtension));
+      const File archive = shareFile(scratch, name, "Atlas Bank", "." + String(vital::kBankExtension));
       atlas::community::UploadResult result;
       const auto written = atlas::library::writeBankArchive(folder, archive);
       if (!written.ok())
@@ -16224,7 +16212,7 @@ void SynthEditor::commitShareForm() {
                     : synth_.getPresetName().isNotEmpty() ? synth_.getPresetName() : String("Untitled");
   // The patch as it is now, written on this thread as Save does.
   const File scratch = shareScratchFolder();
-  const File preset = scratch.getChildFile(shareFileName(name, "Untitled") + "." + String(vital::kPresetExtension));
+  const File preset = shareFile(scratch, name, "Untitled", "." + String(vital::kPresetExtension));
   if (!synth_.saveCopyToFile(preset)) {
     scratch.deleteRecursively();
     postPresetActionAnnouncement("Unable to share " + name + ". The patch could not be written to a file",
@@ -16247,7 +16235,7 @@ void SynthEditor::commitShareForm() {
       failed.error = "The preview was stopped";
     }
     else {
-      fields.preview = scratch.getChildFile(shareFileName(name, "Untitled") + " preview" + preview.getFileExtension());
+      fields.preview = shareFile(scratch, name, "Untitled", " preview" + preview.getFileExtension());
       if (!preview.copyFileTo(fields.preview))
         failed.error = "The preview could not be copied for the upload";
     }
@@ -16384,15 +16372,6 @@ void SynthEditor::exportPreset() {
   });
 }
 
-void SynthEditor::savePresetToUserDirectory() {
-  String preset_name = synth_.getPresetName().isEmpty() ? "Untitled" : synth_.getPresetName();
-  preset_name = preset_name.removeCharacters("\\/:*?\"<>|");
-  if (preset_name.isEmpty())
-    preset_name = "Untitled";
-
-  savePresetFile(LoadSave::getUserPresetDirectory().getChildFile(preset_name));
-}
-
 void SynthEditor::savePresetAs() {
   showSavePresetDialog();
 }
@@ -16511,7 +16490,7 @@ void SynthEditor::hideSavePresetDialog() {
 }
 
 void SynthEditor::commitSavePresetDialog() {
-  String preset_name = sanitizePresetPathPart(save_patch_name_.getText(), "Untitled");
+  String preset_name = atlas::library::legalName(save_patch_name_.getText(), "Untitled");
   const String bank = chosenSaveBank();
   if (bank.isEmpty()) {
     save_patch_new_bank_.setVisible(true);
@@ -16544,7 +16523,7 @@ void SynthEditor::commitSavePresetDialog() {
     File destination_directory = presetCategoryDirectory(userPresetBankDirectory(bank), category);
     const String extension = source.getFileExtension().isNotEmpty() ? source.getFileExtension()
                                                                     : "." + String(vital::kPresetExtension);
-    const File destination = destination_directory.getChildFile(preset_name + extension);
+    const File destination = atlas::library::childNamed(destination_directory, preset_name + extension);
     if (destination != source && destination.existsAsFile()) {
       showWarningBox("Unable to save metadata", "A preset with that name already exists in the chosen bank and category.");
       postPresetActionAnnouncement("Unable to save preset metadata because a preset with that name already exists there",
@@ -16613,8 +16592,10 @@ void SynthEditor::commitSavePresetDialog() {
   synth_.setComments(comments);
   synth_.undoHistory().rebaseline();
 
-  File destination = presetCategoryDirectory(userPresetBankDirectory(bank), category);
-  destination = destination.getChildFile(preset_name);
+  // Joined with its extension: withFileExtension would read "Lead v1.2" as
+  // "Lead v1" with the extension ".2".
+  const File destination = atlas::library::childNamed(presetCategoryDirectory(userPresetBankDirectory(bank), category),
+                                                      preset_name + "." + vital::kPresetExtension);
   // The bank saved into is where the next save, Scan Downloads and the LFO
   // and FX Save dialogs go.
   atlas::library::setDefaultBankName(bank);
@@ -16622,8 +16603,7 @@ void SynthEditor::commitSavePresetDialog() {
   hideSavePresetDialog();
   // Save as must not replace another preset without asking: the dialog does
   // not show what else is in the folder.
-  const File existing = destination.withFileExtension(vital::kPresetExtension);
-  if (existing.existsAsFile() && existing != synth_.getActiveFile()) {
+  if (destination.existsAsFile() && destination != synth_.getActiveFile()) {
     Component::SafePointer<SynthEditor> safe_this(this);
     if (kConfirmInEditor) {
       // Asked from the control the form went back to.
@@ -16632,7 +16612,7 @@ void SynthEditor::commitSavePresetDialog() {
                           : preset_menu_.isShowing() ? static_cast<Component&>(preset_menu_)
                                                      : static_cast<Component&>(*this);
       promptForConfirmation("A preset called " + preset_name + " already exists in " +
-                              existing.getParentDirectory().getFileName() + ". Replace it?",
+                              destination.getParentDirectory().getFileName() + ". Replace it?",
                             "Replace preset", target,
                             [safe_this, destination] {
                               if (safe_this != nullptr)
@@ -16644,7 +16624,7 @@ void SynthEditor::commitSavePresetDialog() {
                                     .withIconType(MessageBoxIconType::QuestionIcon)
                                     .withTitle("Replace preset?")
                                     .withMessage("A preset called " + preset_name + " already exists in " +
-                                                 existing.getParentDirectory().getFileName() + ". Replace it?")
+                                                 destination.getParentDirectory().getFileName() + ". Replace it?")
                                     .withButton("Replace")
                                     .withButton("Cancel"),
                                 [safe_this, destination](int button) {

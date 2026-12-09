@@ -82,9 +82,14 @@ juce::StringArray bankNames(Library library, const juce::File& data_directory);
 // presets), library by library; or one library's.
 std::vector<juce::File> kindFolders(Kind kind, const juce::File& data_directory);
 std::vector<juce::File> kindFolders(Kind kind, Library library, const juce::File& data_directory);
-// `name` as a folder or file name: no separators or other illegal characters,
-// no leading dots; `fallback` when nothing is left.
+// `name` as a folder or file name: no separators or other characters a
+// system refuses, no leading dots; `fallback` when nothing is left. A name
+// starting with '~' keeps it.
 juce::String legalName(const juce::String& name, const juce::String& fallback);
+// `name` below `folder`, joined literally: getChildFile and getSiblingFile
+// read a name starting with '~' as a home folder. For a name made by
+// legalName, or one listed from a folder.
+juce::File childNamed(const juce::File& folder, const juce::String& name);
 
 // The default bank, in User: the bank last saved into, kept in the config, and
 // "My Bank" while there is none. Scan Downloads and a first Save patch use it.

@@ -547,12 +547,14 @@ namespace {
     expect(!other.getParentDirectory().getChildFile("escaped.atp").exists() && !other.getChildFile("escaped.atp").exists(),
            "nothing lands outside the library");
 
-    // A linked file is archived as the file it leads to. A link inside an
-    // archive is refused: filing it would merge what it leads to, here a
-    // library into itself, deleting its files. Windows makes links only in
-    // Developer Mode.
+    // A link to a file in the Atlas folder is archived as that file; a link
+    // to a file elsewhere stays out, and a folder link is not followed. A
+    // link inside an archive is refused: filing it would merge what it leads
+    // to, here a library into itself, deleting its files. Windows makes links
+    // only in Developer Mode.
     const File linked_pack = data.getChildFile("User/Wavetables/Linked");
     const File linked_pack_archive = archive.getSiblingFile("Linked pack.atb");
+    const File outside = other.getSiblingFile(other.getFileName() + " outside");
     const bool made_link = linked_pack.createDirectory() &&
                            File::createSymbolicLink(linked_pack.getChildFile("l.att"),
                                                     data.getChildFile("User/Wavetables/Alpha/w.att").getFullPathName(), true);
@@ -562,12 +564,20 @@ namespace {
     const File link = other.getSiblingFile(other.getFileName() + " link");
     const File linked = archive.getSiblingFile("Linked.atb");
     if (made_link) {
+      expect(writeLayoutFile(outside.getChildFile("secret.att")) &&
+                 File::createSymbolicLink(linked_pack.getChildFile("outside.att"),
+                                          outside.getChildFile("secret.att").getFullPathName(), true) &&
+                 File::createSymbolicLink(linked_pack.getChildFile("Elsewhere"), outside.getFullPathName(), true),
+             "links out of the Atlas folder are made");
       const lib::ArchiveResult linked_written = lib::writeBankArchive(linked_pack, linked_pack_archive);
       imported = lib::importBankArchive(linked_pack_archive, lib::Library::kThirdParty, other, "Fallback");
       const File arrived = other.getChildFile("Third Party/Wavetables/Linked pack/l.att");
       expect(linked_written.ok() && imported.ok() && arrived.existsAsFile() && !arrived.isSymbolicLink() &&
                  arrived.loadFileAsString() == "Atlas layout test file",
              "a linked file exports as its contents and imports back: " + imported.error.toStdString());
+      expect(linked_written.added == 1 && !arrived.getSiblingFile("outside.att").exists() &&
+                 !arrived.getSiblingFile("Elsewhere").exists(),
+             "a link out of the Atlas folder stays out: " + std::to_string(linked_written.added) + " files");
 
       expect(File::createSymbolicLink(link, other.getChildFile("Third Party").getFullPathName(), true),
              "a link to the Third Party library is made");
@@ -606,23 +616,24 @@ namespace {
                           "Third Party/Multisamples/~Atlas tilde test 2.sfz" },
                  "after the archive with ~ names");
 
-    // Nor is a bank or pack named after one, off Windows, where ~ is a
-    // character like any other.
-#if JUCE_WINDOWS
-    const String sketches = "~Sketches";
-#else
-    const String sketches = "Sketches";
-    expect(lib::legalName("~", "Bank") == "Bank" &&
-               lib::bankDirectory(lib::Library::kThirdParty, "~", other) == other.getChildFile("Third Party/Banks/My Bank"),
-           "a bank named ~ stays in its library");
-#endif
+    // A bank or preset whose name starts with ~ maps to itself, and exports
+    // and imports under that name.
     const String accented = String::fromUTF8("Été 夜");
-    expect(lib::legalName("~Sketches", "Bank") == sketches && lib::legalName(" . " + accented, "Bank") == accented &&
-               lib::legalName("Lo~Fi", "Bank") == "Lo~Fi" &&
-               lib::packDirectory(lib::Library::kThirdParty, lib::Kind::kWavetables, "~Sketches", other) ==
-                   other.getChildFile("Third Party/Wavetables").getChildFile(sketches),
-           "a name keeps its letters, and a leading ~ only where it is a character: " +
-               lib::legalName("~Sketches", "Bank").toStdString());
+    expect(lib::legalName("~Sketches", "Bank") == "~Sketches" && lib::legalName(" . " + accented, "Bank") == accented &&
+               lib::legalName("Pads, Vol #2", "Bank") == "Pads, Vol #2" &&
+               lib::bankDirectory(lib::Library::kThirdParty, "~", other) ==
+                   lib::childNamed(other.getChildFile("Third Party/Banks"), "~"),
+           "a name keeps its letters: " + lib::legalName("~Sketches", "Bank").toStdString());
+    const File drafts = lib::bankDirectory(lib::Library::kUser, "~Drafts", data);
+    const File drafts_archive = lib::childNamed(archive.getParentDirectory(), "~Drafts.atb");
+    expect(drafts.isAChildOf(data) && writeLayoutPreset(lib::childNamed(drafts, "~Intro.atp"), "Alessio"),
+           "a ~Drafts bank is made");
+    const lib::ArchiveResult drafts_written = lib::writeBankArchive(drafts, drafts_archive);
+    imported = lib::importBankArchive(drafts_archive, lib::Library::kThirdParty, other, "Fallback");
+    expect(drafts_written.ok() && imported.ok() && imported.name == "~Drafts" &&
+               lib::childNamed(lib::bankDirectory(lib::Library::kThirdParty, "~Drafts", other), "~Intro.atp").existsAsFile(),
+           "a ~Drafts bank exports and imports as itself: " + drafts_written.error.toStdString() + " " +
+               imported.error.toStdString());
 
     // A pack exports and imports as a pack.
     const File tables_archive = archive.getSiblingFile("Alpha Tables.atb");
@@ -675,8 +686,10 @@ namespace {
     expect(!adopted && adopt_error == "The preset is not valid.",
            "a container preset nested 20000 levels deep is refused: " + adopt_error.toStdString());
 
-    for (const auto& made : { archive, rootless, evil, linked_pack_archive, linked, tilde, tables_archive, loose_archive })
+    for (const auto& made : { archive, rootless, evil, linked_pack_archive, linked, tilde, drafts_archive, tables_archive,
+                              loose_archive })
       made.deleteFile();
+    outside.deleteRecursively();
     other.deleteRecursively();
   }
   // The Browse menus' lists: FX presets of one effect from every library,

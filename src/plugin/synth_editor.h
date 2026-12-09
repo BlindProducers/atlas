@@ -889,7 +889,6 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     void loadTuningFile(const File& file);
     void clearTuning();
     void exportPreset();
-    void savePresetToUserDirectory();
     void savePresetAs();
     void savePatch();
     void showSavePresetDialog();
