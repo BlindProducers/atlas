@@ -17,6 +17,7 @@
 #pragma once
 
 #include "JuceHeader.h"
+#include "json_scan.h"
 #include "midi_manager.h"
 #include "nlohmann/json.hpp"
 
@@ -109,10 +110,9 @@ class LoadSave {
     static json updateFromOldVersion(json state);
     static bool jsonToState(SynthBase* synth, std::map<std::string, String>& save_info, json state);
 
-    // The JSON parser recurses once per nested bracket with no limit, so text
-    // nested deeper than this could overflow a thread's stack. No real preset,
-    // table or config nests more than about ten levels.
-    static constexpr int kMaxJsonDepth = 100;
+    // Text nested deeper than this is refused: the JSON parser recurses once
+    // per level.
+    static constexpr int kMaxJsonDepth = atlas::json_scan::kMaxDepth;
     static bool jsonDepthWithinLimit(std::string_view text);
     // json::parse(text, nullptr, allow_exceptions), refusing text nested deeper
     // than kMaxJsonDepth as it refuses invalid text: a json::parse_error with

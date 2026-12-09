@@ -7,6 +7,7 @@
 #include "load_save.h"
 #include "wave_line_source.h"
 #include "wavetable_group.h"
+#include "convolution_reverb_module.h"
 #include "screen_reader_speech.h"
 #include "../src/synthesis/utilities/value_switch.h"
 
@@ -387,6 +388,25 @@ namespace {
            "the depth check counts brackets outside strings only");
   }
 
+  // IR packs ship in banks, and the IR worker's std::thread, with the scan
+  // thread's small stack, parsed an .atpir with no depth limit.
+  void testDeeplyNestedIrIsRefused() {
+    using Module = vital::ConvolutionReverbModule;
+    TemporaryFile file("." + String(vital::kIrExtension));
+    file.getFile().replaceWithText("{\"a\":" + String::repeatedString("[", 20000) + String::repeatedString("]", 20000) + "}");
+    Module module("", nullptr, true);
+    const uint64_t request = module.requestIrFile(file.getFile());
+    Module::IrLoadResult result = Module::IrLoadResult::loading;
+    for (int attempt = 0; attempt < 2000 && result == Module::IrLoadResult::loading; ++attempt) {
+      const auto status = module.irLoadStatus();
+      if (status.request == request)
+        result = status.result;
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    expect(result == Module::IrLoadResult::failed && !module.hasCustomIr(),
+           "an IR file nested 20000 levels deep fails to load");
+  }
+
   // Line Sources saved before 0.7.7 give their point count, which the loader
   // trusted: 99 or more wrote past LineGenerator's arrays and 0 threw an
   // exception no caller caught.
@@ -444,6 +464,7 @@ namespace {
     testEditorFirstTickKeepsItsRows();
     testPresetMetadataReadsOnlyValidUtf8();
     testDeeplyNestedPresetIsRefused();
+    testDeeplyNestedIrIsRefused();
     testOldLineSourcePointCountIsChecked();
     if (failures == 0)
       std::cout << "Atlas release hardening tests passed\n";

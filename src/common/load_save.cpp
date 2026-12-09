@@ -1922,34 +1922,8 @@ namespace {
   }
 }
 
-namespace {
-  // Where the JSON string whose opening quote is text[quote] closes, or npos:
-  // the first quote no backslash escapes.
-  size_t jsonStringEnd(std::string_view text, size_t quote) {
-    size_t end = quote + 1;
-    while (end < text.size() && text[end] != '"')
-      end += text[end] == '\\' ? 2 : 1;
-    return end < text.size() ? end : std::string_view::npos;
-  }
-}
-
 bool LoadSave::jsonDepthWithinLimit(std::string_view text) {
-  int depth = 0;
-  for (size_t i = 0; i < text.size(); ++i) {
-    const char c = text[i];
-    if (c == '"') {
-      i = jsonStringEnd(text, i);
-      if (i == std::string_view::npos)
-        return true;
-    }
-    else if (c == '[' || c == '{') {
-      if (++depth > kMaxJsonDepth)
-        return false;
-    }
-    else if ((c == ']' || c == '}') && depth > 0)
-      --depth;
-  }
-  return true;
+  return atlas::json_scan::depthWithinLimit(text);
 }
 
 json LoadSave::parseJsonText(const std::string& text, bool allow_exceptions) {
@@ -1971,7 +1945,7 @@ namespace {
   bool readJsonString(const std::string& text, size_t quote, String& result) {
     if (quote >= text.size() || text[quote] != '"')
       return false;
-    const size_t end = jsonStringEnd(text, quote);
+    const size_t end = atlas::json_scan::stringEnd(text, quote);
     if (end == std::string::npos)
       return false;
     const json value = json::parse(text.substr(quote, end - quote + 1), nullptr, false);
@@ -2058,7 +2032,7 @@ String LoadSave::getTagsFromFile(const File& file) {
   // The array ends at the first closing bracket outside a string.
   size_t value_end = value_start + 1;
   while (value_end < text.size() && text[value_end] != ']') {
-    if (text[value_end] == '"' && (value_end = jsonStringEnd(text, value_end)) == std::string::npos)
+    if (text[value_end] == '"' && (value_end = atlas::json_scan::stringEnd(text, value_end)) == std::string::npos)
       return "";
     ++value_end;
   }

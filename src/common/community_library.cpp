@@ -384,7 +384,7 @@ namespace {
     next_url.clear();
     results = nullptr;
     try {
-      page = json::parse(text, nullptr, false);
+      page = LoadSave::parseJsonText(text);
     }
     catch (const json::exception&) {
       page = json();
@@ -631,7 +631,7 @@ namespace {
     const juce::File record = downloadRecordFile(data_directory);
     if (!record.existsAsFile())
       return json::object();
-    json records = json::parse(record.loadFileAsString().toStdString(), nullptr, false);
+    json records = LoadSave::parseJsonText(record.loadFileAsString().toStdString());
     return records.is_object() ? records : json::object();
   }
 }
@@ -1021,7 +1021,7 @@ UploadResult parseUploadAnswer(int status, const std::string& body) {
   result.status = status;
   json answer;
   try {
-    answer = json::parse(body, nullptr, false);
+    answer = LoadSave::parseJsonText(body);
   }
   catch (const json::exception&) {
     answer = json();
@@ -1147,7 +1147,7 @@ juce::String parseAccount(int status, const std::string& body, Account& account)
     return "The library refused the API token";
   json answer;
   try {
-    answer = json::parse(body, nullptr, false);
+    answer = LoadSave::parseJsonText(body);
   }
   catch (const json::exception&) {
     answer = json();

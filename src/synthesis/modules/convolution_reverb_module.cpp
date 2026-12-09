@@ -17,6 +17,7 @@
 #include "convolution_reverb_module.h"
 
 #include "futils.h"
+#include "json_scan.h"
 #include "poly_utils.h"
 #include "synth_constants.h"
 
@@ -555,7 +556,12 @@ namespace vital {
     try {
       if (file.getFileExtension().toLowerCase() == String(".") + String(vital::kIrExtension)) {
         if (file.getSize() > 128 * 1024 * 1024) return nullptr;
-        json data = json::parse(file.loadFileAsString().toStdString(), nullptr, false);
+        // IR packs come from shared banks: text nested too deeply would
+        // overflow this worker thread's stack in the parser.
+        const std::string text = file.loadFileAsString().toStdString();
+        if (!atlas::json_scan::depthWithinLimit(text))
+          return nullptr;
+        json data = json::parse(text, nullptr, false);
         if (data.is_discarded())
           return nullptr;
         ir = irFromJson(data);
