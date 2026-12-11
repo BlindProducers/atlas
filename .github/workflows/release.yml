@@ -26,9 +26,11 @@ env:
   # its title "Atlas <version> beta N" or "Atlas <version> RC N". Bump it for
   # the next one, and write what changed since the one before in
   # docs/releases/v<version>-<this>.md, which the publish job puts at the top
-  # of the release notes. Empty ("") for an update with no beta or RC: the tag
-  # is then v<version>, the title "Atlas <version>" and the notes
-  # docs/releases/v<version>.md, the ones the release on main uses too.
+  # of the release notes. A summary before the file's first "## " heading is
+  # what Discord is told, and the release leaves it out. Empty ("") for an
+  # update with no beta or RC: the tag is then v<version>, the title
+  # "Atlas <version>" and the notes docs/releases/v<version>.md, the ones the
+  # release on main uses too.
   ATLAS_PRERELEASE: "beta.2"
   # true on main (and a run by hand on main): the build is the release itself.
   ATLAS_OFFICIAL: ${{ github.ref == 'refs/heads/main' }}
@@ -230,10 +232,22 @@ jobs:
           fi
           # What changed since the release before, written in
           # docs/releases/<tag>.md when ATLAS_PRERELEASE or the version was
-          # bumped; an older one republished by hand may have none.
+          # bumped; an older one republished by hand may have none. Notes that
+          # open with a summary (text before their first "## " heading) are
+          # shown from that heading on: the summary is what Discord is told
+          # (announce-release.sh). Notes that open with a heading, or have
+          # none, are shown whole.
           changes=""
           if [ -f "docs/releases/${tag}.md" ]; then
-            changes="$(cat "docs/releases/${tag}.md")"$'\n\n'
+            changes="$(awk '
+              !seen && /[^ \t\r]/ { seen = 1; whole = ($0 ~ /^#/) }
+              !whole && !rest && /^## / { rest = 1 }
+              whole || rest
+            ' "docs/releases/${tag}.md")"
+            if [ -z "$changes" ]; then
+              changes="$(cat "docs/releases/${tag}.md")"
+            fi
+            changes+=$'\n\n'
           fi
           notes="${changes}${stage}
 
