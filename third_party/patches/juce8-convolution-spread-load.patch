@@ -1,0 +1,90 @@
+diff --git a/modules/juce_dsp/frequency/juce_Convolution.cpp b/modules/juce_dsp/frequency/juce_Convolution.cpp
+index 1394b28..0f6a066 100644
+--- a/modules/juce_dsp/frequency/juce_Convolution.cpp
++++ b/modules/juce_dsp/frequency/juce_Convolution.cpp
+@@ -224,6 +224,8 @@ struct ConvolutionEngine
+ 
+         currentSegment = 0;
+         inputDataPos = 0;
++        earlierSegmentsDone = 0;
++        earlierSegmentIndex = 0;
+     }
+ 
+     void processSamples (const float* input, float* output, size_t numSamples)
+@@ -329,6 +331,30 @@ struct ConvolutionEngine
+             numSamplesProcessed += numSamplesToProcess;
+             inputDataPos += numSamplesToProcess;
+ 
++            // Atlas: every segment of the impulse response but the first is
++            // multiplied by input from before this block began, so that part
++            // of the sum, which is nearly all of the work, need not wait for
++            // the block to fill. It is added up here as the block's samples
++            // come in, in the same order as before, so the output is the same
++            // to the bit. Done all at once when the block filled, the work
++            // of 512 samples fell on one host callback: with a small host
++            // buffer that callback took longer than it lasts, and a long
++            // impulse response made the audio drop out at every block.
++            const auto earlierSegmentsDue = (numSegments - 1) * inputDataPos / blockSize;
++
++            while (earlierSegmentsDone < earlierSegmentsDue)
++            {
++                ++earlierSegmentsDone;
++                earlierSegmentIndex += indexStep;
++
++                if (earlierSegmentIndex >= numInputSegments)
++                    earlierSegmentIndex -= numInputSegments;
++
++                convolutionProcessingAndAccumulate (buffersInputSegments[earlierSegmentIndex].getWritePointer (0),
++                                                    buffersImpulseSegments[earlierSegmentsDone].getWritePointer (0),
++                                                    outputTempData);
++            }
++
+             // processing itself when needed (with latency)
+             if (inputDataPos == blockSize)
+             {
+@@ -339,23 +365,6 @@ struct ConvolutionEngine
+                 fftObject->performRealOnlyForwardTransform (inputSegmentData);
+                 prepareForConvolution (inputSegmentData);
+ 
+-                // Complex multiplication
+-                FloatVectorOperations::fill (outputTempData, 0, static_cast<int> (fftSize + 1));
+-
+-                auto index = currentSegment;
+-
+-                for (size_t i = 1; i < numSegments; ++i)
+-                {
+-                    index += indexStep;
+-
+-                    if (index >= numInputSegments)
+-                        index -= numInputSegments;
+-
+-                    convolutionProcessingAndAccumulate (buffersInputSegments[index].getWritePointer (0),
+-                                                        buffersImpulseSegments[i].getWritePointer (0),
+-                                                        outputTempData);
+-                }
+-
+                 FloatVectorOperations::copy (outputData, outputTempData, static_cast<int> (fftSize + 1));
+ 
+                 convolutionProcessingAndAccumulate (inputSegmentData,
+@@ -380,6 +389,11 @@ struct ConvolutionEngine
+                 currentSegment = (currentSegment > 0) ? (currentSegment - 1) : (numInputSegments - 1);
+ 
+                 inputDataPos = 0;
++
++                // Atlas: the next block's sum starts from nothing, at its own segment.
++                FloatVectorOperations::fill (outputTempData, 0, static_cast<int> (fftSize + 1));
++                earlierSegmentsDone = 0;
++                earlierSegmentIndex = currentSegment;
+             }
+         }
+     }
+@@ -441,6 +455,9 @@ struct ConvolutionEngine
+     const size_t numSegments;
+     const size_t numInputSegments;
+     size_t currentSegment = 0, inputDataPos = 0;
++    // Atlas: how far processSamplesWithAddedLatency has got through the current
++    // block's sum over earlier input, and the input segment it reached.
++    size_t earlierSegmentsDone = 0, earlierSegmentIndex = 0;
+ 
+     AudioBuffer<float> bufferInput, bufferOutput, bufferTempOutput, bufferOverlap;
+     std::vector<AudioBuffer<float>> buffersInputSegments, buffersImpulseSegments;

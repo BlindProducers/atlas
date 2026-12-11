@@ -121,8 +121,19 @@ namespace vital {
     state->lorenz_initialized = true;
   }
 
+  // A note resets its lane on the note's own sample, host sync takes every
+  // sample's phase from the song position, and a sample's value comes from its
+  // own phase. What a sample costs matters, though: this runs once for every
+  // pair of voices that sounds, at the oversampled rate. So each lane's state
+  // is kept in plain values, the two random values of a cycle are worked out
+  // once for the cycle, and a block at control rate, which hands on only its
+  // first sample's value (what a route at control rate has always read) and
+  // its last (the source's value for display), only moves the phase on through
+  // the samples in between. The arithmetic and its order are the same as when
+  // every sample did all of it.
   void RandomLfo::processRandom(RandomState* state, Output* destination, int num_samples, RandomType type,
                                 uint64_t stream_seed, FreeClock* free_clock) {
+    static_assert(poly_float::kSize == 4, "the lanes below are written out as four");
     const int sync_mode = syncMode();
     const bool sync = sync_mode == kHostSync;
     const bool free_running = sync_mode == kFreeRunning;
@@ -133,63 +144,134 @@ namespace vital {
     const poly_float reset_value = input(kReset)->source->trigger_value;
     const poly_int reset_offset = input(kReset)->source->trigger_offset;
     const double inverse_sample_rate = 1.0 / getSampleRate();
-    poly_float last = 0.5f;
+    const bool control_rate = isControlRate();
+    const bool steady = input(kFrequency)->source->holdsOneValue(num_samples) &&
+                        input(kRateX10)->source->holdsOneValue(num_samples);
+    const int last_sample = num_samples - 1;
 
-    for (int sample = 0; sample < num_samples; ++sample) {
-      poly_float frequency = inputAt(kFrequency, sample) * randomLfoRateMultiplier(inputAt(kRateX10, sample));
-      poly_float result = 0.5f;
-      for (int lane = 0; lane < poly_float::kSize; ++lane) {
-        const double hz = futils::isFinite(frequency[lane]) ?
-            std::clamp(static_cast<double>(frequency[lane]), 0.0, getSampleRate() * 0.5) : 0.0;
-        frequency.set(lane, static_cast<float>(hz));
-
-        if (!sync && !free_running && reset_mask[lane] && reset_offset[lane] == static_cast<uint32_t>(sample) &&
-            static_cast<int>(std::round(reset_value[lane])) == kVoiceOn) {
-          resetLane(state, lane);
-        }
-
-        double phase = state->phase[lane];
-        int64_t cycle = state->cycle[lane];
-        if (sync) {
-          const double absolute_cycles = (*sync_seconds_ + sample * inverse_sample_rate) * hz;
-          const double whole_cycles = std::floor(absolute_cycles);
-          cycle = static_cast<int64_t>(whole_cycles);
-          phase = absolute_cycles - whole_cycles;
-        }
-
-        const float from = randomForCycle(cycle, lane, mono, stream_seed, free_running);
-        const float to = randomForCycle(cycle + 1, lane, mono, stream_seed, free_running);
-        float value = from;
-        if (type == kPerlin)
-          value = utils::perlinInterpolate(poly_float(from), poly_float(to), poly_float(phase))[0];
-        else if (type == kSinInterpolate)
-          value = futils::sinInterpolate(poly_float(from), poly_float(to), poly_float(phase))[0];
-        result.set(lane, utils::clamp(value * 0.5f + 0.5f, 0.0f, 1.0f));
-
-        if (!sync) {
-          phase += hz * inverse_sample_rate;
-          if (phase >= 1.0) {
-            const int64_t wraps = static_cast<int64_t>(std::floor(phase));
-            cycle += wraps;
-            phase -= static_cast<double>(wraps);
-          }
-          state->phase[lane] = phase;
-          state->cycle[lane] = cycle;
-        }
-        state->offset.set(lane, static_cast<float>(phase));
-        state->last_random_value.set(lane, from);
-        state->next_random_value.set(lane, to);
-      }
-
-      if (!isControlRate())
-        destination->buffer[sample] = result;
-      last = result;
-      if (free_running)
-        free_clock->frequency = frequency[0];
+    // The sample a note resets each lane on, -1 without one in this block.
+    int reset_sample[poly_float::kSize];
+    double phase[poly_float::kSize];
+    int64_t cycle[poly_float::kSize];
+    for (int lane = 0; lane < poly_float::kSize; ++lane) {
+      const bool resets = !sync && !free_running && reset_mask[lane] &&
+          reset_offset[lane] < static_cast<uint32_t>(num_samples) &&
+          static_cast<int>(std::round(reset_value[lane])) == kVoiceOn;
+      reset_sample[lane] = resets ? static_cast<int>(reset_offset[lane]) : -1;
+      phase[lane] = state->phase[lane];
+      cycle[lane] = state->cycle[lane];
     }
 
-    if (isControlRate())
-      destination->buffer[0] = last;
+    double hz[poly_float::kSize] {};
+    double phase_step[poly_float::kSize] {};
+    const auto readRate = [&](int sample) {
+      const poly_float frequency = inputAt(kFrequency, sample) * randomLfoRateMultiplier(inputAt(kRateX10, sample));
+      for (int lane = 0; lane < poly_float::kSize; ++lane) {
+        hz[lane] = futils::isFinite(frequency[lane]) ?
+            std::clamp(static_cast<double>(frequency[lane]), 0.0, getSampleRate() * 0.5) : 0.0;
+        phase_step[lane] = hz[lane] * inverse_sample_rate;
+      }
+    };
+    const auto movePhaseOn = [&](int lane) {
+      phase[lane] += phase_step[lane];
+      if (phase[lane] >= 1.0) {
+        const int64_t wraps = static_cast<int64_t>(std::floor(phase[lane]));
+        cycle[lane] += wraps;
+        phase[lane] -= static_cast<double>(wraps);
+      }
+    };
+
+    float from[poly_float::kSize] {};
+    float to[poly_float::kSize] {};
+    float offset[poly_float::kSize] {};
+    int64_t valued_cycle[poly_float::kSize] {};
+    bool valued[poly_float::kSize] {};
+    // A sample's value in every lane, with its phase moved on after.
+    const auto valueAndMoveOn = [&](int sample) {
+      float value_phase[poly_float::kSize];
+      for (int lane = 0; lane < poly_float::kSize; ++lane) {
+        if (sample == reset_sample[lane]) {
+          phase[lane] = 0.0;
+          cycle[lane] = 0;
+        }
+
+        double lane_phase = phase[lane];
+        int64_t lane_cycle = cycle[lane];
+        if (sync) {
+          const double absolute_cycles = (*sync_seconds_ + sample * inverse_sample_rate) * hz[lane];
+          const double whole_cycles = std::floor(absolute_cycles);
+          lane_cycle = static_cast<int64_t>(whole_cycles);
+          lane_phase = absolute_cycles - whole_cycles;
+        }
+
+        if (!valued[lane] || valued_cycle[lane] != lane_cycle) {
+          from[lane] = randomForCycle(lane_cycle, lane, mono, stream_seed, free_running);
+          to[lane] = randomForCycle(lane_cycle + 1, lane, mono, stream_seed, free_running);
+          valued_cycle[lane] = lane_cycle;
+          valued[lane] = true;
+        }
+        value_phase[lane] = static_cast<float>(lane_phase);
+
+        if (!sync) {
+          movePhaseOn(lane);
+          lane_phase = phase[lane];
+        }
+        offset[lane] = static_cast<float>(lane_phase);
+      }
+
+      poly_float values(from[0], from[1], from[2], from[3]);
+      if (type == kPerlin || type == kSinInterpolate) {
+        const poly_float next(to[0], to[1], to[2], to[3]);
+        const poly_float t(value_phase[0], value_phase[1], value_phase[2], value_phase[3]);
+        values = type == kPerlin ? utils::perlinInterpolate(values, next, t) : futils::sinInterpolate(values, next, t);
+      }
+      float result[poly_float::kSize];
+      for (int lane = 0; lane < poly_float::kSize; ++lane)
+        result[lane] = utils::clampNumber(values[lane] * 0.5f + 0.5f, 0.0f, 1.0f);
+      return poly_float(result[0], result[1], result[2], result[3]);
+    };
+
+    readRate(0);
+    const poly_float first = valueAndMoveOn(0);
+    poly_float last = first;
+    if (!control_rate)
+      destination->buffer[0] = first;
+
+    int sample = 1;
+    if (control_rate) {
+      for (; sample < last_sample && !sync; ++sample) {
+        if (!steady)
+          readRate(sample);
+        for (int lane = 0; lane < poly_float::kSize; ++lane) {
+          if (sample == reset_sample[lane]) {
+            phase[lane] = 0.0;
+            cycle[lane] = 0;
+          }
+          movePhaseOn(lane);
+        }
+      }
+      sample = std::max(1, last_sample);
+    }
+    for (; sample < num_samples; ++sample) {
+      if (!steady)
+        readRate(sample);
+      last = valueAndMoveOn(sample);
+      if (!control_rate)
+        destination->buffer[sample] = last;
+    }
+
+    for (int lane = 0; lane < poly_float::kSize; ++lane) {
+      state->phase[lane] = phase[lane];
+      state->cycle[lane] = cycle[lane];
+    }
+    state->offset = poly_float(offset[0], offset[1], offset[2], offset[3]);
+    state->last_random_value = poly_float(from[0], from[1], from[2], from[3]);
+    state->next_random_value = poly_float(to[0], to[1], to[2], to[3]);
+    if (free_running)
+      free_clock->frequency = static_cast<float>(hz[0]);
+
+    if (control_rate)
+      destination->buffer[0] = first;
     destination->trigger_value = last;
   }
 
@@ -222,7 +304,82 @@ namespace vital {
     }
 
     poly_float last = 0.5f;
-    for (int sample = 0; sample < num_samples; ++sample) {
+
+    // The attractor moves every sample, but a control-rate block hands on only
+    // its first sample's value and where it ends (see processRandom). While
+    // the rate holds still, each stereo pair of lanes is stepped through the
+    // block in plain values, as below sample by sample: a mono pair's right
+    // lane starts every sample from its left lane's state.
+    const bool control_rate = isControlRate();
+    poly_float first = 0.5f;
+    int first_sample = 0;
+    if (control_rate && input(kFrequency)->source->holdsOneValue(num_samples) &&
+        input(kRateX10)->source->holdsOneValue(num_samples)) {
+      first_sample = num_samples;
+      const poly_float frequency = inputAt(kFrequency, 0) * randomLfoRateMultiplier(inputAt(kRateX10, 0));
+      for (int pair = 0; pair < poly_float::kSize; pair += 2) {
+        double state1[2], state2[2], state3[2], t[2];
+        int reset_sample[2];
+        float perturbation[2];
+        for (int side = 0; side < 2; ++side) {
+          const int lane = pair + side;
+          state1[side] = state->lorenz_state1[lane];
+          state2[side] = state->lorenz_state2[lane];
+          state3[side] = state->lorenz_state3[lane];
+          const double hz = futils::isFinite(frequency[lane]) ?
+              std::max(0.0, static_cast<double>(frequency[lane])) : 0.0;
+          t[side] = std::min(static_cast<double>(kMaxFrequency), hz * (0.5 / getSampleRate()));
+          const bool note_reset = !sync && !free_running && reset_mask[lane] &&
+              reset_offset[lane] < static_cast<uint32_t>(num_samples) &&
+              static_cast<int>(std::round(reset_value[lane])) == kVoiceOn;
+          reset_sample[side] = note_reset ? static_cast<int>(reset_offset[lane]) : -1;
+          perturbation[side] = randomForCycle(0, lane, mono, stream_seed) * 0.01f;
+        }
+
+        for (int sample = 0; sample < num_samples; ++sample) {
+          if (mono) {
+            state1[1] = state1[0];
+            state2[1] = state2[0];
+            state3[1] = state3[0];
+          }
+          for (int side = 0; side < 2; ++side) {
+            if ((relocated && sample == 0) || sample == reset_sample[side]) {
+              state1[side] = kLorenzInitial1 + perturbation[side];
+              state2[side] = kLorenzInitial2 - perturbation[side];
+              state3[side] = kLorenzInitial3 + perturbation[side];
+            }
+
+            const double delta1 = (state2[side] - state1[side]) * kLorenzA;
+            const double delta2 = (-state3[side] + kLorenzB) * state1[side] - state2[side];
+            const double delta3 = state1[side] * state2[side] - state3[side] * kLorenzC;
+            state1[side] += delta1 * t[side];
+            state2[side] += delta2 * t[side];
+            state3[side] += delta3 * t[side];
+
+            if (!futils::isFinite(state1[side]) || !futils::isFinite(state2[side]) ||
+                !futils::isFinite(state3[side])) {
+              state1[side] = kLorenzInitial1;
+              state2[side] = kLorenzInitial2;
+              state3[side] = kLorenzInitial3;
+            }
+            if (sample == 0) {
+              first.set(pair + side, utils::clampNumber(static_cast<float>(state1[side] * kLorenzScale + 0.5),
+                                                        0.0f, 1.0f));
+            }
+          }
+        }
+
+        for (int side = 0; side < 2; ++side) {
+          const int lane = pair + side;
+          state->lorenz_state1[lane] = state1[side];
+          state->lorenz_state2[lane] = state2[side];
+          state->lorenz_state3[lane] = state3[side];
+          last.set(lane, utils::clampNumber(static_cast<float>(state1[side] * kLorenzScale + 0.5), 0.0f, 1.0f));
+        }
+      }
+    }
+
+    for (int sample = first_sample; sample < num_samples; ++sample) {
       poly_float frequency = inputAt(kFrequency, sample) * randomLfoRateMultiplier(inputAt(kRateX10, sample));
 
       if (mono) {
@@ -266,10 +423,12 @@ namespace vital {
         state->lorenz_state1[lane] = state1;
         state->lorenz_state2[lane] = state2;
         state->lorenz_state3[lane] = state3;
-        last.set(lane, utils::clamp(static_cast<float>(state1 * kLorenzScale + 0.5), 0.0f, 1.0f));
+        last.set(lane, utils::clampNumber(static_cast<float>(state1 * kLorenzScale + 0.5), 0.0f, 1.0f));
       }
 
-      if (!isControlRate())
+      if (sample == 0)
+        first = last;
+      if (!control_rate)
         destination->buffer[sample] = last;
     }
 
@@ -281,8 +440,8 @@ namespace vital {
       }
     }
 
-    if (isControlRate())
-      destination->buffer[0] = last;
+    if (control_rate)
+      destination->buffer[0] = first;
     destination->trigger_value = last;
   }
 

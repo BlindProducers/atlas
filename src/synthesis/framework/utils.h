@@ -134,6 +134,13 @@ namespace vital {
       return t * (to - from) + from;
     }
 
+    // clamp for a value that is a number, where every sample of every voice
+    // goes through it: MSVC calls the C library for clamp's fmin and fmax,
+    // which costs many times the two comparisons.
+    force_inline mono_float clampNumber(mono_float value, mono_float min, mono_float max) {
+      return value > min ? (value < max ? value : max) : min;
+    }
+
     force_inline mono_float interpolate(mono_float from, mono_float to, mono_float t) {
       return from + t * (to - from);
     }

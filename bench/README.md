@@ -63,7 +63,10 @@ sample matches). Rounding differences from a change of FFT or SIMD code land
 around -110 to -140 dB, far below hearing. A scenario that already varies
 between rounds of one build (Convolution Reverb, whose background IR loading
 finishes at different moments) differs for that reason alone; compare a build
-with itself to see how much.
+with itself to see how much, or pass `--background-wait <ms>`: the bench then
+renders eight silent blocks before the notes with that long a pause after
+each, so the work is in place before the first note and the output repeats
+(150 is enough for Convolution Reverb and the Spectral oscillator).
 
 `--compare a.json b.json` prints saved results side by side. Saved results
 come from whatever the machine was doing that day, so for a decision, time
@@ -123,6 +126,17 @@ functions on the stacks (each counted once a sample, so a caller shows the
 whole of what it called), and the commonest stacks. `--grep <text>` prints
 the whole stacks, every library, that have a matching function on them.
 
+Without `--load`, `--profile <file>` samples the audio thread instead, while
+it renders each scenario of the first build's first round (the stages are
+then the scenarios). That is how to find what a patch spends its time on:
+
+```powershell
+build\AtlasBench_artefacts\Release\AtlasBench.exe --rounds 1 --core 4 `
+  --plugin build\Atlas_artefacts\Release\VST3\Atlas.vst3 `
+  --preset "C:\patches\My pad.atp" --profile C:\temp\pad.txt
+python bench\symbolize_profile.py C:\temp\pad.txt --map C:\temp\Atlas.map
+```
+
 ## How it measures
 
 Each round runs every build once, alternating (A, B, A, B, ...), each in its
@@ -153,6 +167,30 @@ cutoff skips its FIR) and on single notes, the Scream model driven hard
 without autogain, and Scream and Reverb as a Filter FX; `--effects` also has Spectral Lock in its Spectral
 mode, the one that runs an FFT. `--list --effects` and `--list --filters` print them.
 `--only "fx-*,init"` picks scenarios by name.
+
+### A patch of your own
+
+`--preset <file.atp>` times a patch instead of the standard set (repeat it for
+several; each is a scenario named after its file). It plays a six-note chord
+once a second, held for 0.8 s, so a long release piles the voices up as
+playing chords does:
+
+```powershell
+build\AtlasBench_artefacts\Release\AtlasBench.exe `
+  --plugin bench\baselines\e0b5035\Atlas.vst3 `
+  --plugin build\Atlas_artefacts\Release\VST3\Atlas.vst3 `
+  --preset "C:\patches\My pad.atp" --block 32 --rate 44100 --save-audio C:\temp\audio
+```
+
+`--notes <n>` changes the size of the chord and `--hold <share>` how much of its second it
+is held, for the standard scenarios too. Each scenario's line also gives its
+worst block and how many blocks took longer than their own duration: those are
+the dropouts a host at that buffer size would have. `--block-times <dir>`
+writes every block's time in microseconds, one file per scenario, to see where
+in the music they fall. Late blocks at even spacing are work gathered into one
+callback (an effect or oscillator that works in frames of 512 samples spends
+a frame's time in one host buffer of 32): the average load does not show
+them, and at a small buffer each one is a dropout.
 
 ## Getting steady numbers
 

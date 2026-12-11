@@ -20,6 +20,19 @@ Fetched by default, needed to build Atlas:
     trimmed this was the largest single cost of building Atlas's editor
     (about 5,000 components). Each colour's `Identifier` is now made once
     and kept, which took building the editor on Windows from 75 to 60 ms.
+  - `juce8-convolution-spread-load.patch`: Convolution Reverb's
+    `juce::dsp::Convolution` keeps the impulse response beyond its first 512
+    samples in an engine that works in blocks of 512, and did a whole block's
+    multiplications, one for every 512 samples of the impulse response on
+    each channel, in the host callback that completed the block. With a host
+    buffer of 32 samples that was one callback in sixteen (one in eight at 2x
+    oversampling), and with a reverb of a few seconds it took two to three
+    times as long as the buffer lasts, so the audio dropped out at every
+    block. All of those multiplications but the newest segment's use input
+    from earlier blocks, so the engine now does them as the block's samples
+    arrive, in the same order: the output is the same to the bit and the
+    load is even. `AtlasBench --preset <a Convolution Reverb patch> --block
+    32 --background-wait 150` counts the late blocks.
   - `juce8-mac-idle-vblank.patch`: on macOS JUCE 8 wakes the message thread
     on every display refresh (60 or 120 times a second) for as long as a
     window is open, even when nothing needs drawing. The patch skips that

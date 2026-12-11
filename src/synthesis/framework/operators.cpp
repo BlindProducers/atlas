@@ -75,6 +75,16 @@ namespace vital {
 
     const poly_float* source = input()->source->buffer;
     poly_float* destination = output()->buffer;
+    // An input that holds one value through the block, as an LFO's rate does
+    // while nothing modulates it, needs the power worked out once. Every
+    // voice's LFOs come through here at the oversampled rate.
+    if (num_samples > 1 && input()->source->holdsOneValue(num_samples)) {
+      const poly_float value = futils::pow(scale_, utils::clamp(source[0], min_, max_));
+      for (int sample = 0; sample < num_samples; ++sample)
+        destination[sample] = value;
+      return;
+    }
+
     for (int sample = 0; sample < num_samples; ++sample)
       destination[sample] = futils::pow(scale_, utils::clamp(source[sample], min_, max_));
   }

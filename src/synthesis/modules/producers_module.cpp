@@ -20,6 +20,7 @@
 #include "voice_handler.h"
 
 #include <algorithm>
+#include <new>
 
 namespace vital {
   namespace {
@@ -469,7 +470,12 @@ namespace vital {
     envelope_gate_ = envelope_gate_ & ~zone_reset_mask;
     const bool gating = poly_float::greaterThan(envelope_gate_, 0.0f).anyMask() ||
                         poly_float::greaterThan(instrument_hold, 0.0f).anyMask();
-    poly_float envelope_ratio[kMaxBufferSize * kMaxOversample];
+    // Only a held instrument fills these in, so they are raw storage. As an
+    // array of poly_float, every block of every voice built and took down all
+    // 1,024 of them, which MSVC does with a library call each: at small
+    // buffers that was a real share of a voice.
+    alignas(poly_float) unsigned char ratio_storage[sizeof(poly_float) * kMaxBufferSize * kMaxOversample];
+    poly_float* envelope_ratio = reinterpret_cast<poly_float*>(ratio_storage);
     if (gating) {
       const mono_float step = 1.0f / std::max(1.0f, kInstrumentGateSeconds * getSampleRate());
       const int count = std::min(num_samples, kMaxBufferSize * kMaxOversample);
@@ -478,7 +484,7 @@ namespace vital {
         const poly_float gated = utils::max(envelope[i], envelope_gate_);
         gated_envelope[i] = gated;
         const poly_float ratio = envelope[i] / utils::max(gated, 1.0e-30f);
-        envelope_ratio[i] = ratio * ratio;
+        new (envelope_ratio + i) poly_float(ratio * ratio);
       }
     }
     else {

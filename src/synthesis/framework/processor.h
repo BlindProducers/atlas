@@ -75,6 +75,18 @@ namespace vital {
 
     force_inline bool isControlRate() const { return buffer_size == 1; }
 
+    // Whether the first num_samples values are one and the same, as a
+    // control-rate output's single value is. A reader that works a sample at
+    // a time can then take the value once for the block.
+    force_inline bool holdsOneValue(int num_samples) const {
+      const int count = std::min(num_samples, buffer_size);
+      const poly_float first = buffer[0];
+      poly_mask changed = 0;
+      for (int i = 1; i < count; ++i)
+        changed |= poly_float::notEqual(buffer[i], first);
+      return changed.anyMask() == 0;
+    }
+
     void ensureBufferSize(int new_max_buffer_size) {
       if (buffer_size >= new_max_buffer_size || buffer_size == 1)
         return;

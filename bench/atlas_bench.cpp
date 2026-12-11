@@ -64,6 +64,7 @@ namespace {
     juce::String description;
     int notes = 4;
     Settings settings;
+    juce::File preset;  // --preset: the state is this preset file instead of the initial patch
   };
 
   Settings effectChain(std::initializer_list<int> effects) {
@@ -196,9 +197,29 @@ namespace {
     bool focus = false;      // --load: bring the editor to the front and focus it, as opening it in a host does
     juce::File profile;      // --load: where the message thread's sampled call stacks go (--profile, Windows)
     Settings set;            // --load: controls changed in the state that is restored (--set name=value)
+    juce::StringArray presets;  // --preset: preset files to time instead of the standard scenarios
+    int notes = 0;           // --notes: notes in every chord (each scenario's own count when 0)
+    double hold = 0.8;       // --hold: how long each chord is held, as a share of the second it has
+    juce::File block_times;  // --block-times: where each scenario's time per block goes, in microseconds
+    int background_wait_ms = 0;  // --background-wait: pause after each of the first silent blocks
   };
 
+  // One scenario per --preset file, named after the file.
+  std::vector<Scenario> presetScenarios(const Options& options) {
+    std::vector<Scenario> scenarios;
+    for (const juce::String& path : options.presets) {
+      const juce::File file(path);
+      const int notes = options.notes > 0 ? options.notes : 6;
+      scenarios.push_back({ file.getFileNameWithoutExtension(),
+                            "preset " + file.getFileName() + ", " + juce::String(notes) + "-note chords", notes, {},
+                            file });
+    }
+    return scenarios;
+  }
+
   std::vector<Scenario> allScenarios(const Options& options) {
+    if (!options.presets.isEmpty())
+      return presetScenarios(options);
     if (options.effects)
       return effectScenarios();
     return options.filters ? filterScenarios() : standardScenarios();
@@ -237,8 +258,30 @@ namespace {
     return juce::JSON::parse(juce::String::fromUTF8(text, int(length)));
   }
 
+  void writePluginStateText(juce::AudioPluginInstance& instance, const juce::String& json);
+
   void writePluginState(juce::AudioPluginInstance& instance, const juce::var& state) {
-    const juce::String json = juce::JSON::toString(state, true);
+    writePluginStateText(instance, juce::JSON::toString(state, true));
+  }
+
+  // A preset's JSON text: the file itself, or preset.json in a preset that
+  // carries a Multi-sample instrument (a zip). The instrument is not unpacked,
+  // so such a preset plays it only where the library already has it.
+  juce::String readPresetText(const juce::File& file) {
+    juce::FileInputStream stream(file);
+    if (!stream.openedOk())
+      return {};
+    char magic[2] = {};
+    stream.read(magic, 2);
+    if (magic[0] != 'P' || magic[1] != 'K')
+      return file.loadFileAsString();
+    juce::ZipFile zip(file);
+    const juce::ZipFile::ZipEntry* entry = zip.getEntry("preset.json");
+    std::unique_ptr<juce::InputStream> text(entry != nullptr ? zip.createStreamForEntry(*entry) : nullptr);
+    return text != nullptr ? text->readEntireStreamAsString() : juce::String();
+  }
+
+  void writePluginStateText(juce::AudioPluginInstance& instance, const juce::String& json) {
     juce::MemoryBlock bytes(json.toRawUTF8(), json.getNumBytesAsUTF8());
     bytes.append("", 1);
     juce::XmlElement xml("VST3PluginState");
@@ -270,6 +313,9 @@ namespace {
     double load_percent = 0.0;   // processing time / audio time
     double p99_block_percent = 0.0;
     double max_block_percent = 0.0;
+    int late_blocks = 0;         // blocks that took longer than they last: each is a dropout in a host
+    int blocks = 0;
+    std::vector<float> block_microseconds;  // every timed block in order (with --block-times)
     double rms = 0.0;
     bool finite = true;
     juce::uint64 checksum = 14695981039346656037ull;  // FNV-1a of the timed output's bits
@@ -282,7 +328,8 @@ namespace {
     static constexpr int kChord[] = { 48, 55, 60, 64, 67, 71, 74, 79 };
     const int block = options.block_size;
     const int chord_period = int(options.sample_rate);
-    const int note_length = int(options.sample_rate * 0.8);
+    const int note_length = int(options.sample_rate * options.hold);
+    const int notes = options.notes > 0 ? std::min(options.notes, int(std::size(kChord))) : scenario.notes;
     const int warmup = int(options.warmup_seconds * options.sample_rate);
     const int total = warmup + int(options.seconds * options.sample_rate);
     const int channels = std::max(instance.getTotalNumInputChannels(), instance.getTotalNumOutputChannels());
@@ -297,11 +344,23 @@ namespace {
     if (options.save_audio != juce::File())
       result.audio.reserve(size_t(2 * (total - warmup + block)));
 
+    // A patch can start work on another thread that its audio then picks up,
+    // as Convolution Reverb renders and installs its impulse response. Rendering
+    // faster than real time, that lands on a different block each run and the
+    // output differs. Silent blocks with a pause after each let it all land
+    // before the first note, so two runs can be compared sample for sample.
+    for (int i = 0; i < 8 && options.background_wait_ms > 0; ++i) {
+      midi.clear();
+      audio.clear();
+      instance.processBlock(audio, midi);
+      juce::Thread::sleep(options.background_wait_ms);
+    }
+
     for (int position = 0; position < total; position += block) {
       midi.clear();
       for (int offset = 0; offset < block; ++offset) {
         const int in_chord = (position + offset) % chord_period;
-        for (int note = 0; note < scenario.notes; ++note) {
+        for (int note = 0; note < notes; ++note) {
           if (in_chord == 0)
             midi.addEvent(juce::MidiMessage::noteOn(1, kChord[note], 0.8f), offset);
           else if (in_chord == note_length)
@@ -340,6 +399,13 @@ namespace {
     double processing = 0.0;
     for (double seconds : block_seconds)
       processing += seconds;
+    for (double seconds : block_seconds)
+      result.late_blocks += seconds > block_duration ? 1 : 0;
+    if (options.block_times != juce::File()) {
+      for (double seconds : block_seconds)
+        result.block_microseconds.push_back(float(seconds * 1.0e6));
+    }
+    result.blocks = int(block_seconds.size());
     std::sort(block_seconds.begin(), block_seconds.end());
     result.load_percent = 100.0 * processing / (block_seconds.size() * block_duration);
     result.p99_block_percent = 100.0 * block_seconds[size_t(0.99 * (block_seconds.size() - 1))] / block_duration;
@@ -641,13 +707,29 @@ namespace {
     plugin->setProperty("modified", describePluginFile(juce::File(path)));
     plugin->setProperty("synth_version", defaults.getProperty("synth_version", ""));
 
+#if JUCE_WINDOWS
+    // --profile: the audio thread's call stacks while it is timed, a stage per scenario.
+    atlas_bench::StackSampler sampler;
+    std::vector<std::string> stage_names;
+#endif
+
     auto* scenarios = new juce::DynamicObject();
     for (const Scenario& scenario : selectedScenarios(options)) {
-      juce::var state = juce::JSON::parse(juce::JSON::toString(defaults, true));
-      auto* settings = state.getProperty("settings", {}).getDynamicObject();
-      for (const auto& [name, value] : scenario.settings)
-        settings->setProperty(name, value);
-      writePluginState(*instance, state);
+      if (scenario.preset != juce::File()) {
+        const juce::String text = readPresetText(scenario.preset);
+        if (!juce::JSON::parse(text).getProperty("settings", {}).isObject()) {
+          std::cerr << "cannot read the preset " << scenario.preset.getFullPathName() << "\n";
+          return 1;
+        }
+        writePluginStateText(*instance, text);
+      }
+      else {
+        juce::var state = juce::JSON::parse(juce::JSON::toString(defaults, true));
+        auto* settings = state.getProperty("settings", {}).getDynamicObject();
+        for (const auto& [name, value] : scenario.settings)
+          settings->setProperty(name, value);
+        writePluginState(*instance, state);
+      }
       juce::MessageManager::getInstance()->runDispatchLoopUntil(options.settle_ms);
 
       // A control this build does not know is dropped on load; the scenario
@@ -663,7 +745,29 @@ namespace {
       }
 
       Measurement measurement;
-      runOnAudioThread(options, [&] { measurement = render(*instance, scenario, options); });
+      runOnAudioThread(options, [&] {
+#if JUCE_WINDOWS
+        if (options.profile != juce::File()) {
+          stage_names.push_back(scenario.name.toStdString());
+          sampler.setStage(int(stage_names.size()) - 1);
+          sampler.start();
+        }
+#endif
+        measurement = render(*instance, scenario, options);
+#if JUCE_WINDOWS
+        if (sampler.running()) {
+          sampler.noteModules();
+          sampler.stop();
+        }
+#endif
+      });
+      if (options.block_times != juce::File()) {
+        options.block_times.createDirectory();
+        juce::String lines;
+        for (float microseconds : measurement.block_microseconds)
+          lines << juce::String(microseconds, 1) << "\n";
+        options.block_times.getChildFile(scenario.name + ".txt").replaceWithText(lines);
+      }
       if (options.save_audio != juce::File()) {
         options.save_audio.createDirectory();
         options.save_audio.getChildFile(scenario.name + ".f32")
@@ -671,7 +775,10 @@ namespace {
       }
 
       std::cout << "  " << scenario.name.paddedRight(' ', 22) << juce::String(measurement.load_percent, 2) << " % load, p99 "
-                << juce::String(measurement.p99_block_percent, 1) << " % of a block";
+                << juce::String(measurement.p99_block_percent, 1) << " % of a block, worst "
+                << juce::String(juce::roundToInt(measurement.max_block_percent)) << " %";
+      if (measurement.late_blocks > 0)
+        std::cout << ", " << measurement.late_blocks << " of " << measurement.blocks << " blocks late";
       if (!unsupported.isEmpty())
         std::cout << " (not supported: " << unsupported.joinIntoString(", ") << ")";
       if (measurement.rms < 1.0e-6)
@@ -685,6 +792,7 @@ namespace {
       result->setProperty("load_percent", juce::Array<juce::var> { measurement.load_percent });
       result->setProperty("p99_block_percent", juce::Array<juce::var> { measurement.p99_block_percent });
       result->setProperty("max_block_percent", juce::Array<juce::var> { measurement.max_block_percent });
+      result->setProperty("late_blocks", juce::Array<juce::var> { measurement.late_blocks });
       result->setProperty("checksum", juce::Array<juce::var> { juce::String::toHexString((juce::int64) measurement.checksum) });
       result->setProperty("rms", measurement.rms);
       result->setProperty("finite", measurement.finite);
@@ -694,6 +802,11 @@ namespace {
       result->setProperty("unsupported", unsupported_list);
       scenarios->setProperty(scenario.name, result);
     }
+#if JUCE_WINDOWS
+    if (options.profile != juce::File()
+        && !sampler.write(options.profile.getFullPathName().toWideCharPointer(), stage_names))
+      std::cerr << "cannot write " << options.profile.getFullPathName() << "\n";
+#endif
     instance->releaseResources();
     instance.reset();
 
@@ -906,6 +1019,15 @@ namespace {
       args.addArray({ "--profile", options.profile.getFullPathName() });
     for (const auto& [name, value] : options.set)
       args.addArray({ "--set", name + "=" + juce::String(value) });
+    for (const juce::String& preset : options.presets)
+      args.addArray({ "--preset", preset });
+    if (options.notes > 0)
+      args.addArray({ "--notes", juce::String(options.notes) });
+    args.addArray({ "--hold", juce::String(options.hold) });
+    if (options.block_times != juce::File())
+      args.addArray({ "--block-times", options.block_times.getFullPathName() });
+    if (options.background_wait_ms > 0)
+      args.addArray({ "--background-wait", juce::String(options.background_wait_ms) });
     return args;
   }
 
@@ -1047,6 +1169,11 @@ namespace {
         child_options.save_audio = round == 0 && options.save_audio != juce::File()
                                        ? options.save_audio.getChildFile(juce::String::charToString(char('A' + i)))
                                        : juce::File();
+        if (options.block_times != juce::File())
+          child_options.block_times = options.block_times.getChildFile(juce::String::charToString(char('A' + i)));
+        // The stacks of the first build's first round only.
+        if (round != 0 || i != 0)
+          child_options.profile = juce::File();
         if (!child.start(childArguments(child_options, options.plugins[i], temp))) {
           std::cerr << "cannot start the benchmark process\n";
           return 1;
@@ -1143,8 +1270,18 @@ namespace {
       "                      initial patch otherwise); repeat it for more controls\n"
       "  --focus             with --load, bring the editor to the front and focus it, as a host\n"
       "                      does: a running screen reader then reads it, and its work is timed too\n"
-      "  --profile <file>    with --load on Windows, sample the message thread's call stacks into\n"
-      "                      <file> (the first build's first round) for bench/symbolize_profile.py\n";
+      "  --profile <file>    on Windows, sample call stacks into <file> (the first build's first\n"
+      "                      round) for bench/symbolize_profile.py: the audio thread's while it\n"
+      "                      is timed, or with --load the message thread's\n"
+      "  --preset <file>     time this preset instead of the standard scenarios; repeat it for more\n"
+      "  --notes <n>         notes in every chord, 1 to 8 (each scenario's own count otherwise; 6\n"
+      "                      for a preset)\n"
+      "  --hold <share>      how much of its second each chord is held (default 0.8)\n"
+      "  --block-times <dir> keep every timed block's time there, in microseconds, a file per\n"
+      "                      scenario (the last round's)\n"
+      "  --background-wait <ms>  before the notes, render eight silent blocks with this long a\n"
+      "                      pause after each, so work a patch does on another thread (Convolution\n"
+      "                      Reverb's impulse response) is in place and the output repeats exactly\n";
   }
 }
 
@@ -1195,6 +1332,16 @@ int main(int argc, char** argv) {
       options.set.emplace_back(setting.upToFirstOccurrenceOf("=", false, false),
                                setting.fromFirstOccurrenceOf("=", false, false).getDoubleValue());
     }
+    else if (arg == "--preset" && has_value)
+      options.presets.add(juce::File::getCurrentWorkingDirectory().getChildFile(argv[++i]).getFullPathName());
+    else if (arg == "--notes" && has_value)
+      options.notes = juce::jlimit(1, 8, juce::String(argv[++i]).getIntValue());
+    else if (arg == "--hold" && has_value)
+      options.hold = juce::jlimit(0.01, 0.99, juce::String(argv[++i]).getDoubleValue());
+    else if (arg == "--block-times" && has_value)
+      options.block_times = juce::File::getCurrentWorkingDirectory().getChildFile(argv[++i]);
+    else if (arg == "--background-wait" && has_value)
+      options.background_wait_ms = juce::jlimit(0, 5000, juce::String(argv[++i]).getIntValue());
     else if (arg == "--list")
       list = true;
     else if (arg == "--compare") {

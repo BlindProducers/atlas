@@ -24,6 +24,11 @@ namespace vital {
       SynthModule(kNumInputs, 1), prefix_(prefix), beats_per_second_(beats_per_second) {
     lfo_ = new RandomLfo();
     addProcessor(lfo_);
+
+    // As an LFO does, a random source works at control rate until a route to
+    // an audio-rate destination needs every sample of it (SoundEngine's
+    // connectModulation).
+    setControlRate(true);
   }
 
   void RandomLfoModule::init() {
@@ -57,5 +62,10 @@ namespace vital {
 
   Output* RandomLfoModule::independentOutput(int connection_index) {
     return lfo_->independentOutput(connection_index);
+  }
+
+  void RandomLfoModule::setControlRate(bool control_rate) {
+    Processor::setControlRate(control_rate);
+    lfo_->setControlRate(control_rate);
   }
 } // namespace vital

@@ -731,9 +731,8 @@ namespace vital {
       if (reset_phases)
         synth_phase[bin] = lane.phase[bin];
       else
-        synth_phase[bin] = std::remainder(synth_phase[bin] +
-            juce::MathConstants<float>::twoPi * target_hz * hop / output_rate,
-            juce::MathConstants<float>::twoPi);
+        synth_phase[bin] = SpectralAnalysis::remainderTwoPi(synth_phase[bin] +
+            juce::MathConstants<float>::twoPi * target_hz * hop / output_rate);
     }
     lane.phases_initialized = true;
 
