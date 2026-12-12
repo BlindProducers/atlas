@@ -27,9 +27,15 @@ namespace multisample {
     std::string hash;
     // The entry file relative to the instrument's root folder.
     std::string entry;
-    // In a preset saved into a bank: the entry file's path in its library's
-    // Multisamples folder (library_layout.h), where it is looked for first.
+    // The entry file's path in a library's Multisamples folder
+    // (library_layout.h). A preset saved into a bank looks there first, in
+    // its own library.
     std::string library_instrument;
+    // The library ("User") whose Multisamples folder the instrument was
+    // loaded from, if any. With library_instrument it names the instrument
+    // without a full path, so a project opened on another computer finds it
+    // in the Atlas folder there.
+    std::string library;
     int sf2_index = -1;
     int sf2_bank = -1;
     int sf2_program = -1;

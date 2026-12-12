@@ -2598,6 +2598,57 @@ namespace {
       expect(same(renderPhrase(plugin), reference), "and plays the same");
     }
 
+    // A project opened on another computer: an instrument the user keeps in
+    // User/Multisamples is found at the same place in the Atlas folder there,
+    // where the saved path leads nowhere and nothing knows it by hash.
+    const juce::File kit = user.getChildFile("Multisamples/Shared/Drums/kit.sfz");
+    writeWav(kit.getSiblingFile("Kit Samples/low.wav"), 220.0, kRate);
+    writeWav(kit.getSiblingFile("Kit Samples/high.wav"), 660.0, kRate);
+    writeText(kit, "<region> sample=Kit Samples/low.wav key=60 pitch_keycenter=60\n"
+                   "<region> sample=Kit Samples\\high.wav key=64 pitch_keycenter=64\n");
+    juce::MemoryBlock project;
+    std::vector<float> kit_reference;
+    {
+      SynthPlugin plugin;
+      preparePlayback(plugin);
+      manager(plugin).loadFromUser(0, kit);
+      settle(plugin);
+      const auto spec = manager(plugin).spec(0);
+      expect(spec.library == "User" && spec.library_instrument == "Shared/Drums/kit.sfz",
+             "a load from Multisamples records its library and place: " + spec.library + ", " +
+             spec.library_instrument);
+      plugin.checkOversampling();
+      kit_reference = renderPhrase(plugin);
+      plugin.getStateInformation(project);
+    }
+    const juce::File other = temp.folder.getChildFile("Other computer/Atlas");
+    other.getParentDirectory().createDirectory();
+    expect(data.moveFileTo(other), "the Atlas folder moves");
+    juce::TemporaryFile other_config(".config");
+    {
+      nlohmann::json contents = nlohmann::json::object();
+      contents["data_directory"] = other.getFullPathName().toStdString();
+      contents["library_layout"] = lib::kLayoutVersion;
+      other_config.getFile().replaceWithText(juce::String(contents.dump()));
+    }
+    LoadSave::setConfigFileForTesting(other_config.getFile());
+    container::setCacheRootForTesting(temp.folder.getChildFile("other-cache"));
+    expect(LoadSave::getDataDirectory() == other, "the other computer has its own Atlas folder");
+    {
+      SynthPlugin plugin;
+      preparePlayback(plugin);
+      plugin.setStateInformation(project.getData(), static_cast<int>(project.getSize()));
+      settle(plugin);
+      const auto status = manager(plugin).status(0);
+      expect(status.state == vital::multisample::SlotStatus::kLoaded,
+             "the project finds its instrument in the other Atlas folder: " + status.error);
+      expect(status.notice.empty(), "and has nothing to report: " + status.notice);
+      expect(juce::File(juce::String(manager(plugin).spec(0).path)).isAChildOf(other),
+             "the spec names the file it found");
+      plugin.checkOversampling();
+      expect(same(renderPhrase(plugin), kit_reference), "and plays the same");
+    }
+
     LoadSave::setConfigFileForTesting({});
     container::setCacheRootForTesting({});
     return finish("bank");

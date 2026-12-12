@@ -1656,6 +1656,7 @@ bool SynthBase::writePresetFile(const File& preset, std::string* error) {
                                                          spec.format, files, path_overrides, {}, place_error);
       if (entry != File()) {
         spec.library_instrument = atlas::library::libraryInstrumentPath(entry, library).toStdString();
+        spec.library = atlas::library::libraryName(location.library).toStdString();
         spec.path = entry.getFullPathName().toStdString();
         spec.files.clear();
         spec.path_overrides.clear();

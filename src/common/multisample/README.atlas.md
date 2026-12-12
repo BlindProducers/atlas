@@ -127,10 +127,12 @@ same way, from the preset's folder, ignoring case when the exact path is missing
   - SFZ and DecentSampler text is never rewritten. Samples outside the library's folder go under `_external/` and are mapped back through `path_overrides`.
   - Other presets stay plain JSON.
 - **The hash:** two FNV-1a hashes over each file's relative path, size and CRC32, so a library hashes the same wherever it lives, and the same whatever its controls are set to. Presets and host state saved before Atlas stored the samples of disabled groups hash without those files. Such a preset still plays from its saved copy, which lacks them, so enabling one of those groups finds nothing until the instrument is loaded again from its library; host state restored from the original file reports the instrument as changed and plays the saved copy while the cache has it.
-- **Host (DAW) state:** stores the instrument's path and hash, not the audio. A restore tries, in order:
+- **Host (DAW) state:** stores the instrument's path and hash, not the audio. For an instrument loaded from a library's `Multisamples` folder it also stores the library's name (`library`) and the entry file's path in that folder (`library_instrument`), which mean the same on every computer. A restore tries, in order:
   1. The path. A changed file falls back to the saved copy and the user is told.
-  2. The cache.
-  3. Otherwise it reports the instrument missing and keeps the reference.
+  2. The same place in the same library of this computer's Atlas folder, for a project made on another computer or with another operating system's paths. A file that differs from the saved one is reported as a changed file is.
+  3. Any library that holds the instrument by hash.
+  4. The cache.
+  5. Otherwise it reports the instrument missing and keeps the reference.
 - **The cache:** `~/Library/Application Support/Atlas/Multi-sample Cache` on macOS and `%APPDATA%/Atlas/Multi-sample Cache` on Windows.
   - Container presets unpack into it, with each file's CRC checked.
   - Direct loads are hard-linked into it, or copied when under 2 GB.
@@ -158,7 +160,7 @@ same way, from the preset's folder, ignoring case when the exact path is missing
 - Ping-pong loops in the player: `--pingpong-loop`.
 - SFZ curves, spaces around `=` and `ampeg_dynamic` with the sustain pedal: `--dynamic-envelope`.
 - Saving and restoring: `--container`, `--host-state`, `--sf2-preset-switch`.
-- Instruments in the library (placed on save, shared by a library's banks, found by reference and by hash, a container unpacked into a library, an exported bank imported with its instrument): `--bank`.
+- Instruments in the library (placed on save, shared by a library's banks, found by reference and by hash, a container unpacked into a library, an exported bank imported with its instrument, a project's instrument found in another computer's Atlas folder): `--bank`.
 - Accessibility of the Instrument group: `--editor`.
 
 Six flags are for checking real libraries by hand and are not in ctest:

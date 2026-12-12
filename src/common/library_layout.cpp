@@ -1337,6 +1337,7 @@ bool adoptContainerPreset(const juce::File& preset, const juce::File& data_direc
         return false;
     }
     spec.library_instrument = libraryInstrumentPath(entry, library_directory).toStdString();
+    spec.library = libraryName(location.library).toStdString();
     spec.path = entry.getFullPathName().toStdString();
     spec.files.clear();
     spec.path_overrides.clear();

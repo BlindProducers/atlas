@@ -72,6 +72,30 @@ namespace multisample {
       return { library };
     }
 
+    // Records where a loaded instrument sits in the Atlas folder; one kept
+    // anywhere else names no library.
+    void describeLibraryPlace(InstrumentSpec& spec, const juce::File& file) {
+      const juce::File data_directory = LoadSave::getDataDirectory();
+      const atlas::library::Location location = atlas::library::locate(file, data_directory);
+      if (!location.in_library || !location.in_kind || location.kind != atlas::library::Kind::kMultisamples) {
+        spec.library.clear();
+        return;
+      }
+      const juce::File library = atlas::library::libraryDirectory(location.library, data_directory);
+      spec.library = atlas::library::libraryName(location.library).toStdString();
+      spec.library_instrument = atlas::library::libraryInstrumentPath(file, library).toStdString();
+    }
+
+    // The file a spec's library and library_instrument name in this
+    // computer's Atlas folder, there or not; none when it names no library.
+    juce::File libraryPlace(const InstrumentSpec& spec) {
+      atlas::library::Library library;
+      if (spec.library_instrument.empty() || !atlas::library::libraryFromName(juce::String(spec.library), library))
+        return {};
+      const juce::File folder = atlas::library::libraryDirectory(library, LoadSave::getDataDirectory());
+      return atlas::library::instrumentsDirectory(folder).getChildFile(juce::String(spec.library_instrument));
+    }
+
     void describePreset(InstrumentSpec& spec, const std::vector<PresetName>& presets, int index) {
       spec.sf2_index = index;
       for (const PresetName& preset : presets) {
@@ -97,6 +121,8 @@ namespace multisample {
     data["entry"] = entry;
     if (!library_instrument.empty())
       data["library_instrument"] = library_instrument;
+    if (!library.empty())
+      data["library"] = library;
     if (format == "sf2") {
       data["sf2_preset"] = { { "index", sf2_index }, { "bank", sf2_bank }, { "program", sf2_program },
                              { "name", sf2_name } };
@@ -128,6 +154,10 @@ namespace multisample {
     spec.library_instrument = stringField(data, "library_instrument");
     if (!container::isSafeRelativePath(spec.library_instrument))
       spec.library_instrument.clear();
+    spec.library = stringField(data, "library");
+    atlas::library::Library named;
+    if (!atlas::library::libraryFromName(juce::String(spec.library), named))
+      spec.library.clear();
     spec.format = stringField(data, "format");
     spec.name = stringField(data, "name");
     spec.path = stringField(data, "path");
@@ -436,8 +466,10 @@ namespace multisample {
           spec.name = result->instrument->name;
           spec.hash = result->hash;
           spec.entry = result->entry;
-          if (!state.from_cache)
+          if (!state.from_cache) {
             spec.path = state.loaded_file.getFullPathName().toStdString();
+            describeLibraryPlace(spec, state.loaded_file);
+          }
           if (spec.format == "sf2")
             describePreset(spec, *result->instrument);
           spec.files.clear();
@@ -719,6 +751,12 @@ namespace multisample {
       job.load.sfz_options.confine_to = libraryBoundary(original);
       job.check_hash = true;
       job.populate_cache = !inLibrary(original);
+      found = true;
+    }
+    else if (libraryJob(job, libraryPlace(spec))) {
+      // A project from another computer: its path leads nowhere here, but
+      // this Atlas folder has a file at the same place in the same library.
+      job.check_hash = true;
       found = true;
     }
     else if (!spec.hash.empty() &&
