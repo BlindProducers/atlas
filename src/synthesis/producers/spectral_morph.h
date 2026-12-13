@@ -154,6 +154,41 @@ namespace vital {
     transformAndWrapBuffer(transform, dest);
   }
 
+  // Where Spectral Time Skew reads a harmonic of the frame at `base_t` (its
+  // index over the last frame there can be): `shift * shift_scale` further
+  // along the table, folding back at its ends, as two frames to blend and how
+  // far toward the second.
+  struct SkewPosition {
+    int from_index;
+    float t;
+  };
+
+  static force_inline SkewPosition skewPosition(float base_t, float shift, float shift_scale, int num_frames) {
+    float max_frame = kNumOscillatorWaveFrames - 1;
+    poly_float base_value = poly_float(1.0f) - utils::mod((base_t + shift * shift_scale) * 0.5f) * 2.0f;
+    float shifted_index = (1.0f - poly_float::abs(base_value)[0]) * max_frame;
+    int from_index = std::min<int>(shifted_index, num_frames - 2);
+    return { from_index, std::min(1.0f, shifted_index - from_index) };
+  }
+
+  // A harmonic's level and phase (as cosine and sine) blended between the
+  // two frames of `position`. `real_index` is twice the harmonic number.
+  template<class Source>
+  static force_inline void readSkewedHarmonic(const Source* wavetable_data, SkewPosition position, int real_index,
+                                              float& amplitude, float& real, float& imag) {
+    int from_index = position.from_index;
+    int to_index = from_index + 1;
+    float t = position.t;
+    const mono_float* from_amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[from_index];
+    const mono_float* to_amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[to_index];
+    amplitude = utils::interpolate(from_amplitudes[real_index], to_amplitudes[real_index], t);
+
+    const mono_float* from_normalized = (const mono_float*)wavetable_data->normalized_frequencies[from_index];
+    const mono_float* to_normalized = (const mono_float*)wavetable_data->normalized_frequencies[to_index];
+    real = utils::interpolate(from_normalized[real_index], to_normalized[real_index], t);
+    imag = utils::interpolate(from_normalized[real_index + 1], to_normalized[real_index + 1], t);
+  }
+
   template<class Source>
   static void wavetableSkewMorph(const Source* wavetable_data,
                                  int wavetable_index, poly_float* dest, FourierTransform* transform,
@@ -172,32 +207,66 @@ namespace vital {
     wave_start[0] = dc_amplitude * dc_real;
     wave_start[1] = dc_amplitude * dc_imag;
 
-    float max_frame = kNumOscillatorWaveFrames - 1;
-    float base_wavetable_t = wavetable_index / max_frame;
+    float base_wavetable_t = wavetable_index / (kNumOscillatorWaveFrames - 1.0f);
     for (int i = 1; i <= last_harmonic; ++i) {
       float shift_scale = futils::log2(i) / Wavetable::kFrequencyBins;
-      poly_float base_value = poly_float(1.0f) - utils::mod((base_wavetable_t + shift * shift_scale) * 0.5f) * 2.0f;
-      float shifted_index = (1.0f - poly_float::abs(base_value)[0]) * max_frame;
-      int from_index = std::min<int>(shifted_index, num_frames - 2);
-      float t = std::min(1.0f, shifted_index - from_index);
-      int to_index = from_index + 1;
-
+      SkewPosition position = skewPosition(base_wavetable_t, shift, shift_scale, num_frames);
       int real_index = 2 * i;
-      int imaginary_index = real_index + 1;
-      const mono_float* from_amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[from_index];
-      const mono_float* to_amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[to_index];
-      float amplitude = utils::interpolate(from_amplitudes[real_index], to_amplitudes[real_index], t);
-
-      const mono_float* from_normalized = (const mono_float*)wavetable_data->normalized_frequencies[from_index];
-      const mono_float* to_normalized = (const mono_float*)wavetable_data->normalized_frequencies[to_index];
-      float real = utils::interpolate(from_normalized[real_index], to_normalized[real_index], t);
-      float imag = utils::interpolate(from_normalized[imaginary_index], to_normalized[imaginary_index], t);
-
+      float amplitude, real, imag;
+      readSkewedHarmonic(wavetable_data, position, real_index, amplitude, real, imag);
       wave_start[real_index] = amplitude * real;
-      wave_start[imaginary_index] = amplitude * imag;
+      wave_start[real_index + 1] = amplitude * imag;
     }
 
     for (int i = 2 * (last_harmonic + 1); i < 2 * WaveFrame::kWaveformSize; ++i)
+      wave_start[i] = 0.0f;
+
+    transformAndWrapBuffer(transform, dest);
+  }
+
+  // Spectral Time Skew by `secondary_shift` applied to the output of one by
+  // `primary_shift`. The second reads each harmonic from only two frames of
+  // the first, so this works out those two values harmonic by harmonic
+  // instead of running the first on every frame the second visits, which at a
+  // strong skew is nearly all of them. Each value is split into level and
+  // phase as the morph chain splits a morph's output for the next.
+  static void doubleSkewMorph(const Wavetable::WavetableData* wavetable_data,
+                              int wavetable_index, poly_float* dest, FourierTransform* transform,
+                              float primary_shift, float secondary_shift, int last_harmonic) {
+    int num_frames = wavetable_data->num_frames;
+    if (num_frames <= 1) {
+      passthroughMorph(wavetable_data, wavetable_index, dest, transform, primary_shift, last_harmonic, nullptr);
+      return;
+    }
+
+    mono_float* wave_start = (mono_float*)(dest + 1);
+    float dc_amplitude = wavetable_data->frequency_amplitudes[wavetable_index][0][0];
+    wave_start[0] = dc_amplitude * wavetable_data->normalized_frequencies[wavetable_index][0][0];
+    wave_start[1] = dc_amplitude * wavetable_data->normalized_frequencies[wavetable_index][0][1];
+
+    float max_frame = kNumOscillatorWaveFrames - 1.0f;
+    for (int i = 1; i <= last_harmonic; ++i) {
+      float shift_scale = futils::log2(i) / Wavetable::kFrequencyBins;
+      int real_index = 2 * i;
+      SkewPosition outer = skewPosition(wavetable_index / max_frame, secondary_shift, shift_scale, num_frames);
+      float levels[2], reals[2], imags[2];
+      for (int k = 0; k < 2; ++k) {
+        SkewPosition inner = skewPosition((outer.from_index + k) / max_frame, primary_shift, shift_scale, num_frames);
+        float amplitude, real, imag;
+        readSkewedHarmonic(wavetable_data, inner, real_index, amplitude, real, imag);
+        real *= amplitude;
+        imag *= amplitude;
+        levels[k] = std::sqrt(real * real + imag * imag);
+        float inverse = levels[k] > 0.0f ? 1.0f / levels[k] : 0.0f;
+        reals[k] = levels[k] > 0.0f ? real * inverse : 1.0f;
+        imags[k] = imag * inverse;
+      }
+      float amplitude = utils::interpolate(levels[0], levels[1], outer.t);
+      wave_start[real_index] = amplitude * utils::interpolate(reals[0], reals[1], outer.t);
+      wave_start[real_index + 1] = amplitude * utils::interpolate(imags[0], imags[1], outer.t);
+    }
+
+    for (int i = 2 * (last_harmonic + 1); i < 2 * kNumHarmonics; ++i)
       wave_start[i] = 0.0f;
 
     transformAndWrapBuffer(transform, dest);
@@ -235,7 +304,7 @@ namespace vital {
 
       wave_start[i] = amplitude * utils::maskLoad(imag, real, constants::kLeftMask);
     }
-    for (int i = last_index + 1; i < kMaxPolyIndex; ++i)
+    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
       wave_start[i] = 0.0f;
 
     transformAndWrapBuffer(transform, dest);
@@ -424,7 +493,11 @@ namespace vital {
                                    float mult, int last_harmonic, const poly_float* data_buffer) {
     poly_float* poly_data_start = dest + 2 + kMaxPolyIndex;
 
+    // Each pass places harmonics 4i to 4i + 3. The loop below stops at the
+    // first harmonic placed above 2 * last_harmonic, so the table can stop
+    // after a pass that places all four there.
     poly_float offset(0.0f, 2.0f, 1.0f, 3.0f);
+    poly_float first_unused = 2.0f * last_harmonic + 1.0f;
     for (int i = 0; i <= kMaxPolyIndex / 2; ++i) {
       poly_float index = offset + i * 4;
       poly_float octave = futils::log2(index);
@@ -433,6 +506,8 @@ namespace vital {
       poly_float shifted_index = utils::max(1.0f, shift * (index - 1.0f) + 1.0f);
       poly_data_start[2 * i] = shifted_index;
       poly_data_start[2 * i + 1] = utils::swapStereo(shifted_index);
+      if (!poly_float::lessThan(shifted_index, first_unused).anyMask())
+        break;
     }
 
     const mono_float* amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[wavetable_index];

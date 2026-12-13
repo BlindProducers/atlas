@@ -674,6 +674,24 @@ namespace vital {
     return morph == SynthOscillator::kVocode || morph == SynthOscillator::kVowel;
   }
 
+  // Morphs that scale or turn each harmonic by an amount that depends only on
+  // its number, the same in every frame, so they give the same result before
+  // or after Spectral Time Skew. Not Random Amplitudes: it caps each frame's
+  // levels, and capping before Skew blends two frames differs from after.
+  force_inline bool commutesWithSkew(SynthOscillator::SpectralMorph morph) {
+    switch (morph) {
+      case SynthOscillator::kLowPass:
+      case SynthOscillator::kHighPass:
+      case SynthOscillator::kPhaseDisperse:
+      case SynthOscillator::kComb:
+      case SynthOscillator::kResonantLowPass:
+      case SynthOscillator::kOddEven:
+        return true;
+      default:
+        return false;
+    }
+  }
+
   // `data` holds Random Amplitudes' seeded values or Vowel's note frequency.
   template<class Source>
   void runMorph(SynthOscillator::SpectralMorph morph_type, float morph_amount,
@@ -753,13 +771,15 @@ namespace vital {
       Frames phases { this, 2 };
       int num_frames = 0;
 
+      // The next morph reads harmonics up to `last_harmonic` only.
       void prepare(const Wavetable::WavetableData* source, SynthOscillator::SpectralMorph type,
-                   float amount, bool need_phases, const poly_float* data) {
+                   float amount, bool need_phases, const poly_float* data, int last_harmonic) {
         source_ = source;
         type_ = type;
         amount_ = amount;
         need_phases_ = need_phases;
         data_ = data;
+        last_harmonic_ = last_harmonic;
         num_frames = source->num_frames;
         clock_ = 0;
         for (auto& frame : cache_) { frame.index = -1; frame.used = 0; }
@@ -783,13 +803,14 @@ namespace vital {
         }
         oldest->index = index;
         oldest->used = ++clock_;
-        memset(spectrum_, 0, sizeof(spectrum_));
-        runMorph(type_, amount_, source_, index, spectrum_, nullptr, Wavetable::kWaveformSize / 2, data_);
+        // The leading poly_float and the bins of harmonics 0 to last_harmonic_.
+        memset(spectrum_, 0, (2 + last_harmonic_ / 2) * sizeof(poly_float));
+        runMorph(type_, amount_, source_, index, spectrum_, nullptr, last_harmonic_, data_);
         const float* bins = reinterpret_cast<const float*>(spectrum_ + 1);
         float* amplitudes = reinterpret_cast<float*>(oldest->values[0]);
         float* normalized = reinterpret_cast<float*>(oldest->values[1]);
         float* phases = reinterpret_cast<float*>(oldest->values[2]);
-        for (int h = 0; h < Wavetable::kNumHarmonics; ++h) {
+        for (int h = 0; h <= last_harmonic_; ++h) {
           const float real = bins[2 * h];
           const float imag = bins[2 * h + 1];
           const float amplitude = std::sqrt(real * real + imag * imag);
@@ -809,6 +830,7 @@ namespace vital {
       float amount_ = 0.0f;
       const poly_float* data_ = nullptr;
       bool need_phases_ = false;
+      int last_harmonic_ = Wavetable::kWaveformSize / 2;
       int clock_ = 0;
   };
 
@@ -1135,6 +1157,7 @@ namespace vital {
       int last_harmonic = std::max<int>(0, WaveFrame::kWaveformSize * futils::exp2(-bin_shift));
       last_harmonic = std::min(last_harmonic, WaveFrame::kWaveformSize / 2);
 
+      const SpectralMorph primary = voice_block_.spectral_morph;
       const SpectralMorph secondary = voice_block_.secondary_spectral_morph;
       const poly_float secondary_values = secondary_spectral_morph_values_[phase_update];
       float secondary_amount = secondary_values[i];
@@ -1147,12 +1170,27 @@ namespace vital {
           return random.buffer(static_cast<int>(input(seed_input)->at(0)[0]));
         return type == kVowel ? &note_frequency : nullptr;
       };
-      const poly_float* primary_data = morphData(voice_block_.spectral_morph, *random_amplitudes_, kSpectralMorphSeed);
+      const poly_float* primary_data = morphData(primary, *random_amplitudes_, kSpectralMorphSeed);
       const poly_float* secondary_data = morphData(secondary, *secondary_random_amplitudes_, kSecondarySpectralMorphSeed);
-      const bool chained = secondary != kNoSpectralMorph && voice_block_.spectral_morph != kNoSpectralMorph;
-      if (chained) {
+      const bool chained = secondary != kNoSpectralMorph && primary != kNoSpectralMorph;
+      // A secondary Skew reads a different frame of the primary for nearly
+      // every harmonic, and the chain runs the primary on each frame read. So a
+      // primary that commutes with Skew runs after it instead, and Skew after
+      // Skew is worked out harmonic by harmonic.
+      const bool skew_first = chained && secondary == kSkew && commutesWithSkew(primary);
+      const bool double_skew = chained && secondary == kSkew && primary == kSkew;
+      // Skew and every morph that commutes with it read only the harmonics
+      // the note plays, so the chain stops there. One more covers morphs that
+      // read harmonics in pairs and keeps Harmonic Scale's top harmonic whole,
+      // since it also gathers from the next one up. Other morphs may read
+      // higher harmonics.
+      const int chain_harmonics = secondary == kSkew ? std::min(last_harmonic + 1, WaveFrame::kWaveformSize / 2)
+                                                     : WaveFrame::kWaveformSize / 2;
+      if (skew_first)
+        spectral_chain_->prepare(wavetable_data, kSkew, secondary_amount, false, nullptr, chain_harmonics);
+      else if (chained && !double_skew) {
         const bool need_phases = secondary == kShepardTone || secondary == kHarmonicShift;
-        spectral_chain_->prepare(wavetable_data, voice_block_.spectral_morph, shift, need_phases, primary_data);
+        spectral_chain_->prepare(wavetable_data, primary, shift, need_phases, primary_data, chain_harmonics);
       }
       // Without a transform a morph leaves its bins for the caller.
       auto morph = [&](int frame, poly_float* dest, FourierTransform* transform) {
@@ -1160,6 +1198,10 @@ namespace vital {
           spectralMorph(wavetable_data, frame, dest, transform, shift, last_harmonic, primary_data);
         else if (!chained)
           runMorph(secondary, secondary_amount, wavetable_data, frame, dest, transform, last_harmonic, secondary_data);
+        else if (double_skew)
+          doubleSkewMorph(wavetable_data, frame, dest, transform, shift, secondary_amount, last_harmonic);
+        else if (skew_first)
+          runMorph(primary, shift, spectral_chain_.get(), frame, dest, transform, last_harmonic, primary_data);
         else
           runMorph(secondary, secondary_amount, spectral_chain_.get(), frame, dest, transform, last_harmonic,
                    secondary_data);
@@ -1186,7 +1228,7 @@ namespace vital {
       if (i == index && morph_amount[i] == morph_amount[i + 1] && wave_index[i] == wave_index[i + 1] &&
           frame_blend[i] == frame_blend[i + 1] &&
           (secondary == kNoSpectralMorph || (secondary_values[i] == secondary_values[i + 1] &&
-           ((!followsPitch(secondary) && !formant_shift && voice_block_.spectral_morph != kVowel) ||
+           ((!followsPitch(secondary) && !formant_shift && primary != kVowel) ||
             voice_increment[i] == voice_increment[i + 1])))) {
         last_buffers_[buffer_index + 1] = wave_buffers_[buffer_index + 1];
         wave_buffers_[buffer_index + 1] = wave_buffers_[buffer_index];
