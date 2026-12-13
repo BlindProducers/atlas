@@ -57,6 +57,9 @@ namespace oscillator_warp_tests {
       const auto secondary = render(0, 0, 0, type, .37f, .37f, 1);
       expect(difference(primary, secondary) < 2e-5, "Secondary-only morph matches primary mode " + std::to_string(type));
     }
+    // Every morph sets the bins through Nyquist, so None leaves nothing of the
+    // buffer's previous waveform there and plays what a fully open Low Pass plays.
+    expect(render(0, 0, 0, 0, 1.0f) == render(0, 0, O::kLowPass, 0, 1.0f), "None matches a fully open Low Pass exactly");
   }
   void testAllPairsAndAutomation() {
     for (int a = 0; a < O::kNumDistortionTypes; ++a)

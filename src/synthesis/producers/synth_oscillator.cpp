@@ -1129,7 +1129,7 @@ namespace vital {
         morph(next_index, next_frame_bins_->values, nullptr);
         poly_float* bins = fourier_buffer + 1;
         const poly_float* next_bins = next_frame_bins_->values + 1;
-        for (int b = 0; b < kMaxPolyIndex; ++b)
+        for (int b = 0; b <= kMaxPolyIndex; ++b)
           bins[b] = utils::interpolate(bins[b], next_bins[b], blend);
         transformAndWrapBuffer(fourier_transform_.get(), fourier_buffer);
       }
