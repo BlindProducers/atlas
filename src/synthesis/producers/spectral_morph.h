@@ -51,6 +51,11 @@ namespace vital {
     return poly_float(0.0f, 0.0f, 1.0f, 1.0f) + 2.0f * poly_index;
   }
 
+  // The wrap below copies the first samples to where the Nyquist bin's real
+  // part goes. A morph must therefore set every bin through Nyquist (poly
+  // index kMaxPolyIndex): a slot it skips still holds samples of the waveform
+  // the buffer played before, which the next inverse transform reads as a
+  // Nyquist component.
   static force_inline void transformAndWrapBuffer(FourierTransform* transform, mono_float* buffer) {
     // A chained stage leaves complex bins for the following morph. Only the
     // last stage converts them to a playable waveform.
@@ -86,7 +91,7 @@ namespace vital {
     for (int i = 0; i <= last_index; ++i)
       wave_start[i] = frequency_amplitudes[i] * normalized_frequencies[i];
 
-    for (int i = last_index + 1; i < kMaxPolyIndex; ++i)
+    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
       wave_start[i] = 0.0f;
 
     transformAndWrapBuffer(transform, dest);
@@ -110,7 +115,7 @@ namespace vital {
       poly_wave_start[i] = value & constants::kSecondMask;
     }
 
-    for (int i = last_index + 1; i < kMaxPolyIndex; ++i)
+    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
       poly_wave_start[i] = 0.0f;
 
     const mono_float* frequency_amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[wavetable_index];
@@ -331,7 +336,7 @@ namespace vital {
       amplitude *= (i + 0.25f) / i;
     }
 
-    for (int i = last_index + 1; i < kMaxPolyIndex; ++i)
+    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
       wave_start[i] = 0.0f;
 
     transformAndWrapBuffer(transform, dest);
@@ -440,7 +445,7 @@ namespace vital {
       wave_start[real_index] = shift * utils::interpolate(real_from, real_to, t);
       wave_start[real_index + 1] = shift * utils::interpolate(imag_from, imag_to, t);
     }
-    for (int i = 2 * (last_index + 1); i < WaveFrame::kWaveformSize; ++i)
+    for (int i = 2 * (last_index + 1); i < 2 * kNumHarmonics; ++i)
       wave_start[i] = 0.0f;
 
     transformAndWrapBuffer(transform, dest);
@@ -514,7 +519,7 @@ namespace vital {
     const mono_float* normalized = (const mono_float*)wavetable_data->normalized_frequencies[wavetable_index];
     mono_float* wave_start = (mono_float*)(dest + 1);
     mono_float* index_data = (mono_float*)(poly_data_start);
-    memset(wave_start, 0, WaveFrame::kWaveformSize * sizeof(mono_float));
+    memset(wave_start, 0, 2 * kNumHarmonics * sizeof(mono_float));
 
     float dc_amplitude = amplitudes[0];
     wave_start[0] = dc_amplitude * normalized[0];
