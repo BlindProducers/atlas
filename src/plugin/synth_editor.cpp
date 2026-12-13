@@ -765,11 +765,11 @@ namespace {
   }
 
   // Whether an oscillator mode's value shows the seed row it decides: Random
-  // Amplitudes for a frequency morph, Frozen for phase randomization.
+  // Amplitudes or Scramble for a frequency morph, Frozen for phase randomization.
   bool modeShowsSeed(const String& mode_id, int value) {
     if (mode_id.endsWith("_random_phase_mode"))
       return value == vital::SynthOscillator::kRandomPhaseFrozen;
-    return value == vital::SynthOscillator::kRandomAmplitudes;
+    return value == vital::SynthOscillator::kRandomAmplitudes || value == vital::SynthOscillator::kScramble;
   }
 
   // The Randomize button that follows an oscillator seed row, as title and
@@ -778,8 +778,8 @@ namespace {
     if (!id.startsWith("osc_"))
       return {};
     if (id.endsWith("_spectral_morph_seed"))
-      return { id.contains("_secondary_") ? "Randomize secondary amplitudes seed" : "Randomize amplitudes seed",
-               "Choose a new random amplitudes pattern for this morph slot" };
+      return { id.contains("_secondary_") ? "Randomize secondary morph seed" : "Randomize morph seed",
+               "Choose a new random pattern for this morph slot" };
     if (id.endsWith("_random_phase_seed"))
       return { "Randomize phase seed", "Choose a new frozen phase pattern for this oscillator" };
     return {};
@@ -4014,7 +4014,7 @@ namespace {
       if (suffix == "secondary_spectral_morph_spread") return "Offset the secondary frequency morph amount across unison voices. Needs Spectral Unison, like Frequency Morph Spread.";
       if (suffix == "spectral_morph_type") return "Choose the oscillator frequency morph mode.";
       if (suffix == "spectral_morph_seed" || suffix == "secondary_spectral_morph_seed")
-        return "Choose a repeatable Random Amplitudes pattern from 0 to 65535. Zero restores the original pattern. "
+        return "Choose a repeatable Random Amplitudes or Scramble pattern from 0 to 65535. Zero restores the original pattern. "
                "The seed is saved with the preset. Use the following Randomize button to try a new pattern.";
       if (suffix == "spectral_morph_amount") return "Set how strongly the frequency morph is applied.";
       if (suffix == "spectral_morph_spread") return "Offset frequency morph amount across stereo or unison voices.";
@@ -9251,7 +9251,7 @@ bool SynthEditor::shouldShowParameterInSection(const String& sectionName, AudioP
 
   if (parameter_id.startsWith("osc_") && parameter_id.endsWith("_spectral_morph_seed")) {
     const String mode_id = parameter_id.dropLastCharacters(4) + "type";
-    return static_cast<int>(engineValueFor(parameterBridge(mode_id))) == vital::SynthOscillator::kRandomAmplitudes;
+    return modeShowsSeed(mode_id, static_cast<int>(engineValueFor(parameterBridge(mode_id))));
   }
 
   if (parameter_id.startsWith("osc_") && parameter_id.endsWith("_random_phase_seed")) {

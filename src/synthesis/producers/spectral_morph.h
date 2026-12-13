@@ -44,6 +44,19 @@ namespace vital {
   static constexpr mono_float kMinSpectralGateAmount = 1.0f / 1024.0f;
   static constexpr int kNumVowels = 5;
   static constexpr int kNumVowelFormants = 5;
+  // Harmonic Scan: 0% picks the fundamental, 100% harmonic 32.
+  static constexpr mono_float kScanHarmonics = 32.0f;
+  // Spectral Fold: the fold point falls from harmonic 2048 (0%), above every
+  // harmonic, to harmonic 2 (100%).
+  static constexpr mono_float kFoldOctaves = 10.0f;
+  // Harmonic Ring Mod: the wave times its own harmonic 0 (0%) to 16 (100%).
+  static constexpr mono_float kMaxRingModHarmonic = 16.0f;
+  // Scramble: how many harmonics away a harmonic can read its level, at 100%.
+  static constexpr mono_float kMaxScramble = 16.0f;
+  // Phase Shimmer: wave rebuilds (7 ms each) between a phase's random targets,
+  // and the harmonic count over which the depth rises from the fundamental.
+  static constexpr int kShimmerRebuilds = 12;
+  static constexpr mono_float kShimmerRampHarmonics = 8.0f;
 
   // Each poly_float of a spectrum holds the real and imaginary parts of
   // harmonics 2i (lanes 0-1) and 2i + 1 (lanes 2-3).
@@ -78,6 +91,17 @@ namespace vital {
     transformAndWrapBuffer(transform, (mono_float*)buffer);
   }
 
+  // Clears a morph's bins from float index `first` up: all of them before the
+  // inverse transform, which reads them all. Without a transform, only those
+  // up to the last harmonic: a morph chain reads no more, and Smooth
+  // interpolation clears its buffers itself.
+  static force_inline void clearBins(mono_float* bins, int first, int last_harmonic, int end,
+                                     const FourierTransform* transform) {
+    int stop = transform ? end : std::min(end, 2 * (last_harmonic + 1));
+    for (int i = first; i < stop; ++i)
+      bins[i] = 0.0f;
+  }
+
   template<class Source>
   static void passthroughMorph(const Source* wavetable_data,
                                int wavetable_index, poly_float* dest, FourierTransform* transform,
@@ -91,8 +115,8 @@ namespace vital {
     for (int i = 0; i <= last_index; ++i)
       wave_start[i] = frequency_amplitudes[i] * normalized_frequencies[i];
 
-    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
-      wave_start[i] = 0.0f;
+    clearBins((mono_float*)wave_start, poly_float::kSize * (last_index + 1), last_harmonic,
+              poly_float::kSize * (kMaxPolyIndex + 1), transform);
 
     transformAndWrapBuffer(transform, dest);
   }
@@ -115,8 +139,8 @@ namespace vital {
       poly_wave_start[i] = value & constants::kSecondMask;
     }
 
-    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
-      poly_wave_start[i] = 0.0f;
+    clearBins((mono_float*)poly_wave_start, poly_float::kSize * (last_index + 1), last_harmonic,
+              poly_float::kSize * (kMaxPolyIndex + 1), transform);
 
     const mono_float* frequency_amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[wavetable_index];
     const mono_float* normalized = (const mono_float*)wavetable_data->normalized_frequencies[wavetable_index];
@@ -176,6 +200,20 @@ namespace vital {
     return { from_index, std::min(1.0f, shifted_index - from_index) };
   }
 
+  // Reads a frame's levels and normalized harmonics, needed only up to
+  // `harmonic`. SynthOscillator's morph chain specializes it to make the
+  // frame only that far, since Spectral Time Skew reads few harmonics from
+  // each of many frames.
+  template<class Source>
+  struct FrameReader {
+    static force_inline const mono_float* amplitudes(const Source* source, int frame, int harmonic) {
+      return (const mono_float*)source->frequency_amplitudes[frame];
+    }
+    static force_inline const mono_float* normalized(const Source* source, int frame, int harmonic) {
+      return (const mono_float*)source->normalized_frequencies[frame];
+    }
+  };
+
   // A harmonic's level and phase (as cosine and sine) blended between the
   // two frames of `position`. `real_index` is twice the harmonic number.
   template<class Source>
@@ -183,13 +221,14 @@ namespace vital {
                                               float& amplitude, float& real, float& imag) {
     int from_index = position.from_index;
     int to_index = from_index + 1;
+    int harmonic = real_index / 2;
     float t = position.t;
-    const mono_float* from_amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[from_index];
-    const mono_float* to_amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[to_index];
+    const mono_float* from_amplitudes = FrameReader<Source>::amplitudes(wavetable_data, from_index, harmonic);
+    const mono_float* to_amplitudes = FrameReader<Source>::amplitudes(wavetable_data, to_index, harmonic);
     amplitude = utils::interpolate(from_amplitudes[real_index], to_amplitudes[real_index], t);
 
-    const mono_float* from_normalized = (const mono_float*)wavetable_data->normalized_frequencies[from_index];
-    const mono_float* to_normalized = (const mono_float*)wavetable_data->normalized_frequencies[to_index];
+    const mono_float* from_normalized = FrameReader<Source>::normalized(wavetable_data, from_index, harmonic);
+    const mono_float* to_normalized = FrameReader<Source>::normalized(wavetable_data, to_index, harmonic);
     real = utils::interpolate(from_normalized[real_index], to_normalized[real_index], t);
     imag = utils::interpolate(from_normalized[real_index + 1], to_normalized[real_index + 1], t);
   }
@@ -206,11 +245,10 @@ namespace vital {
       return;
     }
 
-    float dc_amplitude = wavetable_data->frequency_amplitudes[wavetable_index][0][0];
-    float dc_real = wavetable_data->normalized_frequencies[wavetable_index][0][0];
-    float dc_imag = wavetable_data->normalized_frequencies[wavetable_index][0][1];
-    wave_start[0] = dc_amplitude * dc_real;
-    wave_start[1] = dc_amplitude * dc_imag;
+    const mono_float* dc_normalized = FrameReader<Source>::normalized(wavetable_data, wavetable_index, 0);
+    float dc_amplitude = FrameReader<Source>::amplitudes(wavetable_data, wavetable_index, 0)[0];
+    wave_start[0] = dc_amplitude * dc_normalized[0];
+    wave_start[1] = dc_amplitude * dc_normalized[1];
 
     float base_wavetable_t = wavetable_index / (kNumOscillatorWaveFrames - 1.0f);
     for (int i = 1; i <= last_harmonic; ++i) {
@@ -223,8 +261,7 @@ namespace vital {
       wave_start[real_index + 1] = amplitude * imag;
     }
 
-    for (int i = 2 * (last_harmonic + 1); i < 2 * WaveFrame::kWaveformSize; ++i)
-      wave_start[i] = 0.0f;
+    clearBins(wave_start, 2 * (last_harmonic + 1), last_harmonic, 2 * WaveFrame::kWaveformSize, transform);
 
     transformAndWrapBuffer(transform, dest);
   }
@@ -271,8 +308,7 @@ namespace vital {
       wave_start[real_index + 1] = amplitude * utils::interpolate(imags[0], imags[1], outer.t);
     }
 
-    for (int i = 2 * (last_harmonic + 1); i < 2 * kNumHarmonics; ++i)
-      wave_start[i] = 0.0f;
+    clearBins(wave_start, 2 * (last_harmonic + 1), last_harmonic, 2 * kNumHarmonics, transform);
 
     transformAndWrapBuffer(transform, dest);
   }
@@ -309,8 +345,8 @@ namespace vital {
 
       wave_start[i] = amplitude * utils::maskLoad(imag, real, constants::kLeftMask);
     }
-    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
-      wave_start[i] = 0.0f;
+    clearBins((mono_float*)wave_start, poly_float::kSize * (last_index + 1), last_harmonic,
+              poly_float::kSize * (kMaxPolyIndex + 1), transform);
 
     transformAndWrapBuffer(transform, dest);
   }
@@ -336,8 +372,8 @@ namespace vital {
       amplitude *= (i + 0.25f) / i;
     }
 
-    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
-      wave_start[i] = 0.0f;
+    clearBins((mono_float*)wave_start, poly_float::kSize * (last_index + 1), last_harmonic,
+              poly_float::kSize * (kMaxPolyIndex + 1), transform);
 
     transformAndWrapBuffer(transform, dest);
   }
@@ -359,8 +395,8 @@ namespace vital {
     for (int i = 0; i <= last_index; ++i)
       wave_start[i] = frequency_amplitudes[i] * normalized_frequencies[i];
 
-    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
-      wave_start[i] = 0.0f;
+    clearBins((mono_float*)wave_start, poly_float::kSize * (last_index + 1), last_harmonic,
+              poly_float::kSize * (kMaxPolyIndex + 1), transform);
 
     poly_float last_mult = 1.0f;
     if (t >= 1.0f)
@@ -394,8 +430,8 @@ namespace vital {
     for (int i = start_index; i <= last_index; ++i)
       wave_start[i] = frequency_amplitudes[i] * normalized_frequencies[i];
 
-    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
-      wave_start[i] = 0.0f;
+    clearBins((mono_float*)wave_start, poly_float::kSize * (last_index + 1), last_harmonic,
+              poly_float::kSize * (kMaxPolyIndex + 1), transform);
 
     poly_float last_mult = 1.0f;
     if (t >= 1.0f)
@@ -445,8 +481,7 @@ namespace vital {
       wave_start[real_index] = shift * utils::interpolate(real_from, real_to, t);
       wave_start[real_index + 1] = shift * utils::interpolate(imag_from, imag_to, t);
     }
-    for (int i = 2 * (last_index + 1); i < 2 * kNumHarmonics; ++i)
-      wave_start[i] = 0.0f;
+    clearBins(wave_start, 2 * (last_index + 1), last_harmonic, 2 * kNumHarmonics, transform);
 
     transformAndWrapBuffer(transform, dest);
   }
@@ -456,7 +491,8 @@ namespace vital {
                                  int wavetable_index, poly_float* dest, FourierTransform* transform,
                                  float shift, int last_harmonic, const poly_float* data_buffer) {
     mono_float* wave_start = (mono_float*)(dest + 1);
-    memset(wave_start, 0, 2 * WaveFrame::kWaveformSize * sizeof(mono_float));
+    // It adds into each bin, up to the one after the last harmonic.
+    clearBins(wave_start, 0, last_harmonic + 1, 2 * WaveFrame::kWaveformSize, transform);
     int harmonics = std::min<int>(kNumHarmonics, (last_harmonic - 1) / shift + 1);
 
     const mono_float* amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[wavetable_index];
@@ -584,8 +620,8 @@ namespace vital {
 
       wave_start[i] = amplitude * normalized_frequencies[i];
     }
-    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
-      wave_start[i] = 0.0f;
+    clearBins((mono_float*)wave_start, poly_float::kSize * (last_index + 1), last_harmonic,
+              poly_float::kSize * (kMaxPolyIndex + 1), transform);
 
     transformAndWrapBuffer(transform, dest);
   }
@@ -608,8 +644,8 @@ namespace vital {
       poly_float gain = poly_float::abs(futils::sin1(turns));
       wave_start[i] = gain * frequency_amplitudes[i] * normalized_frequencies[i];
     }
-    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
-      wave_start[i] = 0.0f;
+    clearBins((mono_float*)wave_start, poly_float::kSize * (last_index + 1), last_harmonic,
+              poly_float::kSize * (kMaxPolyIndex + 1), transform);
 
     transformAndWrapBuffer(transform, dest);
   }
@@ -643,8 +679,8 @@ namespace vital {
       poly_float gain = ladderLowPassGain(harmonicNumbers(i) * inverse_cutoff) * scale;
       wave_start[i] = gain * frequency_amplitudes[i] * normalized_frequencies[i];
     }
-    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
-      wave_start[i] = 0.0f;
+    clearBins((mono_float*)wave_start, poly_float::kSize * (last_index + 1), last_harmonic,
+              poly_float::kSize * (kMaxPolyIndex + 1), transform);
 
     transformAndWrapBuffer(transform, dest);
   }
@@ -670,21 +706,154 @@ namespace vital {
     wave_start[0] = frequency_amplitudes[0] * normalized_frequencies[0];
     for (int i = 1; i <= last_index; ++i)
       wave_start[i] = gain * frequency_amplitudes[i] * normalized_frequencies[i];
-    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
-      wave_start[i] = 0.0f;
+    clearBins((mono_float*)wave_start, poly_float::kSize * (last_index + 1), last_harmonic,
+              poly_float::kSize * (kMaxPolyIndex + 1), transform);
 
     transformAndWrapBuffer(transform, dest);
+  }
+
+  // The bin a fraction t of the way from source harmonic `harmonic` down to the
+  // one below: the level is interpolated and the phase turns the short way, so
+  // a morph that reads between harmonics changes the wave smoothly. Below the
+  // fundamental the level fades instead, since DC never moves.
+  static force_inline void readHarmonicBelow(const mono_float* amplitudes, const mono_float* normalized,
+                                             const mono_float* phases, int harmonic, float t,
+                                             mono_float& real, mono_float& imag) {
+    int from = 2 * harmonic;
+    int to = from - 2;
+    float amplitude;
+    if (t == 0.0f || to == 0) {
+      amplitude = to == 0 ? (1.0f - t) * amplitudes[from] : amplitudes[from];
+      real = normalized[from];
+      imag = normalized[from + 1];
+    }
+    else {
+      amplitude = utils::interpolate(amplitudes[from], amplitudes[to], t);
+      float from_phase = phases[from] * (0.5f / kPi);
+      float delta_phase = phases[to] * (0.5f / kPi) - from_phase;
+      delta_phase -= std::round(delta_phase);
+      float phase = from_phase + delta_phase * t;
+      real = futils::sin(utils::mod(phase + 0.75f)[0] - 0.5f);
+      imag = futils::sin(utils::mod(phase + 0.5f)[0] - 0.5f);
+    }
+    real = amplitude * real;
+    imag = amplitude * imag;
+  }
+
+  // The bin at `position`, above 0 and at most the last harmonic stored.
+  static force_inline void readHarmonicAt(const mono_float* amplitudes, const mono_float* normalized,
+                                          const mono_float* phases, float position,
+                                          mono_float& real, mono_float& imag) {
+    int harmonic = static_cast<int>(std::ceil(position));
+    readHarmonicBelow(amplitudes, normalized, phases, harmonic, harmonic - position, real, imag);
+  }
+
+  // The energy of harmonics 1 to last_harmonic.
+  static force_inline float harmonicEnergy(const mono_float* amplitudes, int last_harmonic) {
+    float energy = 0.0f;
+    for (int h = 1; h <= last_harmonic; ++h)
+      energy += amplitudes[2 * h] * amplitudes[2 * h];
+    return energy;
+  }
+
+  // Scales harmonics 1 to last_harmonic to `energy`, by at most max_gain.
+  static force_inline void matchEnergy(mono_float* bins, int last_harmonic, float energy, float max_gain) {
+    float current = 0.0f;
+    for (int i = 2; i < 2 * (last_harmonic + 1); ++i)
+      current += bins[i] * bins[i];
+    float gain = current > 0.0f ? std::min(std::sqrt(energy / current), max_gain) : 0.0f;
+    for (int i = 2; i < 2 * (last_harmonic + 1); ++i)
+      bins[i] *= gain;
+  }
+
+  // How much a loudness meter counts power at `frequency` Hz: the K weighting
+  // of ITU-R BS.1770 (a high-pass at 38 Hz and a 4 dB shelf above 1.7 kHz),
+  // in analog form so it holds at every sample rate, without its overall gain.
+  static force_inline float loudnessWeight(float frequency) {
+    constexpr float kHighPass = 1.0f / (38.13547f * 38.13547f);
+    constexpr float kHighPassDamping = 1.0f / (0.500327f * 0.500327f);
+    constexpr float kShelf = 1.0f / (1681.9745f * 1681.9745f);
+    constexpr float kShelfGain = 1.2589254f;
+    constexpr float kShelfDamping = kShelfGain / (0.70717524f * 0.70717524f);
+    float squared = frequency * frequency;
+    float x = squared * kHighPass;
+    float w = squared * kShelf;
+    float high_pass = (1.0f - x) * (1.0f - x) + x * kHighPassDamping;
+    float shelf_top = (1.0f - kShelfGain * w) * (1.0f - kShelfGain * w) + w * kShelfDamping;
+    float shelf_bottom = (kShelfGain - w) * (kShelfGain - w) + w * kShelfDamping;
+    return x * x * shelf_top / (high_pass * shelf_bottom);
+  }
+
+  // Scales harmonics 1 to last_harmonic so the note, at the frequency
+  // `fundamental` holds, is no louder to a loudness meter than the source's
+  // harmonics and has no more energy, with at most max_gain. Without a
+  // fundamental only the energy counts.
+  static force_inline void matchLoudness(mono_float* bins, const mono_float* amplitudes, int last_harmonic,
+                                         const poly_float* fundamental, float max_gain) {
+    float frequency = fundamental ? fundamental[0][0] : 0.0f;
+    float energy = 0.0f;
+    float loudness = 0.0f;
+    float current_energy = 0.0f;
+    float current_loudness = 0.0f;
+    for (int h = 1; h <= last_harmonic; ++h) {
+      float weight = frequency > 0.0f ? loudnessWeight(h * frequency) : 1.0f;
+      float source = amplitudes[2 * h] * amplitudes[2 * h];
+      float result = bins[2 * h] * bins[2 * h] + bins[2 * h + 1] * bins[2 * h + 1];
+      energy += source;
+      loudness += weight * source;
+      current_energy += result;
+      current_loudness += weight * result;
+    }
+    float squared_gain = max_gain * max_gain;
+    if (energy < squared_gain * current_energy)
+      squared_gain = energy / current_energy;
+    if (loudness < squared_gain * current_loudness)
+      squared_gain = loudness / current_loudness;
+    float gain = std::sqrt(squared_gain);
+    for (int i = 2; i < 2 * (last_harmonic + 1); ++i)
+      bins[i] *= gain;
+  }
+
+  // Copies DC and harmonics up to `harmonic` unchanged.
+  static force_inline void copyHarmonics(const mono_float* amplitudes, const mono_float* normalized,
+                                         int harmonic, mono_float* bins) {
+    for (int h = 0; h <= harmonic; ++h) {
+      bins[2 * h] = amplitudes[2 * h] * normalized[2 * h];
+      bins[2 * h + 1] = amplitudes[2 * h] * normalized[2 * h + 1];
+    }
+  }
+
+  // lowbias32 (Chris Wellons): an integer hash, the same on every platform.
+  static force_inline uint32_t mixBits(uint32_t x) {
+    x ^= x >> 16;
+    x *= 0x7feb352du;
+    x ^= x >> 15;
+    x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+  }
+
+  // A hashed value in [0, 1).
+  static force_inline float hashUnit(uint32_t x) {
+    return (mixBits(x) >> 8) * (1.0f / (1 << 24));
   }
 
   // Moves every harmonic up by the same number of harmonics; their spacing, and
   // so the pitch, stays. A fractional shift reads the spectrum between two
   // source harmonics: the level is interpolated and the phase turns the short
   // way, so the level holds between whole steps and the waveform changes
-  // smoothly as the shift moves.
+  // smoothly as the shift moves. Harmonics moved up to where the ear is more
+  // sensitive would sound louder, so the wave turns down to the source's
+  // loudness; it never turns up. `data_buffer` holds the note's frequency.
   template<class Source>
   static void harmonicShiftMorph(const Source* wavetable_data,
                                  int wavetable_index, poly_float* dest, FourierTransform* transform,
                                  float shift, int last_harmonic, const poly_float* data_buffer) {
+    if (shift <= 0.0f) {
+      passthroughMorph(wavetable_data, wavetable_index, dest, transform, shift, last_harmonic, data_buffer);
+      return;
+    }
+
     const mono_float* amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[wavetable_index];
     const mono_float* normalized = (const mono_float*)wavetable_data->normalized_frequencies[wavetable_index];
     const mono_float* phases = (const mono_float*)wavetable_data->phases[wavetable_index];
@@ -699,31 +868,11 @@ namespace vital {
     for (int i = 2; i < 2 * first_harmonic; ++i)
       wave_start[i] = 0.0f;
 
-    for (int h = first_harmonic; h <= last_harmonic; ++h) {
-      // Harmonic h reads source harmonic h - shift, between `from` and `to`.
-      int from = 2 * (h - whole_shift);
-      int to = from - 2;
-      float amplitude, real, imag;
-      if (t == 0.0f || to == 0) {
-        // A whole shift, or the moved fundamental fading in: DC never moves.
-        amplitude = to == 0 ? (1.0f - t) * amplitudes[from] : amplitudes[from];
-        real = normalized[from];
-        imag = normalized[from + 1];
-      }
-      else {
-        amplitude = utils::interpolate(amplitudes[from], amplitudes[to], t);
-        float from_phase = phases[from] * (0.5f / kPi);
-        float delta_phase = phases[to] * (0.5f / kPi) - from_phase;
-        delta_phase -= std::round(delta_phase);
-        float phase = from_phase + delta_phase * t;
-        real = futils::sin(utils::mod(phase + 0.75f)[0] - 0.5f);
-        imag = futils::sin(utils::mod(phase + 0.5f)[0] - 0.5f);
-      }
-      wave_start[2 * h] = amplitude * real;
-      wave_start[2 * h + 1] = amplitude * imag;
-    }
-    for (int i = 2 * (last_harmonic + 1); i < 2 * kNumHarmonics; ++i)
-      wave_start[i] = 0.0f;
+    // Harmonic h reads source harmonic h - shift.
+    for (int h = first_harmonic; h <= last_harmonic; ++h)
+      readHarmonicBelow(amplitudes, normalized, phases, h - whole_shift, t, wave_start[2 * h], wave_start[2 * h + 1]);
+    matchLoudness(wave_start, amplitudes, last_harmonic, data_buffer, 1.0f);
+    clearBins(wave_start, 2 * (last_harmonic + 1), last_harmonic, 2 * kNumHarmonics, transform);
 
     transformAndWrapBuffer(transform, dest);
   }
@@ -785,8 +934,8 @@ namespace vital {
     for (int i = 0; i <= last_index; ++i)
       wave_start[i] = wave_start[i] * scale * normalized_frequencies[i];
     wave_start[0] += dc_lanes * frequency_amplitudes[0] * normalized_frequencies[0];
-    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
-      wave_start[i] = 0.0f;
+    clearBins((mono_float*)wave_start, poly_float::kSize * (last_index + 1), last_harmonic,
+              poly_float::kSize * (kMaxPolyIndex + 1), transform);
 
     transformAndWrapBuffer(transform, dest);
   }
@@ -823,8 +972,8 @@ namespace vital {
     }
     wave_start[0] = utils::maskLoad(wave_start[0], frequency_amplitudes[0] * normalized_frequencies[0],
                                     constants::kFirstMask);
-    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
-      wave_start[i] = 0.0f;
+    clearBins((mono_float*)wave_start, poly_float::kSize * (last_index + 1), last_harmonic,
+              poly_float::kSize * (kMaxPolyIndex + 1), transform);
 
     transformAndWrapBuffer(transform, dest);
   }
@@ -892,8 +1041,231 @@ namespace vital {
     for (int i = 0; i <= last_index; ++i)
       wave_start[i] = wave_start[i] * scale;
     wave_start[0] += dc_lanes * frequency_amplitudes[0] * normalized_frequencies[0];
-    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
-      wave_start[i] = 0.0f;
+    clearBins((mono_float*)wave_start, poly_float::kSize * (last_index + 1), last_harmonic,
+              poly_float::kSize * (kMaxPolyIndex + 1), transform);
+
+    transformAndWrapBuffer(transform, dest);
+  }
+
+  // Lets one harmonic through at a time: `centre` (1 or above) picks it, and
+  // between two whole harmonics both pass, crossfaded at equal power. The
+  // result keeps the wave's energy, gaining at most 36 dB, so each harmonic
+  // plays at the wave's loudness while one the wave lacks stays silent. DC stays.
+  template<class Source>
+  static void harmonicScanMorph(const Source* wavetable_data,
+                                int wavetable_index, poly_float* dest, FourierTransform* transform,
+                                float centre, int last_harmonic, const poly_float* data_buffer) {
+    static constexpr mono_float kMaxGain = 64.0f;
+    const mono_float* amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[wavetable_index];
+    const mono_float* normalized = (const mono_float*)wavetable_data->normalized_frequencies[wavetable_index];
+    mono_float* wave_start = (mono_float*)(dest + 1);
+
+    clearBins(wave_start, 0, last_harmonic, poly_float::kSize * (kMaxPolyIndex + 1), transform);
+    copyHarmonics(amplitudes, normalized, 0, wave_start);
+
+    int lower = static_cast<int>(centre);
+    float t = centre - lower;
+    const float gains[2] = { futils::sin(0.25f * (1.0f - t)), futils::sin(0.25f * t) };
+    for (int k = 0; k < 2; ++k) {
+      int h = lower + k;
+      if (h < 1 || h > last_harmonic)
+        continue;
+      wave_start[2 * h] = gains[k] * amplitudes[2 * h] * normalized[2 * h];
+      wave_start[2 * h + 1] = gains[k] * amplitudes[2 * h] * normalized[2 * h + 1];
+    }
+    matchEnergy(wave_start, last_harmonic, harmonicEnergy(amplitudes, last_harmonic), kMaxGain);
+
+    transformAndWrapBuffer(transform, dest);
+  }
+
+  // Folds the harmonics above `fold` back down, as sampling at twice the fold
+  // point would alias them: harmonic p lands on 2 fold - p, and on 2 fold k +/- p
+  // after more folds, its phase mirrored when it lands reflected. Landing
+  // between harmonics, it is read between them, and the harmonic nearest the
+  // fold fades with it, so the fold point moves smoothly. The result keeps the
+  // wave's energy. DC stays and never takes a folded harmonic.
+  template<class Source>
+  static void spectralFoldMorph(const Source* wavetable_data,
+                                int wavetable_index, poly_float* dest, FourierTransform* transform,
+                                float fold, int last_harmonic, const poly_float* data_buffer) {
+    static constexpr mono_float kMaxGain = 4.0f;
+    if (fold >= last_harmonic + 1.0f) {
+      passthroughMorph(wavetable_data, wavetable_index, dest, transform, fold, last_harmonic, data_buffer);
+      return;
+    }
+
+    const mono_float* amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[wavetable_index];
+    const mono_float* normalized = (const mono_float*)wavetable_data->normalized_frequencies[wavetable_index];
+    const mono_float* phases = (const mono_float*)wavetable_data->phases[wavetable_index];
+    mono_float* wave_start = (mono_float*)(dest + 1);
+
+    copyHarmonics(amplitudes, normalized, 0, wave_start);
+    const float period = 2.0f * fold;
+    for (int m = 1; m <= last_harmonic; ++m) {
+      float weight = utils::clamp(fold - m, 0.0f, 1.0f);
+      float real = 0.0f;
+      float imag = 0.0f;
+      if (weight > 0.0f) {
+        real = amplitudes[2 * m] * normalized[2 * m];
+        imag = amplitudes[2 * m] * normalized[2 * m + 1];
+        for (int k = 1; period * k - m <= last_harmonic; ++k) {
+          float add_real, add_imag;
+          readHarmonicAt(amplitudes, normalized, phases, period * k - m, add_real, add_imag);
+          real += add_real;
+          imag -= add_imag;
+          if (period * k + m <= last_harmonic) {
+            readHarmonicAt(amplitudes, normalized, phases, period * k + m, add_real, add_imag);
+            real += add_real;
+            imag += add_imag;
+          }
+        }
+      }
+      wave_start[2 * m] = weight * real;
+      wave_start[2 * m + 1] = weight * imag;
+    }
+    matchEnergy(wave_start, last_harmonic, harmonicEnergy(amplitudes, last_harmonic), kMaxGain);
+    clearBins(wave_start, 2 * (last_harmonic + 1), last_harmonic, 2 * kNumHarmonics, transform);
+
+    transformAndWrapBuffer(transform, dest);
+  }
+
+  // Multiplies the wave by a cosine at `offset` times the fundamental: each
+  // harmonic h splits into h + offset and h - offset, half each, and a part
+  // that would fall below 0 lands mirrored above it. A fractional offset reads
+  // between harmonics, so the result stays in tune. It keeps the note's
+  // loudness, without adding energy, so the level a ring modulator loses comes
+  // back only as far as the new harmonics don't sound louder. DC stays and
+  // takes nothing. `data_buffer` holds the note's frequency.
+  template<class Source>
+  static void harmonicRingModMorph(const Source* wavetable_data,
+                                   int wavetable_index, poly_float* dest, FourierTransform* transform,
+                                   float offset, int last_harmonic, const poly_float* data_buffer) {
+    static constexpr mono_float kMaxGain = 4.0f;
+    if (offset <= 0.0f) {
+      passthroughMorph(wavetable_data, wavetable_index, dest, transform, offset, last_harmonic, data_buffer);
+      return;
+    }
+
+    const mono_float* amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[wavetable_index];
+    const mono_float* normalized = (const mono_float*)wavetable_data->normalized_frequencies[wavetable_index];
+    const mono_float* phases = (const mono_float*)wavetable_data->phases[wavetable_index];
+    mono_float* wave_start = (mono_float*)(dest + 1);
+
+    copyHarmonics(amplitudes, normalized, 0, wave_start);
+    for (int m = 1; m <= last_harmonic; ++m) {
+      float real = 0.0f;
+      float imag = 0.0f;
+      float add_real, add_imag;
+      float above = m + offset;
+      if (above <= last_harmonic) {
+        readHarmonicAt(amplitudes, normalized, phases, above, add_real, add_imag);
+        real += add_real;
+        imag += add_imag;
+      }
+      float below = m - offset;
+      if (below > 0.0f) {
+        readHarmonicAt(amplitudes, normalized, phases, below, add_real, add_imag);
+        real += add_real;
+        imag += add_imag;
+      }
+      else if (below < 0.0f && -below <= last_harmonic) {
+        readHarmonicAt(amplitudes, normalized, phases, -below, add_real, add_imag);
+        real += add_real;
+        imag -= add_imag;
+      }
+      wave_start[2 * m] = 0.5f * real;
+      wave_start[2 * m + 1] = 0.5f * imag;
+    }
+    matchLoudness(wave_start, amplitudes, last_harmonic, data_buffer, kMaxGain);
+    clearBins(wave_start, 2 * (last_harmonic + 1), last_harmonic, 2 * kNumHarmonics, transform);
+
+    transformAndWrapBuffer(transform, dest);
+  }
+
+  // Each harmonic from 2 up reads its level and phase from up to `distance`
+  // harmonics away, in a direction and by a share set by the seeded values in
+  // data_buffer, so each seed gives its own timbre. Reads past either end of
+  // that range turn back. The fundamental and DC stay, so the pitch holds,
+  // and the result keeps the wave's energy.
+  template<class Source>
+  static void scrambleMorph(const Source* wavetable_data,
+                            int wavetable_index, poly_float* dest, FourierTransform* transform,
+                            float distance, int last_harmonic, const poly_float* data_buffer) {
+    static constexpr mono_float kMaxGain = 4.0f;
+    static constexpr int kFirstMoved = 2;
+    if (distance <= 0.0f || data_buffer == nullptr || last_harmonic <= kFirstMoved) {
+      passthroughMorph(wavetable_data, wavetable_index, dest, transform, distance, last_harmonic, data_buffer);
+      return;
+    }
+
+    const mono_float* amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[wavetable_index];
+    const mono_float* normalized = (const mono_float*)wavetable_data->normalized_frequencies[wavetable_index];
+    const mono_float* phases = (const mono_float*)wavetable_data->phases[wavetable_index];
+    // A value in [-1, 1) for each harmonic, as Random Amplitudes reads them.
+    const mono_float* random = (const mono_float*)data_buffer;
+    mono_float* wave_start = (mono_float*)(dest + 1);
+
+    copyHarmonics(amplitudes, normalized, kFirstMoved - 1, wave_start);
+    const float low = kFirstMoved;
+    const float high = last_harmonic;
+    for (int m = kFirstMoved; m <= last_harmonic; ++m) {
+      float position = m + distance * random[2 * m];
+      if (position < low)
+        position = 2.0f * low - position;
+      if (position > high)
+        position = 2.0f * high - position;
+      position = utils::clamp(position, low, high);
+      readHarmonicAt(amplitudes, normalized, phases, position, wave_start[2 * m], wave_start[2 * m + 1]);
+    }
+    matchEnergy(wave_start, last_harmonic, harmonicEnergy(amplitudes, last_harmonic), kMaxGain);
+    clearBins(wave_start, 2 * (last_harmonic + 1), last_harmonic, 2 * kNumHarmonics, transform);
+
+    transformAndWrapBuffer(transform, dest);
+  }
+
+  // Turns each harmonic's phase by a smooth random amount that wanders as the
+  // wave rebuilds: a new target every kShimmerRebuilds rebuilds, reached along
+  // an S curve, each harmonic on its own schedule. `depth` (0 to 1) sets how far
+  // a phase can turn, up to half a cycle, rising over the first harmonics so
+  // the low ones and the pitch stay steady. Levels never change.
+  // data_buffer[0][0] counts the voice's rebuilds.
+  template<class Source>
+  static void phaseShimmerMorph(const Source* wavetable_data,
+                                int wavetable_index, poly_float* dest, FourierTransform* transform,
+                                float depth, int last_harmonic, const poly_float* data_buffer) {
+    static constexpr int kFirstMoved = 2;
+    if (depth <= 0.0f) {
+      passthroughMorph(wavetable_data, wavetable_index, dest, transform, depth, last_harmonic, data_buffer);
+      return;
+    }
+
+    const mono_float* amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[wavetable_index];
+    const mono_float* normalized = (const mono_float*)wavetable_data->normalized_frequencies[wavetable_index];
+    mono_float* wave_start = (mono_float*)(dest + 1);
+
+    const float rebuild = data_buffer ? data_buffer[0][0] : 0.0f;
+    copyHarmonics(amplitudes, normalized, std::min(kFirstMoved - 1, last_harmonic), wave_start);
+    for (int h = kFirstMoved; h <= last_harmonic; ++h) {
+      const uint32_t key = static_cast<uint32_t>(h) * 0x9e3779b9u;
+      float position = (rebuild + hashUnit(key) * kShimmerRebuilds) * (1.0f / kShimmerRebuilds);
+      float segment = std::floor(position);
+      float t = position - segment;
+      uint32_t index = static_cast<uint32_t>(segment);
+      float from = hashUnit(key + index * 0x85ebca6bu) * 2.0f - 1.0f;
+      float to = hashUnit(key + (index + 1) * 0x85ebca6bu) * 2.0f - 1.0f;
+      float wander = from + (to - from) * t * t * (3.0f - 2.0f * t);
+      float reach = std::min(1.0f, (h - 1) / kShimmerRampHarmonics);
+      // In turns, within half a cycle either way.
+      float turn = 0.5f * depth * reach * wander;
+      float cosine_turn = turn + 0.25f;
+      float sine = futils::sin(turn);
+      float cosine = futils::sin(cosine_turn > 0.5f ? cosine_turn - 1.0f : cosine_turn);
+      float real = amplitudes[2 * h] * normalized[2 * h];
+      float imag = amplitudes[2 * h] * normalized[2 * h + 1];
+      wave_start[2 * h] = real * cosine - imag * sine;
+      wave_start[2 * h + 1] = real * sine + imag * cosine;
+    }
+    clearBins(wave_start, 2 * (last_harmonic + 1), last_harmonic, 2 * kNumHarmonics, transform);
 
     transformAndWrapBuffer(transform, dest);
   }

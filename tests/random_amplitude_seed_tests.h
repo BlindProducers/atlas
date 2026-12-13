@@ -187,7 +187,7 @@ namespace random_amplitude_seed_tests {
     plugin.parameterChanged("osc_1_secondary_spectral_morph_type", O::kRandomAmplitudes);
     SynthEditor editor(plugin);
     for (int slot = 0; slot < 2; ++slot) {
-      const String title = slot ? "1 Secondary Random Amplitudes Seed" : "1 Random Amplitudes Seed";
+      const String title = slot ? "1 Secondary Frequency Morph Seed" : "1 Frequency Morph Seed";
       auto* slider = dynamic_cast<Slider*>(findControl(editor, title));
       expect(slider != nullptr, "Seed slider is visible for each random amplitudes slot");
       if (!slider) continue;
@@ -200,8 +200,8 @@ namespace random_amplitude_seed_tests {
       expectClose(controls.at(id)->value(), before + 1, 0, "Arrow key advances seed by exactly one");
       slider->keyPressed(KeyPress(KeyPress::backspaceKey));
       expectClose(controls.at(id)->value(), 0, 0, "Backspace restores the original seed");
-      auto* button = dynamic_cast<Button*>(findControl(editor, slot ? "Randomize secondary amplitudes seed"
-                                                                  : "Randomize amplitudes seed"));
+      auto* button = dynamic_cast<Button*>(findControl(editor, slot ? "Randomize secondary morph seed"
+                                                                  : "Randomize morph seed"));
       expect(button != nullptr, "Each seed has a randomize button");
       if (!button) continue;
       expect(std::find(order.begin(), order.end(), button) != order.end(), "Randomize button is keyboard reachable");
@@ -222,16 +222,16 @@ namespace random_amplitude_seed_tests {
       Thread::sleep(40);
       Timer::callPendingTimersSynchronously();
     }
-    expect(findControl(editor, "1 Random Amplitudes Seed") == nullptr,
+    expect(findControl(editor, "1 Frequency Morph Seed") == nullptr,
            "Changing away from Random Amplitudes hides its seed control");
-    expect(findControl(editor, "1 Secondary Random Amplitudes Seed") != nullptr,
+    expect(findControl(editor, "1 Secondary Frequency Morph Seed") != nullptr,
            "Changing the primary mode leaves the secondary seed visible");
     plugin.parameterChanged("osc_1_spectral_morph_type", O::kRandomAmplitudes);
     for (int i = 0; i < 4; ++i) {
       Thread::sleep(40);
       Timer::callPendingTimersSynchronously();
     }
-    expect(findControl(editor, "1 Random Amplitudes Seed") != nullptr,
+    expect(findControl(editor, "1 Frequency Morph Seed") != nullptr,
            "Selecting Random Amplitudes reveals the seed control without reopening");
     std::cout << "Random amplitude seed control tests: " << failures << " failures\n";
     return failures ? 1 : 0;

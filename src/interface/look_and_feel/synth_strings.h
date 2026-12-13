@@ -1372,5 +1372,10 @@ namespace strings {
     "Spectral Contrast",
     "Vowel",
     "Spectral Gate",
+    "Harmonic Scan",
+    "Spectral Fold",
+    "Harmonic Ring Mod",
+    "Scramble",
+    "Phase Shimmer",
   };
 } // namespace strings

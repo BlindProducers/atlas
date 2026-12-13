@@ -195,6 +195,11 @@ namespace vital {
         kSpectralContrast,
         kVowel,
         kSpectralGate,
+        kHarmonicScan,
+        kSpectralFold,
+        kHarmonicRingMod,
+        kScramble,
+        kPhaseShimmer,
         kNumSpectralMorphTypes
       };
 
@@ -452,7 +457,8 @@ namespace vital {
                                     FourierTransform*, float, int, const poly_float*)>
       void computeSpectralWaveBufferPair(int phase_update, int index, bool formant_shift,
                                          float phase_adjustment, poly_int wave_index, poly_float frame_blend,
-                                         poly_float voice_increment, poly_float morph_amount);
+                                         poly_float voice_increment, poly_float note_increment,
+                                         poly_float morph_amount);
       template<void(*spectralMorph)(const Wavetable::WavetableData*, int, poly_float*,
                                     FourierTransform*, float, int, const poly_float*)>
       void setFourierWaveBuffers(poly_float phase_inc, int index, bool formant_shift);
@@ -558,6 +564,8 @@ namespace vital {
       int transpose_quantize_;
       poly_float last_quantized_transpose_;
       poly_float last_quantize_ratio_;
+      // Each voice's wave rebuilds, which Phase Shimmer's phases wander with.
+      uint32_t wave_rebuilds_[poly_float::kSize / 2] {};
       int unison_;
       int active_oscillators_;
       Wavetable* wavetable_;

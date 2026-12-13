@@ -91,8 +91,9 @@ namespace oscillator_warp_tests {
     }
   }
   // The modes from Comb on: each changes the sound, none gets more than 6 dB
-  // louder, and Odd Even and Spectral Contrast at 50% and Spectral Gate at 0%
-  // leave it alone.
+  // louder, and Odd Even and Spectral Contrast at 50% and Harmonic Shift,
+  // Spectral Gate, Spectral Fold, Harmonic Ring Mod, Scramble and Phase
+  // Shimmer at 0% leave it alone.
   void testAddedMorphModes() {
     auto rms = [](const std::vector<float>& samples) {
       double sum = 0;
@@ -110,10 +111,58 @@ namespace oscillator_warp_tests {
         expect(rms(samples) < 2.0 * plain_rms, mode + " stays within 6 dB at " + std::to_string(amount));
       }
     }
-    const std::pair<int, float> neutral[] { {O::kOddEven, .5f}, {O::kSpectralContrast, .5f}, {O::kSpectralGate, 0.f} };
+    const std::pair<int, float> neutral[] { {O::kOddEven, .5f}, {O::kSpectralContrast, .5f}, {O::kHarmonicShift, 0.f},
+                                            {O::kSpectralGate, 0.f}, {O::kSpectralFold, 0.f}, {O::kHarmonicRingMod, 0.f},
+                                            {O::kScramble, 0.f}, {O::kPhaseShimmer, 0.f} };
     for (const auto& [type, amount] : neutral)
       expect(render(0, 0, type, 0, amount, .5f, 1) == render(0, 0, 0, 0, amount, .5f, 1),
              "Morph mode " + std::to_string(type) + " leaves the wave alone at " + std::to_string(amount));
+  }
+  // A loudness meter's level in dB: the K weighting of ITU-R BS.1770 at 48 kHz.
+  double meterLevel(const std::vector<float>& samples, int stride) {
+    const double b[2][3] { { 1.53512485958697, -2.69169618940638, 1.19839281085285 }, { 1.0, -2.0, 1.0 } };
+    const double a[2][2] { { -1.69065929318241, 0.73248077421585 }, { -1.99004745483398, 0.99007225036621 } };
+    double state[2][2] {};
+    double energy = 0;
+    for (size_t i = 0; i < samples.size(); i += stride) {
+      double x = samples[i];
+      for (int s = 0; s < 2; ++s) {
+        const double y = b[s][0] * x + state[s][0];
+        state[s][0] = b[s][1] * x - a[s][0] * y + state[s][1];
+        state[s][1] = b[s][2] * x - a[s][1] * y;
+        x = y;
+      }
+      energy += x * x;
+    }
+    return 10 * std::log10(energy * stride / samples.size());
+  }
+  // Harmonic Shift and Ring Mod move a saw's harmonics up to where the ear is
+  // more sensitive, which needs the note's frequency to reach them as either
+  // morph; at full amount they stay as loud as the saw.
+  void testShiftedHarmonicsKeepLoudness() {
+    auto renderSaw = [](int primary, int secondary) {
+      Fixture<O> f(48000, 1, 1);
+      for (int frame = 0; frame < 8; ++frame) {
+        vital::WaveFrame saw;
+        for (int i = 0; i < vital::WaveFrame::kWaveformSize; ++i)
+          saw.time_domain[i] = 1.0f - 2.0f * i / vital::WaveFrame::kWaveformSize;
+        saw.toFrequencyDomain();
+        f.table.loadWaveFrame(&saw, frame);
+      }
+      f.set(O::kMidiNote, 48);
+      f.set(O::kSpectralMorphType, primary);
+      f.set(O::kSpectralMorphAmount, 1);
+      f.set(O::kSecondarySpectralMorphType, secondary);
+      f.set(O::kSecondarySpectralMorphAmount, 1);
+      return f.render(96);
+    };
+    const double saw = meterLevel(renderSaw(0, 0), vital::poly_float::kSize);
+    for (int type : {O::kHarmonicShift, O::kHarmonicRingMod}) {
+      const std::string mode = "Morph mode " + std::to_string(type);
+      expect(meterLevel(renderSaw(type, 0), vital::poly_float::kSize) < saw + 1.0, mode + " keeps a saw's loudness");
+      expect(meterLevel(renderSaw(0, type), vital::poly_float::kSize) < saw + 1.0,
+             mode + " keeps a saw's loudness as the second morph");
+    }
   }
   int compareLegacy(const char* path) {
     std::ifstream file(path, std::ios::binary);
@@ -424,6 +473,7 @@ namespace oscillator_warp_tests {
     testBypassAndStandaloneSlots();
     testAllPairsAndAutomation();
     testAddedMorphModes();
+    testShiftedHarmonicsKeepLoudness();
     std::cout << "Dual oscillator warp tests: " << failures << " failures\n";
     return failures ? 1 : 0;
   }
