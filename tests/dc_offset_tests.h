@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 // DC on held notes: the Analog oscillator's Hard Sync and the voice filters
-// on their own, then both in the plugin, with single notes and chords, and
-// effects in a slot. `--dc-offsets <preset> [name=value...]...` measures
+// on their own, then both and the wavetable distortions in the plugin, with
+// single notes and chords, and effects in a slot. `--dc-offsets <preset> [name=value...]...` measures
 // presets instead (`init` is the initial patch), and `--dc-offsets effects
 // [settings]` every effect with that many random settings.
 
@@ -170,6 +170,19 @@ namespace dc_offset_tests {
       plugin.parameterChanged("osc_1_distortion_amount", .33f);
       measurePlugin(plugin, waveform == A::kSaw ? "Plugin, Analog saw with Hard Sync" :
                                                   "Plugin, Analog square with Hard Sync", true);
+    }
+    // Wavetable distortions leave DC that the oscillator removes, and unison
+    // stacks it up: each voice adds the same DC while the tones partly cancel.
+    struct Distortion { int type; const char* name; float unison; };
+    for (const Distortion& distortion : { Distortion { O::kQuantize, "Quantize", 8.0f },
+                                          Distortion { O::kBend, "Bend", 8.0f },
+                                          Distortion { O::kRmOscillatorA, "ring mod from oscillator A", 1.0f } }) {
+      SynthPlugin& plugin = freshPlugin(holder);
+      plugin.parameterChanged("osc_1_distortion_type", distortion.type);
+      plugin.parameterChanged("osc_1_distortion_amount", .9f);
+      plugin.parameterChanged("osc_1_unison_voices", distortion.unison);
+      plugin.parameterChanged("osc_2_on", distortion.type == O::kRmOscillatorA ? 1.0f : 0.0f);
+      measurePlugin(plugin, std::string("Plugin, wavetable with ") + distortion.name, true);
     }
   }
 

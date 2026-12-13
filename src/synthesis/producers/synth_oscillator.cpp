@@ -908,6 +908,7 @@ namespace vital {
     bool frozen = std::roundf(input(kRandomPhaseMode)->at(0)[0]) == kRandomPhaseFrozen;
     int seed = utils::iclamp(std::roundf(input(kRandomPhaseSeed)->at(0)[0]), 0, RandomValues::kMaxSeed);
     last_quantize_ratio_ = utils::maskLoad(last_quantize_ratio_, 1.0f, reset_mask);
+    distortion_dc_blocker_.reset(reset_mask);
 
     for (int v = 0; v < kNumVoicesPerProcess; ++v) {
       if (reset_mask[v * 2]) {
@@ -1792,9 +1793,12 @@ namespace vital {
         static_cast<int>(input(kSecondaryDistortionType)->at(0)[0]), 0, kNumDistortionTypes - 1)), left_active, right_active);
     voice_block_.phase_inc_buffer = phase_inc_buffer_->buffer;
     voice_block_.spectral_morph = spectral_morph;
+    const bool distorted = distortionLeavesDc(distortion_type) ||
+                           distortionLeavesDc(voice_block_.secondary_distortion_type);
 
     if (isAnalog()) {
       processAnalog(num_samples);
+      removeDistortionDc(num_samples, distorted);
       wavetable_->markUnused();
       return;
     }
@@ -1855,7 +1859,34 @@ namespace vital {
         break;
     }
 
+    removeDistortionDc(num_samples, distorted);
     wavetable_->markUnused();
+  }
+
+  // On a wavetable every distortion can leave DC: the phase warps make the
+  // cycle's halves unequal, and FM and ring mod put a partial at 0 Hz when
+  // the two pitches meet. The Analog type's own warps are built without DC,
+  // so there only FM and ring mod can.
+  bool SynthOscillator::distortionLeavesDc(DistortionType type) const {
+    return type != kNone && (!isAnalog() || isFmType(type) || isRmType(type));
+  }
+
+  // Runs what the voice hears through a 5 Hz high-pass while a distortion
+  // can leave DC. The raw output, which other oscillators use for FM and ring
+  // mod, keeps it, so their sound doesn't change.
+  void SynthOscillator::removeDistortionDc(int num_samples, bool distorted) {
+    if (!distorted) {
+      distortion_dc_blocker_.reset(constants::kFullMask);
+      return;
+    }
+
+    poly_float* audio_out = output(kLevelled)->buffer;
+    // A local copy stays in registers; the member could alias the buffer.
+    DcBlocker blocker = distortion_dc_blocker_;
+    const mono_float coefficient = DcBlocker::coefficient(getSampleRate());
+    for (int i = 0; i < num_samples; ++i)
+      audio_out[i] = blocker.tick(audio_out[i], coefficient);
+    distortion_dc_blocker_ = blocker;
   }
 
   force_inline void SynthOscillator::setActiveOscillators(int new_active_oscillators) {

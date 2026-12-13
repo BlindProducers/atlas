@@ -17,6 +17,7 @@
 #pragma once
 
 #include "analog_waveforms.h"
+#include "dc_filter.h"
 #include "spectral_morph.h"
 #include "synth_constants.h"
 #include "utils.h"
@@ -423,6 +424,8 @@ namespace vital {
       void addAnalogNoise(poly_float* audio_out, int num_samples, poly_mask reset_mask);
       void ageAnalogLevel(poly_float* audio_out, int num_samples, poly_mask reset_mask);
       void applyMonoOverlapFade(int num_samples, poly_mask reset_mask);
+      bool distortionLeavesDc(DistortionType type) const;
+      void removeDistortionDc(int num_samples, bool distorted);
       Output* modulationSource(DistortionType type) const;
 
       template<poly_int(*phaseDistort)(poly_int, poly_float, poly_int, const poly_float*, int),
@@ -487,6 +490,7 @@ namespace vital {
       poly_float detuned_amplitude_;
       poly_float midi_note_;
       poly_float distortion_phase_;
+      DcBlocker distortion_dc_blocker_;
       poly_float blend_stereo_multiply_;
       poly_float blend_center_multiply_;
       const mono_float* next_buffers_[kNumBuffers];
