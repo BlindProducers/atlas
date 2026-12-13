@@ -669,10 +669,16 @@ namespace vital {
     { 1.0f, 3.0f, 5.0f, 7.0f, 9.0f, 11.0f, 13.0f, 15.0f }
   };
 
+  // Vocode and Vowel place formants in Hz, so each pitch needs its own buffer.
+  force_inline bool followsPitch(SynthOscillator::SpectralMorph morph) {
+    return morph == SynthOscillator::kVocode || morph == SynthOscillator::kVowel;
+  }
+
+  // `data` holds Random Amplitudes' seeded values or Vowel's note frequency.
   template<class Source>
   void runMorph(SynthOscillator::SpectralMorph morph_type, float morph_amount,
                 const Source* wavetable_data, int wavetable_index,
-                poly_float* dest, FourierTransform* transform, int h, const poly_float* random_values) {
+                poly_float* dest, FourierTransform* transform, int h, const poly_float* data) {
     switch (morph_type) {
       case SynthOscillator::kVocode:
       case SynthOscillator::kFormScale:
@@ -689,7 +695,7 @@ namespace vital {
         break;
       case SynthOscillator::kRandomAmplitudes:
         randomAmplitudeMorph(wavetable_data, wavetable_index,
-                             dest, transform, morph_amount, h, random_values);
+                             dest, transform, morph_amount, h, data);
         break;
       case SynthOscillator::kShepardTone:
         shepardMorph(wavetable_data, wavetable_index, dest, transform, morph_amount, h, nullptr);
@@ -705,6 +711,27 @@ namespace vital {
         break;
       case SynthOscillator::kSkew:
         wavetableSkewMorph(wavetable_data, wavetable_index, dest, transform, morph_amount, h, nullptr);
+        break;
+      case SynthOscillator::kComb:
+        combMorph(wavetable_data, wavetable_index, dest, transform, morph_amount, h, nullptr);
+        break;
+      case SynthOscillator::kResonantLowPass:
+        resonantLowPassMorph(wavetable_data, wavetable_index, dest, transform, morph_amount, h, nullptr);
+        break;
+      case SynthOscillator::kOddEven:
+        oddEvenMorph(wavetable_data, wavetable_index, dest, transform, morph_amount, h, nullptr);
+        break;
+      case SynthOscillator::kHarmonicShift:
+        harmonicShiftMorph(wavetable_data, wavetable_index, dest, transform, morph_amount, h, nullptr);
+        break;
+      case SynthOscillator::kSpectralContrast:
+        spectralContrastMorph(wavetable_data, wavetable_index, dest, transform, morph_amount, h, nullptr);
+        break;
+      case SynthOscillator::kVowel:
+        vowelMorph(wavetable_data, wavetable_index, dest, transform, morph_amount, h, data);
+        break;
+      case SynthOscillator::kSpectralGate:
+        spectralGateMorph(wavetable_data, wavetable_index, dest, transform, morph_amount, h, nullptr);
         break;
       default:
         passthroughMorph(wavetable_data, wavetable_index, dest, transform, morph_amount, h, nullptr);
@@ -727,12 +754,12 @@ namespace vital {
       int num_frames = 0;
 
       void prepare(const Wavetable::WavetableData* source, SynthOscillator::SpectralMorph type,
-                   float amount, bool need_phases, const poly_float* random_values) {
+                   float amount, bool need_phases, const poly_float* data) {
         source_ = source;
         type_ = type;
         amount_ = amount;
         need_phases_ = need_phases;
-        random_values_ = random_values;
+        data_ = data;
         num_frames = source->num_frames;
         clock_ = 0;
         for (auto& frame : cache_) { frame.index = -1; frame.used = 0; }
@@ -757,7 +784,7 @@ namespace vital {
         oldest->index = index;
         oldest->used = ++clock_;
         memset(spectrum_, 0, sizeof(spectrum_));
-        runMorph(type_, amount_, source_, index, spectrum_, nullptr, Wavetable::kWaveformSize / 2, random_values_);
+        runMorph(type_, amount_, source_, index, spectrum_, nullptr, Wavetable::kWaveformSize / 2, data_);
         const float* bins = reinterpret_cast<const float*>(spectrum_ + 1);
         float* amplitudes = reinterpret_cast<float*>(oldest->values[0]);
         float* normalized = reinterpret_cast<float*>(oldest->values[1]);
@@ -780,7 +807,7 @@ namespace vital {
       const Wavetable::WavetableData* source_ = nullptr;
       SynthOscillator::SpectralMorph type_ = SynthOscillator::kNoSpectralMorph;
       float amount_ = 0.0f;
-      const poly_float* random_values_ = nullptr;
+      const poly_float* data_ = nullptr;
       bool need_phases_ = false;
       int clock_ = 0;
   };
@@ -1059,6 +1086,20 @@ namespace vital {
       setFourierWaveBuffers<phaseMorph>(phase_inc, index, false);
     else if (voice_block_.spectral_morph == kSkew)
       setFourierWaveBuffers<wavetableSkewMorph>(phase_inc, index, false);
+    else if (voice_block_.spectral_morph == kComb)
+      setFourierWaveBuffers<combMorph>(phase_inc, index, false);
+    else if (voice_block_.spectral_morph == kResonantLowPass)
+      setFourierWaveBuffers<resonantLowPassMorph>(phase_inc, index, false);
+    else if (voice_block_.spectral_morph == kOddEven)
+      setFourierWaveBuffers<oddEvenMorph>(phase_inc, index, false);
+    else if (voice_block_.spectral_morph == kHarmonicShift)
+      setFourierWaveBuffers<harmonicShiftMorph>(phase_inc, index, false);
+    else if (voice_block_.spectral_morph == kSpectralContrast)
+      setFourierWaveBuffers<spectralContrastMorph>(phase_inc, index, false);
+    else if (voice_block_.spectral_morph == kVowel)
+      setFourierWaveBuffers<vowelMorph>(phase_inc, index, false);
+    else if (voice_block_.spectral_morph == kSpectralGate)
+      setFourierWaveBuffers<spectralGateMorph>(phase_inc, index, false);
     else
       setFourierWaveBuffers<passthroughMorph>(phase_inc, index, false);
 
@@ -1099,24 +1140,29 @@ namespace vital {
       float secondary_amount = secondary_values[i];
       if (secondary == kVocode)
         secondary_amount *= formant_adjustment;
-      const poly_float* primary_random = voice_block_.spectral_morph == kRandomAmplitudes
-          ? random_amplitudes_->buffer(static_cast<int>(input(kSpectralMorphSeed)->at(0)[0])) : nullptr;
-      const poly_float* secondary_random = secondary == kRandomAmplitudes
-          ? secondary_random_amplitudes_->buffer(static_cast<int>(input(kSecondarySpectralMorphSeed)->at(0)[0])) : nullptr;
+      // Random Amplitudes reads its seeded values, Vowel the note's frequency.
+      const poly_float note_frequency = voice_increment[i] * getSampleRate();
+      auto morphData = [&](SpectralMorph type, RandomValues& random, int seed_input) -> const poly_float* {
+        if (type == kRandomAmplitudes)
+          return random.buffer(static_cast<int>(input(seed_input)->at(0)[0]));
+        return type == kVowel ? &note_frequency : nullptr;
+      };
+      const poly_float* primary_data = morphData(voice_block_.spectral_morph, *random_amplitudes_, kSpectralMorphSeed);
+      const poly_float* secondary_data = morphData(secondary, *secondary_random_amplitudes_, kSecondarySpectralMorphSeed);
       const bool chained = secondary != kNoSpectralMorph && voice_block_.spectral_morph != kNoSpectralMorph;
       if (chained) {
-        spectral_chain_->prepare(wavetable_data, voice_block_.spectral_morph, shift, secondary == kShepardTone,
-                                 primary_random);
+        const bool need_phases = secondary == kShepardTone || secondary == kHarmonicShift;
+        spectral_chain_->prepare(wavetable_data, voice_block_.spectral_morph, shift, need_phases, primary_data);
       }
       // Without a transform a morph leaves its bins for the caller.
       auto morph = [&](int frame, poly_float* dest, FourierTransform* transform) {
         if (secondary == kNoSpectralMorph)
-          spectralMorph(wavetable_data, frame, dest, transform, shift, last_harmonic, primary_random);
+          spectralMorph(wavetable_data, frame, dest, transform, shift, last_harmonic, primary_data);
         else if (!chained)
-          runMorph(secondary, secondary_amount, wavetable_data, frame, dest, transform, last_harmonic, secondary_random);
+          runMorph(secondary, secondary_amount, wavetable_data, frame, dest, transform, last_harmonic, secondary_data);
         else
           runMorph(secondary, secondary_amount, spectral_chain_.get(), frame, dest, transform, last_harmonic,
-                   secondary_random);
+                   secondary_data);
       };
 
       // Smooth interpolation plays a position between two frames as both,
@@ -1140,7 +1186,8 @@ namespace vital {
       if (i == index && morph_amount[i] == morph_amount[i + 1] && wave_index[i] == wave_index[i + 1] &&
           frame_blend[i] == frame_blend[i + 1] &&
           (secondary == kNoSpectralMorph || (secondary_values[i] == secondary_values[i + 1] &&
-           ((secondary != kVocode && !formant_shift) || voice_increment[i] == voice_increment[i + 1])))) {
+           ((!followsPitch(secondary) && !formant_shift && voice_block_.spectral_morph != kVowel) ||
+            voice_increment[i] == voice_increment[i + 1])))) {
         last_buffers_[buffer_index + 1] = wave_buffers_[buffer_index + 1];
         wave_buffers_[buffer_index + 1] = wave_buffers_[buffer_index];
         return;
@@ -1172,8 +1219,8 @@ namespace vital {
                                                          secondary_spectral_morph_values_[1]);
     poly_mask frame_spread_mask = poly_float::notEqual(frame_spread, 0.0f);
     bool spectral_unison = spectral_unison_mask.anyMask() &&
-                           (spectral_morph_mask.anyMask() || frame_spread_mask.anyMask() || spectral_morph == kVocode ||
-                            voice_block_.secondary_spectral_morph == kVocode);
+                           (spectral_morph_mask.anyMask() || frame_spread_mask.anyMask() || followsPitch(spectral_morph) ||
+                            followsPitch(voice_block_.secondary_spectral_morph));
 
     const bool secondary_sync = voice_block_.secondary_distortion_type == kSync ||
                                 voice_block_.secondary_distortion_type == kFormant;
@@ -1592,6 +1639,31 @@ namespace vital {
         for (int i = 0; i < num_values; ++i)
           values[i] = poly_float(1.0f) - values[i];
         break;
+      case kComb:
+        // The comb's delay in fundamental periods, from 1/4096 to 1/2.
+        for (int i = 0; i < num_values; ++i)
+          values[i] = futils::exp2((values[i] - 1.0f) * kCombOctaves) * 0.5f;
+        break;
+      case kHarmonicShift:
+        for (int i = 0; i < num_values; ++i)
+          values[i] = values[i] * values[i] * kMaxHarmonicShift;
+        break;
+      case kSpectralContrast:
+        // The power on each level: 0.5 at 0%, 1 (no change) at 50%, 8 at 100%.
+        for (int i = 0; i < num_values; ++i) {
+          poly_mask upper_half = poly_float::greaterThan(values[i], 0.5f);
+          poly_float octaves_per_unit = utils::maskLoad(poly_float(2.0f), poly_float(6.0f), upper_half);
+          values[i] = futils::exp2((values[i] - 0.5f) * octaves_per_unit);
+        }
+        break;
+      case kVowel:
+        for (int i = 0; i < num_values; ++i)
+          values[i] = values[i] * (kNumVowels - 1.0f);
+        break;
+      case kSpectralGate:
+        for (int i = 0; i < num_values; ++i)
+          values[i] = futils::log2(utils::max(values[i], kMinSpectralGateAmount)) * kSpectralGateExponent;
+        break;
       default:
         break;
     }
@@ -1600,8 +1672,9 @@ namespace vital {
   void SynthOscillator::runSpectralMorph(SpectralMorph morph_type, float morph_amount,
                                          const Wavetable::WavetableData* wavetable_data,
                                          int wavetable_index, poly_float* dest, FourierTransform* transform) {
+    const poly_float* data = morph_type == kRandomAmplitudes ? RandomValues::instance()->buffer() : nullptr;
     runMorph(morph_type, morph_amount, wavetable_data, wavetable_index, dest, transform,
-             Wavetable::kNumHarmonics, RandomValues::instance()->buffer());
+             Wavetable::kNumHarmonics, data);
   }
 
   poly_int SynthOscillator::adjustPhase(DistortionType distortion_type, poly_int phase,

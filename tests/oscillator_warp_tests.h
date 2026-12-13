@@ -87,6 +87,33 @@ namespace oscillator_warp_tests {
       }
     }
   }
+  // The modes from Comb on: each changes the sound, none gets more than 6 dB
+  // louder, and Odd Even and Spectral Contrast at 50% and Spectral Gate at 0%
+  // leave it alone.
+  void testAddedMorphModes() {
+    auto rms = [](const std::vector<float>& samples) {
+      double sum = 0;
+      for (float x : samples) sum += double(x) * x;
+      return std::sqrt(sum / samples.size());
+    };
+    const auto plain = render(0, 0, 0, 0, .37f, .5f, 1);
+    const double plain_rms = rms(plain);
+    for (int type = O::kComb; type < O::kNumSpectralMorphTypes; ++type) {
+      const std::string mode = "Morph mode " + std::to_string(type);
+      expect(difference(plain, render(0, 0, type, 0, .37f, .5f, 1)) > 1e-3, mode + " changes the sound");
+      for (float amount : {0.f, .25f, .5f, .75f, 1.f}) {
+        const auto samples = render(0, 0, type, 0, amount, .5f, 1);
+        checkFinite(samples, mode);
+        expect(rms(samples) < 2.0 * plain_rms, mode + " stays within 6 dB at " + std::to_string(amount));
+      }
+    }
+    // Not bit for bit: None leaves the previous transform's samples in the
+    // Nyquist bin, which adds about 6e-5 here.
+    const std::pair<int, float> neutral[] { {O::kOddEven, .5f}, {O::kSpectralContrast, .5f}, {O::kSpectralGate, 0.f} };
+    for (const auto& [type, amount] : neutral)
+      expect(difference(render(0, 0, type, 0, amount, .5f, 1), render(0, 0, 0, 0, amount, .5f, 1)) < 2e-4,
+             "Morph mode " + std::to_string(type) + " leaves the wave alone at " + std::to_string(amount));
+  }
   int compareLegacy(const char* path) {
     std::ifstream file(path, std::ios::binary);
     expect(bool(file), "Legacy audio reference exists");
@@ -95,7 +122,8 @@ namespace oscillator_warp_tests {
     int cases = 0;
     for (int active : {1, 2, 3}) for (int unison : {1, 3, 16})
       for (int kind = 0; kind < 2; ++kind) {
-        int modes = kind ? O::kNumSpectralMorphTypes : O::kNumDistortionTypes;
+        // The reference predates the morph modes after Spectral Time Skew.
+        int modes = kind ? O::kSkew + 1 : O::kNumDistortionTypes;
         for (int mode = 0; mode < modes; ++mode) {
           Fixture<O> f(48000, unison, active);
           f.set(O::kDistortionType, kind ? O::kBend : mode);
@@ -394,6 +422,7 @@ namespace oscillator_warp_tests {
     testShepardWrapKeepsDistortion();
     testBypassAndStandaloneSlots();
     testAllPairsAndAutomation();
+    testAddedMorphModes();
     std::cout << "Dual oscillator warp tests: " << failures << " failures\n";
     return failures ? 1 : 0;
   }

@@ -1365,5 +1365,12 @@ namespace strings {
     "Phase Disperse",
     "Shepard Tone",
     "Spectral Time Skew",
+    "Comb",
+    "Resonant Low Pass",
+    "Odd Even",
+    "Harmonic Shift",
+    "Spectral Contrast",
+    "Vowel",
+    "Spectral Gate",
   };
 } // namespace strings

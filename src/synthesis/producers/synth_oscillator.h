@@ -187,6 +187,13 @@ namespace vital {
         kPhaseDisperse,
         kShepardTone,
         kSkew,
+        kComb,
+        kResonantLowPass,
+        kOddEven,
+        kHarmonicShift,
+        kSpectralContrast,
+        kVowel,
+        kSpectralGate,
         kNumSpectralMorphTypes
       };
 

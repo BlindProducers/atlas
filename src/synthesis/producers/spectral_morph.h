@@ -31,6 +31,25 @@ namespace vital {
   static constexpr mono_float kPhaseDisperseScale = 0.05f;
   static constexpr mono_float kSkewScale = 16.0f;
   static constexpr int kMaxPolyIndex = WaveFrame::kWaveformSize / poly_float::kSize;
+  // Comb: the first notch moves from harmonic 2048 (0%) down to the fundamental (100%).
+  static constexpr mono_float kCombOctaves = 11.0f;
+  // Resonant Low Pass: ladder feedback, a 7.4 dB peak at the cutoff.
+  static constexpr mono_float kLadderFeedback = 2.5f;
+  static constexpr mono_float kMaxHarmonicShift = 32.0f;
+  // Spectral Gate: the threshold, relative to the loudest harmonic, is the
+  // amount to this power, so it falls 24 dB each time the amount halves.
+  static constexpr mono_float kSpectralGateExponent = 4.0f;
+  // The amount the threshold stops falling at: 240 dB down, which every
+  // harmonic passes, so 0% leaves the wave alone.
+  static constexpr mono_float kMinSpectralGateAmount = 1.0f / 1024.0f;
+  static constexpr int kNumVowels = 5;
+  static constexpr int kNumVowelFormants = 5;
+
+  // Each poly_float of a spectrum holds the real and imaginary parts of
+  // harmonics 2i (lanes 0-1) and 2i + 1 (lanes 2-3).
+  static force_inline poly_float harmonicNumbers(int poly_index) {
+    return poly_float(0.0f, 0.0f, 1.0f, 1.0f) + 2.0f * poly_index;
+  }
 
   static force_inline void transformAndWrapBuffer(FourierTransform* transform, mono_float* buffer) {
     // A chained stage leaves complex bins for the following morph. Only the
@@ -485,6 +504,314 @@ namespace vital {
 
       wave_start[i] = amplitude * normalized_frequencies[i];
     }
+    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
+      wave_start[i] = 0.0f;
+
+    transformAndWrapBuffer(transform, dest);
+  }
+
+  // A feedforward comb across the harmonics: |cos(pi h d)| silences each
+  // harmonic h where h d is a whole number plus a half. d is the comb's delay
+  // in periods of the fundamental, so the notches follow the played note.
+  template<class Source>
+  static void combMorph(const Source* wavetable_data,
+                        int wavetable_index, poly_float* dest, FourierTransform* transform,
+                        float delay, int last_harmonic, const poly_float* data_buffer) {
+    const poly_float* frequency_amplitudes = wavetable_data->frequency_amplitudes[wavetable_index];
+    const poly_float* normalized_frequencies = wavetable_data->normalized_frequencies[wavetable_index];
+
+    poly_float* wave_start = dest + 1;
+    int last_index = 2 * last_harmonic / poly_float::kSize;
+
+    for (int i = 0; i <= last_index; ++i) {
+      poly_float turns = utils::mod(harmonicNumbers(i) * (0.5f * delay) + 0.25f);
+      poly_float gain = poly_float::abs(futils::sin1(turns));
+      wave_start[i] = gain * frequency_amplitudes[i] * normalized_frequencies[i];
+    }
+    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
+      wave_start[i] = 0.0f;
+
+    transformAndWrapBuffer(transform, dest);
+  }
+
+  // Magnitude of a four-pole ladder low pass at x times its cutoff, unity at
+  // DC: (1 + k) / |(1 + jx)^4 + k|.
+  static force_inline poly_float ladderLowPassGain(poly_float x) {
+    poly_float x2 = x * x;
+    poly_float real = x2 * (x2 - 6.0f) + (1.0f + kLadderFeedback);
+    poly_float imag = x * (poly_float(1.0f) - x2) * 4.0f;
+    return poly_float(1.0f + kLadderFeedback) / utils::sqrt(real * real + imag * imag);
+  }
+
+  // A resonant four-pole low pass on the harmonics, magnitude only, with the
+  // cutoff from the fundamental (0%) to harmonic 1024 (100%). Where the peak
+  // would lift the fundamental, the whole spectrum is scaled to keep the
+  // fundamental at its level, so low cutoffs do not jump in loudness.
+  template<class Source>
+  static void resonantLowPassMorph(const Source* wavetable_data,
+                                   int wavetable_index, poly_float* dest, FourierTransform* transform,
+                                   float cutoff_t, int last_harmonic, const poly_float* data_buffer) {
+    const poly_float* frequency_amplitudes = wavetable_data->frequency_amplitudes[wavetable_index];
+    const poly_float* normalized_frequencies = wavetable_data->normalized_frequencies[wavetable_index];
+
+    poly_float* wave_start = dest + 1;
+    int last_index = 2 * last_harmonic / poly_float::kSize;
+
+    float inverse_cutoff = futils::exp2(-(Wavetable::kFrequencyBins - 1) * cutoff_t);
+    float scale = 1.0f / std::max(1.0f, ladderLowPassGain(inverse_cutoff)[0]);
+    for (int i = 0; i <= last_index; ++i) {
+      poly_float gain = ladderLowPassGain(harmonicNumbers(i) * inverse_cutoff) * scale;
+      wave_start[i] = gain * frequency_amplitudes[i] * normalized_frequencies[i];
+    }
+    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
+      wave_start[i] = 0.0f;
+
+    transformAndWrapBuffer(transform, dest);
+  }
+
+  // 0% keeps only the even harmonics, 50% leaves the wave alone and 100% keeps
+  // only the odd ones. DC and the fundamental always stay, so the pitch holds.
+  template<class Source>
+  static void oddEvenMorph(const Source* wavetable_data,
+                           int wavetable_index, poly_float* dest, FourierTransform* transform,
+                           float balance, int last_harmonic, const poly_float* data_buffer) {
+    const poly_float* frequency_amplitudes = wavetable_data->frequency_amplitudes[wavetable_index];
+    const poly_float* normalized_frequencies = wavetable_data->normalized_frequencies[wavetable_index];
+
+    poly_float* wave_start = dest + 1;
+    int last_index = 2 * last_harmonic / poly_float::kSize;
+
+    float even_gain = std::min(1.0f, 2.0f - 2.0f * balance);
+    float odd_gain = std::min(1.0f, 2.0f * balance);
+    // After the first poly_float, which holds DC and the fundamental, harmonic
+    // 2i is even and 2i + 1 odd.
+    poly_float gain(even_gain, even_gain, odd_gain, odd_gain);
+
+    wave_start[0] = frequency_amplitudes[0] * normalized_frequencies[0];
+    for (int i = 1; i <= last_index; ++i)
+      wave_start[i] = gain * frequency_amplitudes[i] * normalized_frequencies[i];
+    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
+      wave_start[i] = 0.0f;
+
+    transformAndWrapBuffer(transform, dest);
+  }
+
+  // Moves every harmonic up by the same number of harmonics; their spacing, and
+  // so the pitch, stays. A fractional shift reads the spectrum between two
+  // source harmonics: the level is interpolated and the phase turns the short
+  // way, so the level holds between whole steps and the waveform changes
+  // smoothly as the shift moves.
+  template<class Source>
+  static void harmonicShiftMorph(const Source* wavetable_data,
+                                 int wavetable_index, poly_float* dest, FourierTransform* transform,
+                                 float shift, int last_harmonic, const poly_float* data_buffer) {
+    const mono_float* amplitudes = (const mono_float*)wavetable_data->frequency_amplitudes[wavetable_index];
+    const mono_float* normalized = (const mono_float*)wavetable_data->normalized_frequencies[wavetable_index];
+    const mono_float* phases = (const mono_float*)wavetable_data->phases[wavetable_index];
+    mono_float* wave_start = (mono_float*)(dest + 1);
+
+    int whole_shift = shift;
+    float t = shift - whole_shift;
+    int first_harmonic = std::min(whole_shift + 1, last_harmonic + 1);
+
+    wave_start[0] = amplitudes[0] * normalized[0];
+    wave_start[1] = amplitudes[0] * normalized[1];
+    for (int i = 2; i < 2 * first_harmonic; ++i)
+      wave_start[i] = 0.0f;
+
+    for (int h = first_harmonic; h <= last_harmonic; ++h) {
+      // Harmonic h reads source harmonic h - shift, between `from` and `to`.
+      int from = 2 * (h - whole_shift);
+      int to = from - 2;
+      float amplitude, real, imag;
+      if (t == 0.0f || to == 0) {
+        // A whole shift, or the moved fundamental fading in: DC never moves.
+        amplitude = to == 0 ? (1.0f - t) * amplitudes[from] : amplitudes[from];
+        real = normalized[from];
+        imag = normalized[from + 1];
+      }
+      else {
+        amplitude = utils::interpolate(amplitudes[from], amplitudes[to], t);
+        float from_phase = phases[from] * (0.5f / kPi);
+        float delta_phase = phases[to] * (0.5f / kPi) - from_phase;
+        delta_phase -= std::round(delta_phase);
+        float phase = from_phase + delta_phase * t;
+        real = futils::sin(utils::mod(phase + 0.75f)[0] - 0.5f);
+        imag = futils::sin(utils::mod(phase + 0.5f)[0] - 0.5f);
+      }
+      wave_start[2 * h] = amplitude * real;
+      wave_start[2 * h + 1] = amplitude * imag;
+    }
+    for (int i = 2 * (last_harmonic + 1); i < 2 * kNumHarmonics; ++i)
+      wave_start[i] = 0.0f;
+
+    transformAndWrapBuffer(transform, dest);
+  }
+
+  // The level of the loudest harmonic up to poly index `last_index`, DC left out.
+  static force_inline float loudestHarmonic(const poly_float* frequency_amplitudes, int last_index) {
+    poly_float loudest = frequency_amplitudes[0] * poly_float(0.0f, 0.0f, 1.0f, 1.0f);
+    for (int i = 1; i <= last_index; ++i)
+      loudest = utils::max(loudest, frequency_amplitudes[i]);
+    return std::max(std::max(loudest[0], loudest[1]), std::max(loudest[2], loudest[3]));
+  }
+
+  // Raises each harmonic's level, relative to the loudest, to `power`: below 1
+  // the levels even out, above 1 the strongest harmonics take over. The result
+  // is scaled so that neither its energy nor the sum of its levels, which
+  // bounds its peak, grows. DC keeps its level, and harmonics 80 dB or more
+  // below the loudest stay silent, so a pure wave gains no noise.
+  template<class Source>
+  static void spectralContrastMorph(const Source* wavetable_data,
+                                    int wavetable_index, poly_float* dest, FourierTransform* transform,
+                                    float power, int last_harmonic, const poly_float* data_buffer) {
+    static constexpr mono_float kSilentRatio = 0.0001f;
+    // Keeps exp2 far above the smallest normal float.
+    static constexpr mono_float kMinExponent = -100.0f;
+
+    const poly_float* frequency_amplitudes = wavetable_data->frequency_amplitudes[wavetable_index];
+    const poly_float* normalized_frequencies = wavetable_data->normalized_frequencies[wavetable_index];
+    poly_float* wave_start = dest + 1;
+    int last_index = 2 * last_harmonic / poly_float::kSize;
+    const poly_float dc_lanes(1.0f, 1.0f, 0.0f, 0.0f);
+    const poly_float harmonic_lanes(0.0f, 0.0f, 1.0f, 1.0f);
+
+    float max_amplitude = loudestHarmonic(frequency_amplitudes, last_index);
+    if (power == 1.0f || max_amplitude <= 0.0f) {
+      passthroughMorph(wavetable_data, wavetable_index, dest, transform, power, last_harmonic, data_buffer);
+      return;
+    }
+
+    float inverse_max = 1.0f / max_amplitude;
+    poly_float energy = 0.0f;
+    poly_float level_sum = 0.0f;
+    poly_float shaped_energy = 0.0f;
+    poly_float shaped_sum = 0.0f;
+    for (int i = 0; i <= last_index; ++i) {
+      poly_float amplitude = i == 0 ? frequency_amplitudes[0] * harmonic_lanes : frequency_amplitudes[i];
+      poly_float ratio = amplitude * inverse_max;
+      poly_float exponent = utils::max(futils::log2(utils::max(ratio, kSilentRatio)) * power, kMinExponent);
+      poly_float shaped = utils::maskLoad(poly_float(0.0f), futils::exp2(exponent) * max_amplitude,
+                                          poly_float::greaterThan(ratio, kSilentRatio));
+      energy += amplitude * amplitude;
+      level_sum += amplitude;
+      shaped_energy += shaped * shaped;
+      shaped_sum += shaped;
+      wave_start[i] = shaped;
+    }
+
+    // The loudest harmonic keeps its level, so both shaped sums are above zero.
+    float scale = std::min(std::sqrt(energy.sum() / shaped_energy.sum()), level_sum.sum() / shaped_sum.sum());
+    for (int i = 0; i <= last_index; ++i)
+      wave_start[i] = wave_start[i] * scale * normalized_frequencies[i];
+    wave_start[0] += dc_lanes * frequency_amplitudes[0] * normalized_frequencies[0];
+    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
+      wave_start[i] = 0.0f;
+
+    transformAndWrapBuffer(transform, dest);
+  }
+
+  // Lets through only the harmonics near the loudest. `threshold` is the
+  // lowest level that passes whole, as log2 of its ratio to the loudest (0 or
+  // below; -1 is 6 dB down). Each harmonic fades out over the 6 dB below it,
+  // so sweeping the threshold never switches a harmonic abruptly. What passes
+  // keeps its level, and DC always passes.
+  template<class Source>
+  static void spectralGateMorph(const Source* wavetable_data,
+                                int wavetable_index, poly_float* dest, FourierTransform* transform,
+                                float threshold, int last_harmonic, const poly_float* data_buffer) {
+    // Keeps log2 finite; a silent harmonic stays silent at any gain.
+    static constexpr mono_float kMinRatio = 1e-9f;
+
+    const poly_float* frequency_amplitudes = wavetable_data->frequency_amplitudes[wavetable_index];
+    const poly_float* normalized_frequencies = wavetable_data->normalized_frequencies[wavetable_index];
+    poly_float* wave_start = dest + 1;
+    int last_index = 2 * last_harmonic / poly_float::kSize;
+
+    float max_amplitude = loudestHarmonic(frequency_amplitudes, last_index);
+    if (max_amplitude <= 0.0f) {
+      passthroughMorph(wavetable_data, wavetable_index, dest, transform, threshold, last_harmonic, data_buffer);
+      return;
+    }
+
+    float inverse_max = 1.0f / max_amplitude;
+    float open_offset = 1.0f - threshold;
+    for (int i = 0; i <= last_index; ++i) {
+      poly_float ratio = utils::max(frequency_amplitudes[i] * inverse_max, kMinRatio);
+      poly_float gain = utils::clamp(futils::log2(ratio) + open_offset, 0.0f, 1.0f);
+      wave_start[i] = gain * frequency_amplitudes[i] * normalized_frequencies[i];
+    }
+    wave_start[0] = utils::maskLoad(wave_start[0], frequency_amplitudes[0] * normalized_frequencies[0],
+                                    constants::kFirstMask);
+    for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
+      wave_start[i] = 0.0f;
+
+    transformAndWrapBuffer(transform, dest);
+  }
+
+  // Formant centres in Hz for A, E, I, O and U. F1 to F3 are Peterson and
+  // Barney's (1952) averages for adult men; F4 and F5 are typical values.
+  static constexpr mono_float kVowelFormants[kNumVowels][kNumVowelFormants] = {
+    { 730.0f, 1090.0f, 2440.0f, 3300.0f, 3750.0f },
+    { 530.0f, 1840.0f, 2480.0f, 3300.0f, 3750.0f },
+    { 270.0f, 2290.0f, 3010.0f, 3300.0f, 3750.0f },
+    { 570.0f, 840.0f, 2410.0f, 3300.0f, 3750.0f },
+    { 300.0f, 870.0f, 2240.0f, 3300.0f, 3750.0f }
+  };
+  static constexpr mono_float kFormantGains[kNumVowelFormants] = { 1.0f, 0.5f, 0.25f, 0.125f, 0.0625f };
+  static constexpr mono_float kFormantBandwidths[kNumVowelFormants] = { 80.0f, 100.0f, 120.0f, 150.0f, 200.0f };
+  // The note's frequency when the caller gives none: C3.
+  static constexpr mono_float kDefaultVowelFundamental = 130.81f;
+
+  // A bank of formant peaks placed in Hz, so a vowel stays the same vowel on
+  // every note. `position` glides through A, E, I, O and U (0 to 4), moving
+  // each formant geometrically. data_buffer[0][0] is the note's frequency in
+  // Hz. The result keeps the wave's energy, so vowels and notes stay level.
+  template<class Source>
+  static void vowelMorph(const Source* wavetable_data,
+                         int wavetable_index, poly_float* dest, FourierTransform* transform,
+                         float position, int last_harmonic, const poly_float* data_buffer) {
+    const poly_float* frequency_amplitudes = wavetable_data->frequency_amplitudes[wavetable_index];
+    const poly_float* normalized_frequencies = wavetable_data->normalized_frequencies[wavetable_index];
+    poly_float* wave_start = dest + 1;
+    int last_index = 2 * last_harmonic / poly_float::kSize;
+    const poly_float dc_lanes(1.0f, 1.0f, 0.0f, 0.0f);
+    const poly_float harmonic_lanes(0.0f, 0.0f, 1.0f, 1.0f);
+
+    float fundamental = std::max(1.0f, data_buffer ? data_buffer[0][0] : kDefaultVowelFundamental);
+    int from_vowel = utils::iclamp(static_cast<int>(position), 0, kNumVowels - 2);
+    float t = utils::clamp(position - from_vowel, 0.0f, 1.0f);
+    // Each formant's centre, in harmonics, and the inverse of its half bandwidth.
+    float centres[kNumVowelFormants];
+    float sharpness[kNumVowelFormants];
+    for (int f = 0; f < kNumVowelFormants; ++f) {
+      float from = futils::log2(kVowelFormants[from_vowel][f]);
+      float to = futils::log2(kVowelFormants[from_vowel + 1][f]);
+      centres[f] = futils::exp2(from + (to - from) * t) / fundamental;
+      sharpness[f] = 2.0f * fundamental / kFormantBandwidths[f];
+    }
+
+    poly_float energy = 0.0f;
+    poly_float filtered_energy = 0.0f;
+    for (int i = 0; i <= last_index; ++i) {
+      poly_float harmonic = harmonicNumbers(i);
+      poly_float gain = 0.0f;
+      for (int f = 0; f < kNumVowelFormants; ++f) {
+        poly_float distance = (harmonic - centres[f]) * sharpness[f];
+        gain += poly_float(kFormantGains[f]) / utils::sqrt(distance * distance + 1.0f);
+      }
+      poly_float amplitude = i == 0 ? frequency_amplitudes[0] * harmonic_lanes : frequency_amplitudes[i];
+      poly_float filtered = amplitude * gain;
+      energy += amplitude * amplitude;
+      filtered_energy += filtered * filtered;
+      wave_start[i] = filtered * normalized_frequencies[i];
+    }
+
+    float filtered_total = filtered_energy.sum();
+    float scale = filtered_total > 0.0f ? std::sqrt(energy.sum() / filtered_total) : 1.0f;
+    for (int i = 0; i <= last_index; ++i)
+      wave_start[i] = wave_start[i] * scale;
+    wave_start[0] += dc_lanes * frequency_amplitudes[0] * normalized_frequencies[0];
     for (int i = last_index + 1; i <= kMaxPolyIndex; ++i)
       wave_start[i] = 0.0f;
 

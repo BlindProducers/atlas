@@ -2546,3 +2546,5 @@ namespace vital {
 
 static_assert(std::size(strings::kTapeNoiseNames) == vital::tape::kNumNoiseSounds,
               "strings::kTapeNoiseNames names every Tape noise recording");
+static_assert(std::size(strings::kSpectralMorphNames) == vital::SynthOscillator::kNumSpectralMorphTypes,
+              "strings::kSpectralMorphNames names every frequency morph mode");
