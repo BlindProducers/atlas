@@ -110,11 +110,9 @@ namespace oscillator_warp_tests {
         expect(rms(samples) < 2.0 * plain_rms, mode + " stays within 6 dB at " + std::to_string(amount));
       }
     }
-    // Not bit for bit: None leaves the previous transform's samples in the
-    // Nyquist bin, which adds about 6e-5 here.
     const std::pair<int, float> neutral[] { {O::kOddEven, .5f}, {O::kSpectralContrast, .5f}, {O::kSpectralGate, 0.f} };
     for (const auto& [type, amount] : neutral)
-      expect(difference(render(0, 0, type, 0, amount, .5f, 1), render(0, 0, 0, 0, amount, .5f, 1)) < 2e-4,
+      expect(render(0, 0, type, 0, amount, .5f, 1) == render(0, 0, 0, 0, amount, .5f, 1),
              "Morph mode " + std::to_string(type) + " leaves the wave alone at " + std::to_string(amount));
   }
   int compareLegacy(const char* path) {
