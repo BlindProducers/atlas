@@ -130,14 +130,14 @@ namespace vital {
   }
 
   template<bool highpass>
-  double BandRejectCore::run(Section& section, double x, double k) {
-    if (section.once && ((section.f * k >= 2.0) || (((section.f * section.f) + ((2.0 * section.f) * k)) >= 4.0))) {
+  double BandRejectCore::run(Section& section, const Section& tuning, double x, double k) {
+    if (tuning.once && ((tuning.f * k >= 2.0) || (((tuning.f * tuning.f) + ((2.0 * tuning.f) * k)) >= 4.0))) {
       const double lp = section.low, bp = section.band;
-      const double hp = (x - lp) - (section.k1 * bp);
-      const double bpa = bp + (section.f1 * hp);
+      const double hp = (x - lp) - (tuning.k1 * bp);
+      const double bpa = bp + (tuning.f1 * hp);
       section.band = bpa;
-      section.low = lp + (section.f1 * bpa);
-      return highpass ? section.gain1 * hp : lp + (section.gain1 * bpa);
+      section.low = lp + (tuning.f1 * bpa);
+      return highpass ? tuning.gain1 * hp : lp + (tuning.gain1 * bpa);
     }
     // Two half steps on the held input, then 1/4 of the last half step of the
     // previous sample, 1/2 of the first and 1/4 of the second. The lowpass
@@ -146,9 +146,9 @@ namespace vital {
     for (double& output : outputs) {
       const double lp = section.low, bp = section.band;
       const double hp = (x - lp) - (k * bp);
-      const double bpa = bp + (section.f * hp);
+      const double bpa = bp + (tuning.f * hp);
       section.band = bpa;
-      section.low = lp + (section.f * bpa);
+      section.low = lp + (tuning.f * bpa);
       output = highpass ? hp : lp;
     }
     const double y = ((0.25 * section.previous) + (0.5 * outputs[0])) + (0.25 * outputs[1]);
@@ -157,8 +157,12 @@ namespace vital {
   }
 
   double BandRejectCore::tick(double input, double drive, double damping) {
+    return tickTuned(input, drive, damping, *this);
+  }
+
+  double BandRejectCore::tickTuned(double input, double drive, double damping, const BandRejectCore& tuning) {
     // Both sections clip the driven input the same way, so once is enough.
     const double x = saturate(drive * input);
-    return run<false>(low_, x, damping) + run<true>(high_, x, damping);
+    return run<false>(low_, tuning.low_, x, damping) + run<true>(high_, tuning.high_, x, damping);
   }
 } // namespace vital

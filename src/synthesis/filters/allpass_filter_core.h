@@ -11,13 +11,20 @@ namespace vital {
       // The longest delay at Atlas's maximum effective rate (8 * 88.2 kHz)
       // and the bottom of the modulated cutoff range is under 35k samples.
       static constexpr int kLength = 36864;
-      static constexpr int kStorage = kStages * kLength;
+      // Stagger the delay lines across cache sets. All stages and lanes
+      // write at the same position, and kLength in bytes is a page multiple.
+      static constexpr int kStride = kLength + 80;
+      static constexpr int kStorage = kStages * kStride;
       static constexpr double kWetGain = 0.999830894;
 
       void reset();
       void setRate(int host_rate, int factor);
       // Resonance and damping in [0,1], drive as linear gain.
       double tick(double* memory, double input, double midi, double resonance, double damping, double drive);
+
+      void setCutoff(double midi);
+      double tickTuned(double* memory, double input, double resonance, double damping, double drive,
+                       const AllpassFilterCore& tuning);
 
     private:
       struct Stage {

@@ -27,28 +27,31 @@ namespace vital::jsfx {
         if (factor_ == 1) return core.process(input);
         input_[input_position_] = input;
         if (phase_ == 0) {
-          Frame down {};
-          int position = input_position_;
-          for (int tap = 0; tap <= kSpan * factor_; ++tap) {
-            for (int lane = 0; lane < 4; ++lane)
-              down[lane] += taps_[tap] * input_[position][lane];
-            if (--position < 0) position = static_cast<int>(input_.size()) - 1;
-          }
+          const auto down = convolve(input_, input_position_, taps_.data(), kSpan * factor_ + 1);
           if (++output_position_ > kSpan) output_position_ = 0;
           output_[output_position_] = core.process(down);
         }
-        Frame up {};
-        int position = output_position_;
-        for (int tap = phase_; tap <= kSpan * factor_; tap += factor_) {
-          for (int lane = 0; lane < 4; ++lane)
-            up[lane] += factor_ * taps_[tap] * output_[position][lane];
-          if (--position < 0) position = kSpan;
-        }
+        const auto up = convolve(output_, output_position_, phases_[phase_].data(), kSpan + (phase_ == 0));
         if (++input_position_ == static_cast<int>(input_.size())) input_position_ = 0;
         if (++phase_ == factor_) phase_ = 0;
         return up;
       }
     private:
+      // Split at the ring boundary once. Keep the same tap order in
+      // both spans so conversion doesn't change the feedback path.
+      template<size_t size>
+      static Frame convolve(const std::array<Frame, size>& history, int pos, const double* taps, int count) {
+        Frame sum {};
+        const int first = pos + 1 < count ? pos + 1 : count;
+        for (int i = 0; i < first; ++i)
+          for (int lane = 0; lane < 4; ++lane)
+            sum[lane] += taps[i] * history[pos - i][lane];
+        for (int i = first; i < count; ++i)
+          for (int lane = 0; lane < 4; ++lane)
+            sum[lane] += taps[i] * history[size + pos - i][lane];
+        return sum;
+      }
+      std::array<std::array<double, kSpan + 1>, kMaxFactor> phases_ {};
       std::array<double, kSpan * kMaxFactor + 1> taps_ {};
       std::array<Frame, kSpan * kMaxFactor + 1> input_ {};
       std::array<Frame, kSpan + 1> output_ {};

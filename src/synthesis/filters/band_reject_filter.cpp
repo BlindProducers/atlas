@@ -12,20 +12,15 @@ namespace vital {
 
   BandRejectFilter::BandRejectFilter() : Processor(kNumInputs, 1) { }
 
-  void BandRejectFilter::resetLane(Lane& lane) {
-    lane.core.reset();
-    lane.fresh = true;
-  }
-
   void BandRejectFilter::reset(poly_mask reset_mask) {
     for (int lane = 0; lane < poly_float::kSize; ++lane)
       if (reset_mask[lane])
-        resetLane(lanes_[lane]);
+        lanes_[lane].reset();
   }
 
   void BandRejectFilter::hardReset() {
     for (Lane& lane : lanes_)
-      resetLane(lane);
+      lane.reset();
   }
 
   void BandRejectFilter::process(int num_samples) {
@@ -39,7 +34,6 @@ namespace vital {
     const double rate = getSampleRate();
     const poly_float* audio_in = input(kAudio)->source->buffer;
     poly_float* audio_out = output()->buffer;
-    const double step = 1.0 / num_samples;
     const int lanes = fx_mode_ ? poly_float::kSize / 2 : poly_float::kSize;
 
     for (int index = 0; index < lanes; ++index) {
@@ -51,47 +45,23 @@ namespace vital {
       const double width_target = utils::clamp(blend[index], 0.0f, 2.0f) * 50.0;
       const int reset_offset = reset_mask[index] ? resets->trigger_offset[index] : -1;
 
-      double damping = lane.damping, drive = lane.drive, width = lane.width;
-      double damping_delta = (damping_target - damping) * step;
-      double drive_delta = (drive_target - drive) * step;
-      double width_delta = (width_target - width) * step;
-      auto startAtTargets = [&] {
-        damping = damping_target;
-        drive = drive_target;
-        width = width_target;
-        damping_delta = drive_delta = width_delta = 0.0;
-      };
-      if (lane.fresh) {
-        lane.fresh = false;
-        startAtTargets();
-      }
-
-      for (int i = 0; i < num_samples; ++i) {
-        // A new voice starts from silence at its note offset.
-        if (i == reset_offset) {
-          lane.core.reset();
-          startAtTargets();
-        }
-        damping += damping_delta;
-        drive += drive_delta;
-        width += width_delta;
-        const double midi = cutoff->buffer[i * cutoff_step][index];
-        if (midi != lane.set_midi || width != lane.set_width || rate != lane.set_rate) {
-          lane.core.setCutoff(midi, width, rate);
-          lane.set_midi = midi;
-          lane.set_width = width;
-          lane.set_rate = rate;
-        }
-        const float wet = static_cast<float>(lane.core.tick(audio_in[i][index], drive, damping));
-        audio_out[i].set(index, wet);
-        if (fx_mode_)
-          audio_out[i].set(index + poly_float::kSize / 2, wet);
-      }
-
-      lane.damping = damping_target;
-      lane.drive = drive_target;
-      lane.width = width_target;
-      lane.core.flushDenormals();
+      lane.ramp.start<FilterControlRamp::kAccumulate>(
+          { damping_target, drive_target, width_target }, reset_offset, num_samples);
     }
+    processTunedLanes<FilterControlRamp::kAccumulate, true>(
+        lanes_, lanes, num_samples, cutoff->buffer, cutoff_step, audio_out,
+        [rate](Lane& lane, double midi, double width) {
+          if (midi != lane.set_midi || width != lane.set_width || rate != lane.set_rate) {
+            lane.core.setCutoff(midi, width, rate);
+            lane.set_midi = midi;
+            lane.set_width = width;
+            lane.set_rate = rate;
+          }
+        },
+        [audio_in](int n, int i, BandRejectCore& core, const auto& c, const BandRejectCore& tuning) {
+          return static_cast<float>(core.tickTuned(audio_in[n][i], c.drive, c.resonance, tuning));
+        });
+    for (int i = 0; i < lanes; ++i)
+      lanes_[i].core.flushDenormals();
   }
 } // namespace vital

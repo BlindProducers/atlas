@@ -77,7 +77,7 @@ namespace atlas::bode {
 
       // Allpass states (SI_L, SI_R, SQ_L, SQ_R), the chain inputs' delay
       // lines (INB_L, INB_R) and the dry delay lines (DRY_L, DRY_R).
-      double si_l_[kSections] {}, si_r_[kSections] {}, sq_l_[kSections] {}, sq_r_[kSections] {};
+      double sections_[kSections][4] {}; // I left/right, Q left/right
       double inb_l_[8] {}, inb_r_[8] {};
       double dry_l_[32] {}, dry_r_[32] {};
       // Blur taps (BLK_L, BLK_R) and their signs (BLS_L, BLS_R).

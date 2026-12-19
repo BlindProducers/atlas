@@ -2,6 +2,7 @@
 #pragma once
 #include "allpass_filter_core.h"
 #include "processor.h"
+#include "filter_control_ramp.h"
 
 #include <atomic>
 #include <memory>
@@ -34,9 +35,8 @@ namespace vital {
       };
       struct Lane {
         AllpassFilterCore core;
-        double resonance = 0, drive = 1, damping = 0;
-        bool fresh = true;
-        void reset() { core.reset(); fresh = true; }
+        FilterControlRamp ramp;
+        void reset() { core.reset(); ramp.fresh = true; }
       };
       void registerCopy();
       void reserveLanes();

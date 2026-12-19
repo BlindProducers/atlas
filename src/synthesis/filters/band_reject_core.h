@@ -39,6 +39,8 @@ namespace vital {
       // (2 without resonance, down to 1/16).
       double tick(double input, double drive, double damping);
 
+      double tickTuned(double input, double drive, double damping, const BandRejectCore& tuning);
+
       // Atlas's resonance law: the damping for a resonance from 0 to 1.
       static double damping(double resonance);
       // 2^x, sin x and cos x from IEEE adds and multiplies alone (Taylor
@@ -61,7 +63,7 @@ namespace vital {
       };
       static void setSection(Section& section, double knob, double sample_rate, bool highpass);
       template<bool highpass>
-      static double run(Section& section, double input, double damping);
+      static double run(Section& section, const Section& tuning, double input, double damping);
 
       Section low_, high_;
   };

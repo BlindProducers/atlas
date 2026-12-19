@@ -37,7 +37,7 @@ namespace {
     kTape, kDefuse, kSuppressor, kTranceGate, kSpectralLock, kResonator, kAnalogueChorus,
     kAnalogueFlanger, kAnalogueEcho, kAnalogueRotary, kAnalogueSpring, kAnalogueWah,
     kSpectralBalance, kGlitchDelay, kOpenWurliAmp, kScannerVibrato, kAnalogueCompressor, kMaim,
-    kNumEffects
+    kParticles, kSaturator, kDynamicTube, kOverdrive, kMultibandDynamics, kDestroy, kNumEffects
   };
 
   const char* const kEffectIds[kNumEffects] = {
@@ -47,7 +47,8 @@ namespace {
     "spectral-compressor", "scream", "tremolo-pan", "tape", "defuse", "suppressor", "trance-gate",
     "spectral-lock", "resonator", "analogue-chorus", "analogue-flanger", "analogue-echo",
     "analogue-rotary", "analogue-spring", "analogue-wah", "spectral-balance", "glitch-delay",
-    "openwurli-amp", "scanner-vibrato", "analogue-compressor", "maim"
+    "openwurli-amp", "scanner-vibrato", "analogue-compressor", "maim", "particles",
+    "saturator", "dynamic-tube", "overdrive", "multiband-dynamics", "destroy"
   };
 
   enum SourceType { kWavetable, kAnalog, kSample, kGranular, kSpectral, kNoise, kMultiSample, kBraids,
@@ -55,7 +56,7 @@ namespace {
 
   enum FilterModel { kAnalogFilter, kDirty, kLadder, kDigital, kDiode, kFormant, kComb, kPhase,
                      kReverbFilter, kScreamFilter, kRingModFilter, kSampleHoldFilter, kFilterTable,
-                     kDistortionFilter };
+                     kDistortionFilter, kBandReject, kMulti, kAllpass };
 
   using Settings = std::vector<std::pair<juce::String, double>>;
 
@@ -65,6 +66,7 @@ namespace {
     int notes = 4;
     Settings settings;
     juce::File preset;  // --preset: the state is this preset file instead of the initial patch
+    bool cutoff_lfo = false;
   };
 
   Settings effectChain(std::initializer_list<int> effects) {
@@ -144,6 +146,8 @@ namespace {
       scenarios.push_back({ juce::String("fx-") + kEffectIds[effect], juce::String(kEffectIds[effect]) + " alone", 4,
                             effectChain({ effect }) });
     }
+    scenarios.push_back({ "fx-bode", "frequency shifter in Bode mode", 4,
+                          effectChain({ kFrequencyShifter }) + Settings { { "fx_slot_1_frequency_shifter_mode", 1 } } });
     // Spectral Lock's default mode is a filterbank; its Spectral mode runs an FFT.
     scenarios.push_back({ "fx-spectral-lock-spectral", "spectral lock in Spectral mode", 4,
                           effectChain({ kSpectralLock }) + Settings { { "fx_slot_1_spectral_lock_mode", 1 } } });
@@ -154,11 +158,21 @@ namespace {
   std::vector<Scenario> filterScenarios() {
     static const char* const kModelIds[] = { "analog", "dirty", "ladder", "digital", "diode", "formant", "comb",
                                              "phase", "reverb", "scream", "ring-mod", "sample-hold", "table",
-                                             "distortion" };
+                                             "distortion", "band-reject", "multi", "allpass" };
     std::vector<Scenario> scenarios;
-    for (int model = 0; model <= kDistortionFilter; ++model) {
+    for (int model = 0; model <= kAllpass; ++model) {
       scenarios.push_back({ juce::String("filter-") + kModelIds[model],
                             juce::String(kModelIds[model]) + " filter, 4-note chords", 4, filter(1, model) });
+    }
+    // Exercise coefficient updates every sample as well as steady cutoffs.
+    for (int model : { kBandReject, kMulti, kAllpass }) {
+      Settings settings = filter(1, model) + Settings { { "osc_1_destination", 0 }, { "modulation_1_amount", 0.35 } };
+      if (model == kMulti)
+        settings = settings + Settings { { "filter_1_multi_style", 9 }, { "filter_1_blend", 1.25 } };
+      scenarios.push_back({ juce::String("filter-") + kModelIds[model] + "-lfo",
+                            juce::String(kModelIds[model]) + " cutoff sweep, 4-note chords", 4, settings, {}, true });
+      if (model == kMulti)
+        scenarios.push_back({ "filter-multi-lfo8", "multi cutoff sweep, 8-note chords", 8, settings, {}, true });
     }
     // The Reverb model's FIR only runs above 300 Hz; its default cutoff is 100 Hz.
     scenarios.push_back({ "filter-reverb-bright", "reverb filter at 2 kHz, 4-note chords", 4,
@@ -728,6 +742,9 @@ namespace {
         auto* settings = state.getProperty("settings", {}).getDynamicObject();
         for (const auto& [name, value] : scenario.settings)
           settings->setProperty(name, value);
+        if (scenario.cutoff_lfo)
+          settings->setProperty("modulations", juce::JSON::parse(
+              R"([{"source":"lfo_1","destination":"filter_1_cutoff"}])"));
         writePluginState(*instance, state);
       }
       juce::MessageManager::getInstance()->runDispatchLoopUntil(options.settle_ms);
@@ -738,6 +755,12 @@ namespace {
       // was set to its default.
       const juce::var loaded = readPluginState(*instance).getProperty("settings", {});
       juce::StringArray unsupported;
+      if (scenario.cutoff_lfo) {
+        const auto routes = loaded.getProperty("modulations", {});
+        if (!routes.isArray() || routes.size() == 0 || routes[0].getProperty("source", {}) != "lfo_1" ||
+            routes[0].getProperty("destination", {}) != "filter_1_cutoff")
+          unsupported.add("cutoff LFO");
+      }
       for (const auto& [name, value] : scenario.settings) {
         const juce::var actual = loaded.getProperty(name, {});
         if (actual.isVoid() ? !name.startsWith("fx_slot_") : !valuesMatch(actual, value))
@@ -774,7 +797,7 @@ namespace {
             .replaceWithData(measurement.audio.data(), measurement.audio.size() * sizeof(float));
       }
 
-      std::cout << "  " << scenario.name.paddedRight(' ', 22) << juce::String(measurement.load_percent, 2) << " % load, p99 "
+      std::cout << "  " << scenario.name.paddedRight(' ', 28) << juce::String(measurement.load_percent, 2) << " % load, p99 "
                 << juce::String(measurement.p99_block_percent, 1) << " % of a block, worst "
                 << juce::String(juce::roundToInt(measurement.max_block_percent)) << " %";
       if (measurement.late_blocks > 0)
@@ -896,7 +919,7 @@ namespace {
                 << "  (version " << plugins[i].getProperty("version", "").toString() << ", built "
                 << plugins[i].getProperty("modified", "").toString() << ")\n";
     }
-    std::cout << "\n" << juce::String("scenario").paddedRight(' ', 22);
+    std::cout << "\n" << juce::String("scenario").paddedRight(' ', 28);
     for (int i = 0; i < plugins.size(); ++i) {
       std::cout << juce::String("[") + char('A' + i) + "]" << juce::String().paddedRight(' ', 9);
       if (i > 0)
@@ -908,7 +931,7 @@ namespace {
     for (const auto& entry : names->getProperties()) {
       const juce::String name = entry.name.toString();
       const double base = best(entry.value.getProperty("load_percent", {}));
-      std::cout << name.paddedRight(' ', 22) << percent(base).paddedRight(' ', 12);
+      std::cout << name.paddedRight(' ', 28) << percent(base).paddedRight(' ', 12);
       juce::String flags;
       if (entry.value.getProperty("unsupported", {}).size() > 0)
         flags << " [A lacks some controls]";

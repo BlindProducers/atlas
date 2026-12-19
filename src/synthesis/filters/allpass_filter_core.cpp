@@ -24,6 +24,11 @@ namespace vital {
 
   double AllpassFilterCore::tick(double* memory, double input, double midi, double resonance,
                                  double damping, double drive) {
+    setCutoff(midi);
+    return tickTuned(memory, input, resonance, damping, drive, *this);
+  }
+
+  void AllpassFilterCore::setCutoff(double midi) {
     midi = std::clamp(midi, 0.0, BandRejectCore::kSemitones);
     if (midi != midi_) {
       midi_ = midi;
@@ -34,7 +39,10 @@ namespace vital {
         delays_[i] = factor_ * std::clamp(delay, 1, std::min(16383, kLength / factor_));
       }
     }
+  }
 
+  double AllpassFilterCore::tickTuned(double* memory, double input, double resonance, double damping,
+                                      double drive, const AllpassFilterCore& tuning) {
     // Round the delays at the host rate, then run each oversampled phase
     // independently to preserve the same feedback and damping response.
     auto& phase = stages_[position_ % factor_];
@@ -43,10 +51,10 @@ namespace vital {
     double u = x - x * x * x * 0.148148148148148;
     for (int i = 0; i < kStages; ++i) {
       auto& s = phase[i];
-      int read = position_ - delays_[i];
+      int read = position_ - tuning.delays_[i];
       if (read < 0)
         read += kLength;
-      const double tap = valid_ >= delays_[i] ? memory[read] : 0;
+      const double tap = valid_ >= tuning.delays_[i] ? memory[read] : 0;
       s.high = 0.99 * (tap - s.previous + s.high);
       s.previous = tap;
       // At full damping the reference would hold the last sample forever
@@ -55,7 +63,7 @@ namespace vital {
       const double y = s.low - g * u;
       memory[position_] = u + g * y;
       u = y;
-      memory += kLength;
+      memory += kStride;
     }
     valid_ = std::min(valid_ + 1, kLength);
     if (++position_ == kLength)

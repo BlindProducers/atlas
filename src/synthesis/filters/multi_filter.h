@@ -2,6 +2,7 @@
 #pragma once
 #include "multi_filter_core.h"
 #include "processor.h"
+#include "filter_control_ramp.h"
 
 namespace vital {
   class MultiFilter : public Processor {
@@ -17,9 +18,8 @@ namespace vital {
     private:
       struct Lane {
         MultiFilterCore core;
-        double damping = 2, drive = 1, blend = 0;
-        bool fresh = true;
-        void reset() { core.reset(); fresh = true; }
+        FilterControlRamp ramp;
+        void reset() { core.reset(); ramp.fresh = true; }
       };
       Lane lanes_[poly_float::kSize];
       int last_style_ = -1;

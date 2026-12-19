@@ -85,9 +85,20 @@ namespace vital {
 
   double MultiFilterCore::tick(int style, double input, double midi, double rate, double k,
                                double drive, double blend) {
-    constexpr Weights low{1, 0, 0}, high{0, 1, 0}, band{0, 0, 1}, peak{1, 1, 1}, notch{1, 1, 0};
+    setCutoff(style, midi, rate, blend);
+    return tickTuned(style, input, k, drive, blend, *this);
+  }
+
+  void MultiFilterCore::setCutoff(int style, double midi, double rate, double blend) {
     const double knob = std::clamp(midi / BandRejectCore::kSemitones, 0.0, 1.0);
     first_.set(knob, rate);
+    if (!isMorph(style))
+      second_.set(std::clamp(knob - 0.5 + 0.93567 * (0.5 * blend), 0.0, 1.0), rate);
+  }
+
+  double MultiFilterCore::tickTuned(int style, double input, double k, double drive, double blend,
+                                    const MultiFilterCore& tuning) {
+    constexpr Weights low{1, 0, 0}, high{0, 1, 0}, band{0, 0, 1}, peak{1, 1, 1}, notch{1, 1, 0};
     if (!isMorph(style)) {
       struct Pair { Weights a, b; };
       static constexpr Pair pairs[] = {
@@ -96,10 +107,9 @@ namespace vital {
       };
       static_assert(sizeof(pairs) / sizeof(Pair) == kLBH12);
       const auto& pair = pairs[style];
-      second_.set(std::clamp(knob - 0.5 + 0.93567 * (0.5 * blend), 0.0, 1.0), rate);
       const bool fixed_notch = style == kLN12 || style == kHN12 || style == kBN12 || style == kPN12;
-      const double y = a_.process(input * drive, first_, k, pair.a, style == kLH6);
-      return b_.process(y, second_, fixed_notch ? 2 : k, pair.b, style == kLH6);
+      const double y = a_.process(input * drive, tuning.first_, k, pair.a, style == kLH6);
+      return b_.process(y, tuning.second_, fixed_notch ? 2 : k, pair.b, style == kLH6);
     }
 
     // Morph the taps of the same state variable filter. The 24 dB styles
@@ -112,7 +122,7 @@ namespace vital {
     const auto a = row[start], b = row[start + 1];
     const double t = blend - start;
     const Weights w{a.low + t * (b.low - a.low), a.high + t * (b.high - a.high), a.band + t * (b.band - a.band)};
-    const double y = a_.process(input * drive, first_, k, w, false);
-    return (style - kLBH12) % 2 ? b_.process(y, first_, 1 + k * k * 0.25, w, false) : y;
+    const double y = a_.process(input * drive, tuning.first_, k, w, false);
+    return (style - kLBH12) % 2 ? b_.process(y, tuning.first_, 1 + k * k * 0.25, w, false) : y;
   }
 }

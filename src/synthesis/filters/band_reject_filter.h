@@ -2,6 +2,7 @@
 #pragma once
 #include "band_reject_core.h"
 #include "processor.h"
+#include "filter_control_ramp.h"
 
 namespace vital {
   // The Band Reject filter model: BandRejectCore on every lane. Cutoff is the
@@ -34,12 +35,9 @@ namespace vital {
         BandRejectCore core;
         // What the core's coefficients were set for.
         double set_midi = 0.0, set_width = 0.0, set_rate = 0.0;
-        // Where the next block's ramps start: the last block's targets.
-        double damping = 2.0, drive = 1.0, width = 0.0;
-        // A lane that starts afresh takes its targets at once instead.
-        bool fresh = true;
+        FilterControlRamp ramp;
+        void reset() { core.reset(); ramp.fresh = true; }
       };
-      static void resetLane(Lane& lane);
 
       Lane lanes_[poly_float::kSize];
       bool fx_mode_ = false;

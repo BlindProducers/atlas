@@ -80,6 +80,19 @@ AD2 reaches about 1e-5 at the output in either implementation.
 - a steady tone against BP Scream's own DSP, rates and oversampling, voice
   resets, Env 1 release and preset recall.
 
+# Shared cutoff calculations
+
+Band Reject, Multi and Allpass compare adjacent lanes at each sample. When
+cutoff and the controls that determine the second cutoff match, the lanes
+use the same coefficients. Allpass shares only its delay lengths. Each lane
+keeps independent audio history, control ramps and note resets, even when
+the cutoff comes from a global LFO.
+
+Use `AtlasBench --filters --only 'filter-*-lfo*'` with a plugin to measure
+cutoff sweeps. The Multi cases use Band Pass Notch with four and eight notes.
+`AtlasTimingTests --band-reject-filter` checks the three processors against
+independent cores while cutoffs separate and rejoin during a blend ramp.
+
 # Band Reject filter model
 
 `band_reject_core.cpp` is the Bandreject type of Alessio Scala's filter JSFX

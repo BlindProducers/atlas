@@ -19,6 +19,11 @@ namespace vital {
       // Blend is Atlas's 0..2. Drive is a linear gain.
       double tick(int style, double input, double midi, double rate, double damping, double drive, double blend);
 
+      // A lane can borrow another lane's tuning without sharing signal state.
+      void setCutoff(int style, double midi, double rate, double blend);
+      double tickTuned(int style, double input, double damping, double drive, double blend,
+                       const MultiFilterCore& tuning);
+
     private:
       struct Coefficients {
         double knob = -1, rate = 0, f = 0;

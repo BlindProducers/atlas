@@ -79,8 +79,11 @@ namespace atlas::bode {
   double Shifter::flush(double value) const {
     uint64_t bits;
     std::memcpy(&bits, &value, sizeof(bits));
-    const int exponent = static_cast<int>((bits >> 52) & 0x7ff);
-    return exponent > build_.flush_exponent && exponent != 0x7ff ? value : 0.0;
+    // Drop the sign and check both exponent bounds with one unsigned
+    // comparison. Underflow wraps outside the valid interval.
+    const uint64_t first = uint64_t(build_.flush_exponent + 1) << 53;
+    constexpr uint64_t end = uint64_t(0x7ff) << 53;
+    return (bits << 1) - first < end - first ? value : 0.0;
   }
 
   void Shifter::prepare(double sample_rate) {
@@ -97,8 +100,8 @@ namespace atlas::bode {
     if (!prepared())
       return;
     // REAPER starts a script with every variable and memory slot at zero.
-    std::fill(std::begin(si_l_), std::end(si_l_), 0.0); std::fill(std::begin(si_r_), std::end(si_r_), 0.0);
-    std::fill(std::begin(sq_l_), std::end(sq_l_), 0.0); std::fill(std::begin(sq_r_), std::end(sq_r_), 0.0);
+    for (auto& section : sections_)
+      std::fill(std::begin(section), std::end(section), 0.0);
     std::fill(std::begin(inb_l_), std::end(inb_l_), 0.0); std::fill(std::begin(inb_r_), std::end(inb_r_), 0.0);
     std::fill(std::begin(dry_l_), std::end(dry_l_), 0.0); std::fill(std::begin(dry_r_), std::end(dry_r_), 0.0);
     std::fill(blur_.get(), blur_.get() + 2 * kBlurSize, 0.0);
@@ -205,19 +208,21 @@ namespace atlas::bode {
 
     // analytic signal: I chain (input delayed 2) and Q chain (input delayed DQ)
     inb_l_[dp_] = uL; inb_r_[dp_] = uR;
-    double vIL = inb_l_[(dp_ - 2) & 7], vIR = inb_r_[(dp_ - 2) & 7];
-    double vQL = inb_l_[(dp_ - DQ) & 7], vQR = inb_r_[(dp_ - DQ) & 7];
+    double v[4] = { inb_l_[(dp_ - 2) & 7], inb_r_[(dp_ - 2) & 7],
+                    inb_l_[(dp_ - DQ) & 7], inb_r_[(dp_ - DQ) & 7] };
     dp_ = (dp_ + 1) & 7;
+    // The four chains are independent. Work across each section so the
+    // compiler can vectorize the arithmetic and both assignment checks.
     for (int k = 0; k < kSections; ++k) {
-      const double a = AI[k];
-      double t = flush(vIL - a * si_l_[k]); vIL = flush(a * t + si_l_[k]); si_l_[k] = t;
-      t = flush(vIR - a * si_r_[k]); vIR = flush(a * t + si_r_[k]); si_r_[k] = t;
+      for (int i = 0; i < 4; ++i) {
+        const double a = i < 2 ? AI[k] : AQ[k];
+        double& state = sections_[k][i];
+        const double t = flush(v[i] - a * state);
+        v[i] = flush(a * t + state);
+        state = t;
+      }
     }
-    for (int k = 0; k < kSections; ++k) {
-      const double a = AQ[k];
-      double t = flush(vQL - a * sq_l_[k]); vQL = flush(a * t + sq_l_[k]); sq_l_[k] = t;
-      t = flush(vQR - a * sq_r_[k]); vQR = flush(a * t + sq_r_[k]); sq_r_[k] = t;
-    }
+    const double vIL = v[0], vIR = v[1], vQL = v[2], vQR = v[3];
 
     // modulator: two Euler half-steps per sample, renormalised at quadrant crossings
     for (int step = 0; step < 2; ++step) {

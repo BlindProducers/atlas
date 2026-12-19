@@ -78,9 +78,16 @@ namespace atlas::drive_dynamics {
     const bool peak = p_.peak >= 0.5;
     const double e = peak ? 0.5 * (std::abs(dl) + std::abs(dr)) : 0.5 * (dl * dl + dr * dr);
     band.env += (e > band.env ? band.ca : band.cr) * (e - band.env);
+    // Always track the detector so automating the ratios back in starts
+    // with the right envelope. A flat curve needs no dB conversion.
+    if ((band.ar == 0 && band.br == 0) || p_.amount == 0) {
+      band.gdb = 0;
+      band.g = 1;
+      return;
+    }
     const double level = peak ? 20 * std::log10(std::max(band.env, FLOOR)) : 10 * std::log10(std::max(band.env, FLOOR));
     band.gdb = gcomp(band, level);
-    band.g = std::pow(10.0, band.gdb / 20);
+    band.g = band.gdb == 0 ? 1 : std::pow(10.0, band.gdb / 20);
   }
 
   // Amount scales every gain in dB: the static curve, the band's Input and Output gains and the

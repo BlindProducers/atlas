@@ -78,35 +78,19 @@ namespace vital {
     for (int i = 0; i < count; ++i) {
       auto& lane = lanes_[i];
       lane.core.setRate(getSampleRate() / factor, factor);
-      double* memory = memory_.get() + i * AllpassFilterCore::kStorage;
       const int offset = reset_mask[i] ? input(kReset)->source->trigger_offset[i] : -1;
       const double resonance = utils::clamp(input(kResonance)->at(0)[i], 0.f, 1.f);
       const double db = utils::clamp(input(kDriveGain)->at(0)[i], 0.f, 36.f);
       const double drive = BandRejectCore::exp2(db * (3.321928094887362 / 20));
       const double damping = utils::clamp(input(kBlend)->at(0)[i], 0.f, 2.f) * 0.5;
-      const double dr = (resonance - lane.resonance) / num_samples;
-      const double dg = (drive - lane.drive) / num_samples;
-      const double dd = (damping - lane.damping) / num_samples;
-      for (int n = 0; n < num_samples; ++n) {
-        if (n == offset)
-          lane.reset();
-        if (lane.fresh || n + 1 == num_samples) {
-          lane.resonance = resonance;
-          lane.drive = drive;
-          lane.damping = damping;
-        }
-        else {
-          lane.resonance += dr;
-          lane.drive += dg;
-          lane.damping += dd;
-        }
-        const float wet = static_cast<float>(lane.core.tick(memory, audio[n][i], cutoff->buffer[n * stride][i],
-                                                             lane.resonance, lane.damping, lane.drive));
-        out[n].set(i, wet);
-        if (fx_mode_)
-          out[n].set(i + count, wet);
-      }
-      lane.fresh = false;
+      lane.ramp.start({ resonance, drive, damping }, offset, num_samples);
     }
+    processTunedLanes<FilterControlRamp::kSnap, false>(
+        lanes_, count, num_samples, cutoff->buffer, stride, out,
+        [](Lane& lane, double midi, double) { lane.core.setCutoff(midi); },
+        [this, audio](int n, int i, AllpassFilterCore& core, const auto& c, const AllpassFilterCore& tuning) {
+          double* memory = memory_.get() + i * AllpassFilterCore::kStorage;
+          return static_cast<float>(core.tickTuned(memory, audio[n][i], c.resonance, c.blend, c.drive, tuning));
+        });
   }
 }

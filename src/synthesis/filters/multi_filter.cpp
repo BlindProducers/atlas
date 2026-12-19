@@ -38,33 +38,16 @@ namespace vital {
       const double db = utils::clamp(input(kDriveGain)->at(0)[i], 0.f, 36.f);
       const double drive = BandRejectCore::exp2(db * (3.321928094887362 / 20));
       const double blend = utils::clamp(input(kBlend)->at(0)[i], 0.f, 2.f);
-      // A new note takes its targets at its own sample offset. Other lanes
-      // continue their ramps, including the other voice of a stereo pair.
-      const double dk = (k - lane.damping) / num_samples;
-      const double dg = (drive - lane.drive) / num_samples;
-      const double blend_step = (blend - lane.blend) / num_samples;
-      for (int n = 0; n < num_samples; ++n) {
-        if (n == offset)
-          lane.reset();
-        if (lane.fresh || n + 1 == num_samples) {
-          lane.damping = k;
-          lane.drive = drive;
-          lane.blend = blend;
-        }
-        else {
-          lane.damping += dk;
-          lane.drive += dg;
-          lane.blend += blend_step;
-        }
-        const double wet = lane.core.tick(style, audio[n][i], cutoff->buffer[n * stride][i], rate,
-                                          lane.damping, lane.drive, lane.blend);
-        const float sample = static_cast<float>(std::clamp(MultiFilterCore::kWetGain * wet, -4.0, 4.0));
-        out[n].set(i, sample);
-        if (fx_mode_)
-          out[n].set(i + lanes, sample);
-      }
-      lane.fresh = false;
-      lane.core.flushDenormals();
+      lane.ramp.start({ k, drive, blend }, offset, num_samples);
     }
+    processTunedLanes<FilterControlRamp::kSnap, true>(
+        lanes_, lanes, num_samples, cutoff->buffer, stride, out,
+        [=](Lane& lane, double midi, double blend) { lane.core.setCutoff(style, midi, rate, blend); },
+        [=](int n, int i, MultiFilterCore& core, const auto& c, const MultiFilterCore& tuning) {
+          const double wet = core.tickTuned(style, audio[n][i], c.resonance, c.drive, c.blend, tuning);
+          return static_cast<float>(std::clamp(MultiFilterCore::kWetGain * wet, -4.0, 4.0));
+        });
+    for (int i = 0; i < lanes; ++i)
+      lanes_[i].core.flushDenormals();
   }
 }

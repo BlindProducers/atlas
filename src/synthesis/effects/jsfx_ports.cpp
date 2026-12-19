@@ -45,7 +45,10 @@ namespace vital::jsfx {
       for (int phase = 0; phase < factor_; ++phase) {
         double sum = 0;
         for (int tap = phase; tap <= length; tap += factor_) sum += taps_[tap];
-        for (int tap = phase; tap <= length; tap += factor_) taps_[tap] /= sum * factor_;
+        for (int tap = phase; tap <= length; tap += factor_) {
+          taps_[tap] /= sum * factor_;
+          phases_[phase][tap / factor_] = factor_ * taps_[tap];
+        }
       }
     }
     reset();

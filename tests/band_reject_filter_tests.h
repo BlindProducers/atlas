@@ -2,12 +2,14 @@
 #pragma once
 #include "band_reject_core.h"
 #include "band_reject_filter.h"
-#include "multi_filter_core.h"
+#include "multi_filter.h"
 #include "allpass_filter.h"
 #include "prepared_effect_module.h"
 #include "filter_module.h"
 
+#include <algorithm>
 #include <cmath>
+#include <type_traits>
 #include <string>
 
 namespace band_reject_filter_tests {
@@ -311,6 +313,80 @@ namespace band_reject_filter_tests {
     expect(!voice.module.takeFilterMemoryRequest(), "Allpass resumes once delay memory is reserved");
   }
 
+  // Moving cutoffs converge and diverge within a block. Compare each lane
+  // with an independent core, including a new voice during a blend ramp.
+  void testSharedTuning() {
+    using namespace vital;
+    using Multi = MultiFilterCore;
+    using AP = AllpassFilterCore;
+    constexpr int style = Multi::kBN12;
+    Output audio, reset, notes, blend;
+    cr::Value resonance(.5f), drive(0), mode(style);
+    BandRejectFilter band;
+    MultiFilter multi;
+    AllpassFilter allpass;
+    auto connect = [&](auto& filter, int blend_input) {
+      using Filter = std::decay_t<decltype(filter)>;
+      filter.plug(&audio, Filter::kAudio);
+      filter.plug(&reset, Filter::kReset);
+      filter.plug(&notes, Filter::kMidiCutoff);
+      filter.plug(&resonance, Filter::kResonance);
+      filter.plug(&drive, Filter::kDriveGain);
+      filter.plug(&blend, blend_input);
+      filter.setSampleRate(kRate);
+    };
+    connect(band, BandRejectFilter::kWidth);
+    connect(multi, MultiFilter::kBlend);
+    multi.plug(&mode, MultiFilter::kStyle);
+    connect(allpass, AllpassFilter::kBlend);
+    BandRejectCore br[4];
+    Multi mf[4];
+    AP ap[4];
+    std::vector<double> memory(4 * AP::kStorage);
+    for (auto& core : ap)
+      core.setRate(kRate, 1);
+    bool same_band = true, same_multi = true, same_allpass = true;
+    poly_float previous(1);
+    for (int block = 0; block < 6; ++block) {
+      reset.clearTrigger();
+      if (block == 2)
+        reset.trigger(constants::kSecondMask, kVoiceOn, 37);
+      const auto target = block == 2 ? poly_float(.5f, 1.f, .75f, 1.5f) : poly_float(1);
+      blend.buffer[0] = target;
+      for (int n = 0; n < kBlock; ++n) {
+        const float midi = 65 + .5f * n;
+        notes.buffer[n] = n % 5 == 0 ? poly_float(midi, midi + 2, midi + 2, midi - 4) : poly_float(midi);
+        audio.buffer[n] = signal(block * kBlock + n, true);
+      }
+      band.process(kBlock);
+      multi.process(kBlock);
+      allpass.process(kBlock);
+      for (int n = 0; n < kBlock; ++n) {
+        for (int i = 0; i < 4; ++i) {
+          const bool restart = block == 2 && i >= 2 && n >= 37;
+          if (restart && n == 37) {
+            br[i].reset();
+            mf[i].reset();
+            ap[i].reset();
+          }
+          const double t = restart ? 1 : (n + 1.0) / kBlock;
+          const double b = previous[i] + t * (target[i] - previous[i]);
+          const double x = audio.buffer[n][i], midi = notes.buffer[n][i];
+          br[i].setCutoff(midi, b * 50, kRate);
+          const double y = mf[i].tick(style, x, midi, kRate, Multi::damping(.5), 1, b);
+          same_band &= band.output()->buffer[n][i] == float(br[i].tick(x, 1, BandRejectCore::damping(.5)));
+          same_multi &= multi.output()->buffer[n][i] == float(std::clamp(Multi::kWetGain * y, -4.0, 4.0));
+          same_allpass &= allpass.output()->buffer[n][i] ==
+              float(ap[i].tick(memory.data() + i * AP::kStorage, x, midi, .5, b * .5, 1));
+        }
+      }
+      previous = target;
+    }
+    expect(same_band, "Band Reject sharing matches independent lanes");
+    expect(same_multi, "Multi sharing matches independent lanes");
+    expect(same_allpass, "Allpass sharing matches independent lanes");
+  }
+
   void testMultiState() {
     juce::MemoryBlock saved;
     {
@@ -343,6 +419,7 @@ namespace band_reject_filter_tests {
 
   int run() {
     ScopedJuceInitialiser_GUI gui;
+    testSharedTuning();
     testAllpass();
     testMultiState();
     testMulti();
