@@ -705,6 +705,7 @@ namespace strings {
     "Distortion",
     "Band Reject",
     "Multi",
+    "Allpass",
   };
 
   const std::string kMultiFilterStyleNames[] = {

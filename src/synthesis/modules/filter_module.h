@@ -23,6 +23,7 @@
 namespace vital {
   class BandRejectFilter;
   class MultiFilter;
+  class AllpassFilter;
   class CombModule;
   class DigitalSvf;
   class DiodeFilter;
@@ -78,11 +79,11 @@ namespace vital {
       void prepareTableFilter();
       TableFilter* getTableFilter() { return table_filter_; }
       int getLatencySamples() const override;
-      // The Reverb model's delay memory, for this filter and its voice copies
+      // The delay models' memory, for this filter and its voice copies
       // (see ReverbFilter::reserveMemory), and whether a voice ran that model
       // without it since the last call.
-      void setReverbMemory(bool reserve);
-      bool takeReverbMemoryRequest();
+      void setFilterMemory(int model, bool reserve);
+      bool takeFilterMemoryRequest();
 
     protected:
       void setModel(int new_model);
@@ -119,6 +120,7 @@ namespace vital {
       SampleHoldFilter* sample_hold_filter_;
       BandRejectFilter* band_reject_filter_;
       MultiFilter* multi_filter_;
+      AllpassFilter* allpass_filter_;
       TableFilter* table_filter_;
 
       JUCE_LEAK_DETECTOR(FilterModule)

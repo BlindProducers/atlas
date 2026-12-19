@@ -3896,6 +3896,17 @@ namespace {
         }
       }
 
+      synth.parameterChanged(filter_prefix + "model", vital::constants::kAllpassFilter);
+      pumpEditorEvents();
+      group = editorSection(editor, section, 19);
+      expect(group && !titled(*group, "Filter style") && !titled(*group, "Multi style") &&
+                 titled(*group, "Resonance") && titled(*group, "Cutoff") && titled(*group, "Drive"),
+             "Allpass hides style menus and keeps the filter controls");
+      if (auto* damping = slider(group, "Damping")) {
+        damping->setValue(0.25, sendNotificationSync);
+        expect(valueText(damping) == "25%", "Allpass damping reads as a percentage");
+      }
+
       // Simulate automation changing the model while the editor remains open.
       synth.parameterChanged(filter_prefix + "model", vital::constants::kFormant);
       pumpEditorEvents();

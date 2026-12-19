@@ -73,7 +73,8 @@ namespace dc_offset_tests {
       { vital::constants::kRingModFilter, "Ring Mod" }, { vital::constants::kSampleHoldFilter, "Sample & Hold" },
       { vital::constants::kDistortionFilter, "Distortion" },
       { vital::constants::kBandRejectFilter, "Band Reject" },
-      { vital::constants::kMultiFilter, "Multi" }
+      { vital::constants::kMultiFilter, "Multi" },
+      { vital::constants::kAllpassFilter, "Allpass" }
     };
     for (const auto& model : models) for (int style : { 0, 1 }) for (float resonance : { .5f, .9f }) {
       analog_oscillator_tests::AnalogFixture source(kRate, A::kSaw);

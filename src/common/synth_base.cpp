@@ -493,11 +493,11 @@ void SynthBase::scheduleSourcePreparation() {
   });
 }
 
-void SynthBase::setVoiceReverbMemory(int filter, bool reserve) {
+void SynthBase::setVoiceFilterMemory(int filter, int model, bool reserve) {
   // Allocation belongs on the message thread. From another thread (host
   // automation, MIDI learn) the voices pass audio through until it has run.
   if (MessageManager::getInstance()->isThisTheMessageThread()) {
-    changeEngine(*this, [&] { engine_->setVoiceReverbMemory(filter, reserve); });
+    changeEngine(*this, [&] { engine_->setVoiceFilterMemory(filter, model, reserve); });
     return;
   }
   scheduleEffectControlReservation();
@@ -637,14 +637,18 @@ void SynthBase::valueChanged(const std::string& name, vital::mono_float value) {
     return;
   vital::Value* control = found->second;
   const bool changed = control->value() != value;
-  // On Windows the voice filters hold Reverb memory only while that model is
+  // On Windows the voice filters hold delay memory only while its model is
   // selected: selecting it reserves the memory before the audio thread can
   // see the new model, and leaving it frees the memory afterwards.
   const int voice_filter = !changed || !vital::kReserveMemoryOnlyWhileUsed ? -1 :
                            name == "filter_1_model" ? 0 : name == "filter_2_model" ? 1 : -1;
-  const bool reverb = static_cast<int>(value + 0.5f) == vital::constants::kReverbFilter;
-  if (voice_filter >= 0 && reverb)
-    setVoiceReverbMemory(voice_filter, true);
+  const auto uses_delay = [](int model) {
+    return model == vital::constants::kReverbFilter || model == vital::constants::kAllpassFilter;
+  };
+  const int old_model = voice_filter < 0 ? -1 : static_cast<int>(control->value() + 0.5f);
+  const int new_model = voice_filter < 0 ? -1 : static_cast<int>(value + 0.5f);
+  if (new_model != old_model && uses_delay(new_model))
+    setVoiceFilterMemory(voice_filter, new_model, true);
   // A Sample slot holds its stretchers while the stretch mode of its mode
   // (Classic or Slicer) is selected: selecting one reserves them before the
   // audio thread sees the change, and Off frees them afterwards.
@@ -664,8 +668,8 @@ void SynthBase::valueChanged(const std::string& name, vital::mono_float value) {
   if (stretch_slot >= 0 && stretching)
     setSampleStretchMemory(stretch_slot, true);
   control->set(value);
-  if (voice_filter >= 0 && !reverb)
-    setVoiceReverbMemory(voice_filter, false);
+  if (new_model != old_model && uses_delay(old_model))
+    setVoiceFilterMemory(voice_filter, old_model, false);
   if (stretch_slot >= 0 && !stretching)
     setSampleStretchMemory(stretch_slot, false);
   // Slice by, Divisions and Sensitivity cut the slot's slices again.

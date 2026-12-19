@@ -249,6 +249,8 @@ target_sources(Atlas PRIVATE
   src/synthesis/filters/band_reject_filter.cpp
   src/synthesis/filters/multi_filter_core.cpp
   src/synthesis/filters/multi_filter.cpp
+  src/synthesis/filters/allpass_filter_core.cpp
+  src/synthesis/filters/allpass_filter.cpp
   src/synthesis/modules/spectral_compressor_module.cpp
   src/synthesis/modules/spectral_lock_module.cpp
   src/synthesis/effects/spectral_lock/spectral_lock_engine.cpp
@@ -373,7 +375,8 @@ set_source_files_properties(src/synthesis/filters/scream_filter.cpp src/synthesi
   COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/fp:precise>;$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off;-fno-fast-math>")
 # The Band Reject model mirrors its script's double arithmetic, so it rounds alike on arm64 and x64.
 set_source_files_properties(src/synthesis/filters/band_reject_core.cpp src/synthesis/filters/band_reject_filter.cpp
-  src/synthesis/filters/multi_filter_core.cpp src/synthesis/filters/multi_filter.cpp PROPERTIES
+  src/synthesis/filters/multi_filter_core.cpp src/synthesis/filters/multi_filter.cpp
+  src/synthesis/filters/allpass_filter_core.cpp src/synthesis/filters/allpass_filter.cpp PROPERTIES
   COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/fp:precise>;$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off;-fno-fast-math>")
 
 # Braids is written for the firmware's two's-complement integer arithmetic.
@@ -1474,7 +1477,8 @@ if(ATLAS_BUILD_TIMING_TESTS)
     # ATLAS_BAND_REJECT_JSFX names it.
     set(ATLAS_BAND_REJECT_JSFX "" CACHE FILEPATH "Path to the filter JSFX the Band Reject model is ported from, for its reference test")
     add_executable(AtlasBandRejectReferenceTests tests/band_reject/reference_tests.cpp
-      src/synthesis/filters/band_reject_core.cpp src/synthesis/filters/multi_filter_core.cpp)
+      src/synthesis/filters/band_reject_core.cpp src/synthesis/filters/multi_filter_core.cpp
+      src/synthesis/filters/allpass_filter_core.cpp)
     target_include_directories(AtlasBandRejectReferenceTests PRIVATE src/synthesis/filters)
     set_source_files_properties(tests/band_reject/reference_tests.cpp PROPERTIES
       COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:MSVC>:/fp:precise>;$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off;-fno-fast-math>")

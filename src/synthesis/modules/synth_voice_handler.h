@@ -63,10 +63,10 @@ namespace vital {
       Wavetable* getWavetable(int index) { return producers_->getWavetable(index); }
       // Filter Table: the table Filter 1 (0) or Filter 2 (1) reads, shared by all voices.
       void setFilterTable(int index, Wavetable* table);
-      // The voices' Reverb filter memory (about 330 MB at 48 kHz per filter)
-      // exists only while that filter selects the Reverb model. Update and set
+      // Windows reserves Reverb and Allpass delays for the selected model
+      // only, including the copies in each voice pair. Update and set
       // run on the message thread with processing locked, or offline.
-      void updateReverbMemory();
+      void updateFilterMemory();
       // The Sample type's stretchers, per slot: held while its Stretch mode is
       // not Off (updateSampleStretchMemory follows the controls;
       // setSampleStretchMemory runs ahead of a change the control does not
@@ -74,8 +74,8 @@ namespace vital {
       void updateSampleStretchMemory();
       void setSampleStretchMemory(int slot, bool reserve);
       bool takeSampleStretchRequest();
-      void setReverbMemory(int index, bool reserve);
-      bool takeReverbMemoryRequest();
+      void setFilterMemory(int index, int model, bool reserve);
+      bool takeFilterMemoryRequest();
       Sample* getSample(int index) { return producers_->getSample(index); }
       SourceSlotModule* getSourceSlot(int index) { return producers_->slot(index); }
       // Message thread with processing paused: build every slot's active type module.

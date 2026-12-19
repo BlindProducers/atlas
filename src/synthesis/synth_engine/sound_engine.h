@@ -147,8 +147,8 @@ namespace vital {
       force_inline int getOversamplingAmount() const { return last_oversampling_amount_; }
 
       void checkOversampling();
-      // Both also give the voice filters' Reverb model its memory, or free it,
-      // as their models stand (see SynthVoiceHandler::updateReverbMemory).
+      // Both also give the voice filters' delay models its memory, or free it,
+      // as their models stand (see SynthVoiceHandler::updateFilterMemory).
       void prepareSelectedEffects();
       void reserveSelectedEffectControls();
       // See ReorderableEffectChain: parks the effects no slot selects, and
@@ -157,11 +157,11 @@ namespace vital {
       void parkUnselectedEffects();
       bool wireModulationDestination(const std::string& name);
       // Whether the audio thread met a selected effect whose controls are not
-      // reserved, a voice Reverb filter without its memory, or a latency
+      // reserved, a voice delay filter without its memory, or a latency
       // compensation line without the history its delay needs.
       bool takeEffectControlReservationRequest();
-      // Voice filter 0 or 1's Reverb memory; message thread, callback lock held.
-      void setVoiceReverbMemory(int filter, bool reserve);
+      // Voice filter 0 or 1's delay memory; message thread, callback lock held.
+      void setVoiceFilterMemory(int filter, int model, bool reserve);
       // The Sample type's stretchers (see SynthVoiceHandler::updateSampleStretchMemory).
       void updateSampleStretchMemory();
       void setSampleStretchMemory(int slot, bool reserve);

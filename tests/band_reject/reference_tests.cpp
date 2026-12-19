@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Runs the measured filter JSFX through WDL's EEL2 beside Atlas's
-// Band Reject and Multi cores, and requires their
+// Band Reject, Multi and Allpass cores, and requires their
 // outputs to agree to within rounding at several sample rates, cutoffs,
 // widths, drives and resonances, in both regimes of the sections, and after
 // a channel restarts. The script glides its sliders per block and takes its
@@ -12,6 +12,7 @@
 // path as its argument.
 #include "band_reject_core.h"
 #include "multi_filter_core.h"
+#include "allpass_filter_core.h"
 #include "ns-eel.h"
 #include "ns-eel-addfuncs.h"
 extern "C" {
@@ -33,6 +34,7 @@ void NSEEL_HOSTSTUB_LeaveMutex() {}
 
 using vital::BandRejectCore;
 using vital::MultiFilterCore;
+using vital::AllpassFilterCore;
 
 namespace {
   // A minimal offline JSFX host: it compiles the script's @init, @slider,
@@ -119,8 +121,12 @@ namespace {
 
   int failures = 0;
 
-  void compare(const std::string& path, const Settings& settings, int style = -1) {
-    const bool multi = style >= 0;
+  constexpr int kAllpasses = 39;
+
+  void compare(const std::string& path, const Settings& settings, int type = kBandreject) {
+    const bool multi = type >= 18 && type < kAllpasses;
+    const bool allpass = type == kAllpasses;
+    const int style = type - 18;
     for (double rate : { 44100.0, 48000.0, 96000.0, 192000.0 }) {
       const double damping = multi ? MultiFilterCore::damping(settings.resonance) : BandRejectCore::damping(settings.resonance);
       // The script's Reso that gives this damping: 2 (1 - (Reso / 100)^(1/4)).
@@ -128,9 +134,9 @@ namespace {
       const double cutoff_hz = BandRejectCore::kMinCutoff * std::pow(2.0, settings.midi / 12.0);
       const double drive = std::pow(1.0 + settings.drive / 100.0, 4.0);
       auto start = [&](Reference& ref) {
-        ref.set("type", multi ? 18 + style : kBandreject);
+        ref.set("type", type);
         ref.set("fc", cutoff_hz);
-        ref.set("reso", reso);
+        ref.set("reso", allpass ? settings.resonance * 100 : reso);
         ref.set("drive", settings.drive);
         ref.set("var", settings.width);
         ref.set("stereo", 50);
@@ -139,8 +145,15 @@ namespace {
       };
       auto ref = std::make_unique<Reference>(path, rate, start);
       MultiFilterCore pairs[2];
+      AllpassFilterCore allpasses[2];
+      std::vector<double> memory(allpass ? 2 * AllpassFilterCore::kStorage : 0);
+      for (auto& core : allpasses)
+        core.setRate(static_cast<int>(rate), 1);
       BandRejectCore cores[2];
       auto tick = [&](int lane, double x) {
+        if (allpass)
+          return allpasses[lane].tick(memory.data() + lane * AllpassFilterCore::kStorage, x, settings.midi,
+                                      settings.resonance, settings.width / 100, drive);
         const double wet = multi ? pairs[lane].tick(style, x, settings.midi, rate, damping, drive, settings.width / 50)
                                  : cores[lane].tick(x, drive, damping);
         return clip((multi ? MultiFilterCore::kWetGain : kOutputGain) * wet);
@@ -153,6 +166,8 @@ namespace {
         // Halfway, the channels restart: a fresh script beside reset cores.
         if (i == total / 2) {
           ref = std::make_unique<Reference>(path, rate, start);
+          for (auto& core : allpasses)
+            core.reset();
           for (auto& pair : pairs)
             pair.reset();
           for (auto& core : cores)
@@ -210,17 +225,22 @@ int main(int argc, char** argv) {
     };
     for (const Settings& settings : runs)
       compare(argv[1], settings);
+    compare(argv[1], { "Allpass, default cutoff", 68.4, .5, 25, 0 }, kAllpasses);
+    compare(argv[1], { "Allpass, short delays", 136, 0, 0, 35 }, kAllpasses);
+    compare(argv[1], { "Allpass, long delays", 0, .8, 70, 50 }, kAllpasses);
+    compare(argv[1], { "Allpass, full feedback", 84, 1, 0, 100 }, kAllpasses);
+    compare(argv[1], { "Allpass, full damping", 60, .4, 100, 0 }, kAllpasses);
     for (int style = 0; style < MultiFilterCore::kNumStyles; ++style) {
-      compare(argv[1], { "lower half", 68.4, .5, 25, 0 }, style);
-      compare(argv[1], { "upper half, driven", 76, .75, 62, 40 }, style);
-      compare(argv[1], { "top cutoff", 136, 0, 100, 0 }, style);
-      compare(argv[1], { "full resonance", 52, 1, 50, 25 }, style);
+      compare(argv[1], { "lower half", 68.4, .5, 25, 0 }, 18 + style);
+      compare(argv[1], { "upper half, driven", 76, .75, 62, 40 }, 18 + style);
+      compare(argv[1], { "top cutoff", 136, 0, 100, 0 }, 18 + style);
+      compare(argv[1], { "full resonance", 52, 1, 50, 25 }, 18 + style);
     }
   }
   catch (const std::exception& error) {
     std::cerr << "FAIL " << error.what() << '\n';
     return 1;
   }
-  std::cout << "Band Reject and Multi reference: " << failures << " failures\n";
+  std::cout << "Band Reject, Multi and Allpass reference: " << failures << " failures\n";
   return failures ? 1 : 0;
 }

@@ -142,29 +142,29 @@ namespace vital {
   }
 
   void SoundEngine::prepareSelectedEffects() {
-    voice_handler_->updateReverbMemory();
+    voice_handler_->updateFilterMemory();
     voice_handler_->updateSampleStretchMemory();
     for (auto* chain : bus_effect_chains_) chain->prepareSelectedEffects();
     effect_chain_->prepareSelectedEffects();
   }
 
   bool SoundEngine::takeEffectControlReservationRequest() {
-    const bool reverb = voice_handler_->takeReverbMemoryRequest();
+    const bool filter = voice_handler_->takeFilterMemoryRequest();
     const bool stretch = voice_handler_->takeSampleStretchRequest();
     const bool latency = latency_history_requested_.exchange(false, std::memory_order_acq_rel);
-    return preparation_worker_->takeControlReservationRequest() || reverb || stretch || latency;
+    return preparation_worker_->takeControlReservationRequest() || filter || stretch || latency;
   }
 
   void SoundEngine::reserveSelectedEffectControls() {
-    voice_handler_->updateReverbMemory();
+    voice_handler_->updateFilterMemory();
     voice_handler_->updateSampleStretchMemory();
     for (auto* chain : bus_effect_chains_) chain->reserveSelectedControls();
     effect_chain_->reserveSelectedControls();
     reserveLatencyHistory();
   }
 
-  void SoundEngine::setVoiceReverbMemory(int filter, bool reserve) {
-    voice_handler_->setReverbMemory(filter, reserve);
+  void SoundEngine::setVoiceFilterMemory(int filter, int model, bool reserve) {
+    voice_handler_->setFilterMemory(filter, model, reserve);
   }
 
   void SoundEngine::updateSampleStretchMemory() {

@@ -136,10 +136,12 @@ namespace vital {
     }
 
     VoiceHandler::init();
-    // The filters exist now. On Windows voices hold Reverb memory only while
+    // The filters exist now. On Windows voices hold delay memory only while
     // a filter selects that model, including the copies prepareToPlay makes.
-    for (int i = 0; i < 2; ++i)
-      setReverbMemory(i, false);
+    for (int i = 0; i < 2; ++i) {
+      setFilterMemory(i, constants::kReverbFilter, false);
+      setFilterMemory(i, constants::kAllpassFilter, false);
+    }
     producers_->setFilter1On(filters_module_->getFilter1OnValue());
     producers_->setFilter2On(filters_module_->getFilter2OnValue());
     producers_->setFilterInputs(filters_module_->getFilter1InputValue(), filters_module_->getFilter2InputValue());
@@ -727,15 +729,18 @@ namespace vital {
     return filters_module_->getFilterModule(index);
   }
 
-  void SynthVoiceHandler::updateReverbMemory() {
+  void SynthVoiceHandler::updateFilterMemory() {
     // Elsewhere every filter keeps the memory it reserved at construction.
     if (!kReserveMemoryOnlyWhileUsed)
       return;
     for (int i = 0; i < 2; ++i) {
       FilterModule* filter = voiceFilter(i);
       const Value* model = filter ? filter->getModelValue() : nullptr;
-      if (model != nullptr)
-        filter->setReverbMemory(static_cast<int>(roundf(model->value())) == constants::kReverbFilter);
+      if (model != nullptr) {
+        const int selected = static_cast<int>(roundf(model->value()));
+        for (int type : { constants::kReverbFilter, constants::kAllpassFilter })
+          filter->setFilterMemory(type, selected == type);
+      }
     }
   }
 
@@ -770,19 +775,19 @@ namespace vital {
     return requested;
   }
 
-  void SynthVoiceHandler::setReverbMemory(int index, bool reserve) {
+  void SynthVoiceHandler::setFilterMemory(int index, int model, bool reserve) {
     if (!kReserveMemoryOnlyWhileUsed)
       return;
     if (FilterModule* filter = voiceFilter(index))
-      filter->setReverbMemory(reserve);
+      filter->setFilterMemory(model, reserve);
   }
 
-  bool SynthVoiceHandler::takeReverbMemoryRequest() {
+  bool SynthVoiceHandler::takeFilterMemoryRequest() {
     // Take both, so neither request waits for a later call.
     FilterModule* first = voiceFilter(0);
     FilterModule* second = voiceFilter(1);
-    const bool first_requested = first != nullptr && first->takeReverbMemoryRequest();
-    const bool second_requested = second != nullptr && second->takeReverbMemoryRequest();
+    const bool first_requested = first != nullptr && first->takeFilterMemoryRequest();
+    const bool second_requested = second != nullptr && second->takeFilterMemoryRequest();
     return first_requested || second_requested;
   }
 } // namespace vital

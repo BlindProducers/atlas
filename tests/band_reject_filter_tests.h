@@ -3,6 +3,8 @@
 #include "band_reject_core.h"
 #include "band_reject_filter.h"
 #include "multi_filter_core.h"
+#include "allpass_filter.h"
+#include "prepared_effect_module.h"
 #include "filter_module.h"
 
 #include <cmath>
@@ -245,6 +247,70 @@ namespace band_reject_filter_tests {
     }
   }
 
+  void testAllpass() {
+    using Core = vital::AllpassFilterCore;
+    // Each oversampling phase must match the host-rate stream through a
+    // ring wrap, even when the cutoff moves and the voice is reset.
+    for (int factor : { 2, 4, 8 }) {
+      Core reference, oversampled;
+      reference.setRate(kRate, 1);
+      oversampled.setRate(kRate, factor);
+      std::vector<double> slow(Core::kStorage), fast(Core::kStorage);
+      bool same = true;
+      for (int n = 0; n < 48000; ++n) {
+        if (n == 40037) {
+          reference.reset();
+          oversampled.reset();
+        }
+        const double midi = 64 + 36 * std::sin(n * .0003);
+        const double x = std::sin(n * .07);
+        const double expected = reference.tick(slow.data(), x, midi, .85, .3, 1);
+        for (int phase = 0; phase < factor; ++phase) {
+          const double actual = oversampled.tick(fast.data(), phase ? 0 : x, midi, .85, .3, 1);
+          same &= actual == (phase ? 0 : expected);
+        }
+      }
+      expect(same, "Allpass keeps the same delay lengths and independent oversampling phases");
+    }
+
+    Module fx(true, 64, .5f, 0, .5f), voice(false, 64, .5f, 0, .5f);
+    for (auto* m : { &fx, &voice })
+      m->module.getControls().at(m->prefix + "model")->set(vital::constants::kAllpassFilter);
+    bool valid = true, silent = true;
+    double energy = 0;
+    for (int block = 0; block < 40; ++block) {
+      tracked_allocations.store(0);
+      track_allocations.store(true);
+      const auto* stereo = fx.process(block, true);
+      const auto* poly = voice.process(block, false);
+      track_allocations.store(false);
+      valid &= tracked_allocations.load() == 0;
+      for (int n = 0; n < kBlock; ++n) {
+        for (int c = 0; c < 2; ++c) {
+          valid &= stereo[n][c] == stereo[n][c + 2] && std::isfinite(poly[n][c]);
+          silent &= poly[n][c + 2] == 0;
+          energy += stereo[n][c] * stereo[n][c];
+        }
+      }
+    }
+    expect(valid && silent && energy > 0, "Allpass allocates nothing, isolates voices and mirrors Filter FX");
+
+    // Exercise the on-demand path used on Windows, even on macOS.
+    voice.module.setFilterMemory(vital::constants::kAllpassFilter, false);
+    tracked_allocations.store(0);
+    track_allocations.store(true);
+    {
+      vital::RealtimeEffectScope realtime(true);
+      voice.process(40, false);
+    }
+    track_allocations.store(false);
+    expect(tracked_allocations.load() == 0 && voice.module.takeFilterMemoryRequest(),
+           "Allpass requests missing delay memory without allocating in realtime");
+    voice.module.setFilterMemory(vital::constants::kAllpassFilter, true);
+    voice.process(41, false);
+    expect(!voice.module.takeFilterMemoryRequest(), "Allpass resumes once delay memory is reserved");
+  }
+
   void testMultiState() {
     juce::MemoryBlock saved;
     {
@@ -254,6 +320,8 @@ namespace band_reject_filter_tests {
       controls.at("filter_1_multi_style")->set(vital::MultiFilterCore::kHN12);
       controls.at("filter_1_blend")->set(1.25f);
       controls.at("filter_1_style")->set(3);
+      controls.at("filter_2_model")->set(vital::constants::kAllpassFilter);
+      controls.at("filter_2_blend")->set(.75f);
       controls.at("fx_slot_1_type")->set(vital::constants::kFilterFx + 1);
       controls.at("fx_slot_1_enabled")->set(1);
       controls.at("fx_slot_1_filter_fx_model")->set(vital::constants::kMultiFilter);
@@ -263,6 +331,8 @@ namespace band_reject_filter_tests {
     SynthPlugin restored;
     restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
     const auto controls = restored.getControls();
+    expect(controls.at("filter_2_model")->value() == vital::constants::kAllpassFilter &&
+           controls.at("filter_2_blend")->value() == .75f, "Allpass and its damping survive a reload");
     expect(controls.at("filter_1_model")->value() == vital::constants::kMultiFilter &&
            controls.at("filter_1_multi_style")->value() == vital::MultiFilterCore::kHN12 &&
            controls.at("filter_1_blend")->value() == 1.25f && controls.at("filter_1_style")->value() == 3 &&
@@ -273,6 +343,7 @@ namespace band_reject_filter_tests {
 
   int run() {
     ScopedJuceInitialiser_GUI gui;
+    testAllpass();
     testMultiState();
     testMulti();
     testSeries();
@@ -280,7 +351,7 @@ namespace band_reject_filter_tests {
     testRestart();
     testModuleWiring();
     testFullResonanceStaysBounded();
-    std::cout << "Band Reject and Multi filters: " << failures << " failures\n";
+    std::cout << "Band Reject, Multi and Allpass filters: " << failures << " failures\n";
     return failures ? 1 : 0;
   }
 } // namespace band_reject_filter_tests

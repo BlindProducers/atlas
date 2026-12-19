@@ -182,3 +182,26 @@ sample rates and four settings per rate with a reset halfway. It sets the
 script's resonance to match the effective damping. The Band Reject module
 test exercises the Multi styles in both voices and Filter FX, including
 silent lanes, stereo copies and audio thread allocations.
+
+# Allpass filter model
+
+Allpass follows the Allpasses type of Alessio Scala's measured filter JSFX,
+the same local reference as Multi and Band Reject. Four Schroeder allpasses
+run in series after a single driven cubic soft clip. Each stage filters its
+delay read with a DC blocker and a one-pole lowpass. Resonance sets feedback
+from 0 to 0.99. Damping (Blend) reduces the lowpass coefficient from 1 to 0.
+At full damping the lowpass state is cleared so automating to that endpoint
+cannot hold the last sample indefinitely. The wet signal uses the measured
+output gain and ±4 clip. Atlas handles Mix, Drive in dB and key tracking.
+
+Cutoff controls the four integer delays. At 48 kHz and 425 Hz the lengths
+are 19, 28, 36 and 46 samples. Like Reverb, Allpass rounds at the host rate
+and gives each oversampling phase independent feedback state. A lane reset
+invalidates its history without clearing the delay buffer. Windows reserves
+the voice copies' delay memory while the model is selected. A realtime
+request for missing storage follows the same path as Reverb.
+
+The Band Reject EEL2 test compares stereo samples with JSFX type 39 at four
+rates, including full feedback and full damping. The module tests check
+voice isolation, FX channel copies, memory requests, project recall, and
+the host-rate response at 2x, 4x and 8x through resets and ring wrap.

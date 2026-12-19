@@ -18,6 +18,7 @@
 
 #include "band_reject_filter.h"
 #include "multi_filter.h"
+#include "allpass_filter.h"
 #include "comb_module.h"
 #include "digital_svf.h"
 #include "diode_filter.h"
@@ -52,6 +53,7 @@ namespace vital {
         case constants::kRingModFilter:
         case constants::kBandRejectFilter:
         case constants::kMultiFilter:
+        case constants::kAllpassFilter:
           return true;
         default:
           return false;
@@ -72,6 +74,7 @@ namespace vital {
     sample_hold_filter_ = new SampleHoldFilter();
     band_reject_filter_ = new BandRejectFilter();
     multi_filter_ = new MultiFilter();
+    allpass_filter_ = new AllpassFilter();
     comb_filter_ = new CombModule();
     digital_svf_ = new DigitalSvf();
     diode_filter_ = new DiodeFilter();
@@ -93,6 +96,7 @@ namespace vital {
     addProcessor(sample_hold_filter_);
     addProcessor(band_reject_filter_);
     addProcessor(multi_filter_);
+    addProcessor(allpass_filter_);
     addProcessor(comb_filter_);
     addProcessor(digital_svf_);
     addProcessor(diode_filter_);
@@ -120,15 +124,19 @@ namespace vital {
     return table_filter_->getLatencySamples();
   }
 
-  void FilterModule::setReverbMemory(bool reserve) {
-    if (reserve)
+  void FilterModule::setFilterMemory(int model, bool reserve) {
+    if (model == constants::kAllpassFilter)
+      allpass_filter_->setMemory(reserve);
+    else if (reserve)
       reverb_filter_->reserveMemory();
     else
       reverb_filter_->releaseMemory();
   }
 
-  bool FilterModule::takeReverbMemoryRequest() {
-    return reverb_filter_->takeMemoryRequest();
+  bool FilterModule::takeFilterMemoryRequest() {
+    const bool reverb = reverb_filter_->takeMemoryRequest();
+    const bool allpass = allpass_filter_->takeMemoryRequest();
+    return reverb || allpass;
   }
 
   void FilterModule::init() {
@@ -211,6 +219,14 @@ namespace vital {
     multi_filter_->plug(blend, MultiFilter::kBlend);
     multi_filter_->plug(createBaseControl(prefix_ + "_multi_style"), MultiFilter::kStyle);
     multi_filter_->useOutput(output());
+
+    allpass_filter_->useInput(input(kAudio), AllpassFilter::kAudio);
+    allpass_filter_->useInput(input(kReset), AllpassFilter::kReset);
+    allpass_filter_->plug(midi_cutoff, AllpassFilter::kMidiCutoff);
+    allpass_filter_->plug(resonance, AllpassFilter::kResonance);
+    allpass_filter_->plug(drive, AllpassFilter::kDriveGain);
+    allpass_filter_->plug(blend, AllpassFilter::kBlend);
+    allpass_filter_->useOutput(output());
 
     table_filter_->useInput(input(kAudio), TableFilter::kAudio);
     table_filter_->useInput(input(kReset), TableFilter::kReset);
@@ -308,6 +324,7 @@ namespace vital {
     sample_hold_filter_->enable(false);
     band_reject_filter_->enable(false);
     multi_filter_->enable(false);
+    allpass_filter_->enable(false);
     comb_filter_->enable(false);
     digital_svf_->enable(false);
     diode_filter_->enable(false);
@@ -327,6 +344,7 @@ namespace vital {
     getLocalProcessor(sample_hold_filter_)->hardReset();
     getLocalProcessor(band_reject_filter_)->hardReset();
     getLocalProcessor(multi_filter_)->hardReset();
+    getLocalProcessor(allpass_filter_)->hardReset();
     getLocalProcessor(table_filter_)->hardReset();
     reverb_gain_ = 1.0f;
     if (keytrack_smoother_)
@@ -356,6 +374,7 @@ namespace vital {
     sample_hold_filter_->enable(new_model == constants::kSampleHoldFilter);
     band_reject_filter_->enable(new_model == constants::kBandRejectFilter);
     multi_filter_->enable(new_model == constants::kMultiFilter);
+    allpass_filter_->enable(new_model == constants::kAllpassFilter);
     table_filter_->enable(new_model == constants::kFilterTable);
     comb_filter_->enable(new_model == constants::kComb);
     digital_svf_->enable(new_model == constants::kDigital);
@@ -383,6 +402,8 @@ namespace vital {
       to_reset = band_reject_filter_;
     else if (new_model == constants::kMultiFilter)
       to_reset = multi_filter_;
+    else if (new_model == constants::kAllpassFilter)
+      to_reset = allpass_filter_;
     else if (new_model == constants::kFilterTable)
       to_reset = table_filter_;
     else if (new_model == constants::kAnalog)
@@ -417,6 +438,8 @@ namespace vital {
     if (on && !was_on_) {
       if (last_model_ == constants::kScreamFilter)
         getLocalProcessor(scream_filter_)->hardReset();
+      if (last_model_ == constants::kAllpassFilter)
+        getLocalProcessor(allpass_filter_)->hardReset();
       dc_blocker_.reset(constants::kFullMask);
     }
     was_on_ = on;
@@ -475,6 +498,7 @@ namespace vital {
     reverb_filter_->setFxMode(mono);
     band_reject_filter_->setFxMode(mono);
     multi_filter_->setFxMode(mono);
+    allpass_filter_->setFxMode(mono);
     formant_filter_->setMono(mono);
     table_filter_->setMono(mono);
   }
