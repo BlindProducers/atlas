@@ -66,7 +66,7 @@ namespace {
     int notes = 4;
     Settings settings;
     juce::File preset;  // --preset: the state is this preset file instead of the initial patch
-    bool cutoff_lfo = false;
+    juce::String lfo_destination {};
   };
 
   Settings effectChain(std::initializer_list<int> effects) {
@@ -170,9 +170,9 @@ namespace {
       if (model == kMulti)
         settings = settings + Settings { { "filter_1_multi_style", 9 }, { "filter_1_blend", 1.25 } };
       scenarios.push_back({ juce::String("filter-") + kModelIds[model] + "-lfo",
-                            juce::String(kModelIds[model]) + " cutoff sweep, 4-note chords", 4, settings, {}, true });
+                            juce::String(kModelIds[model]) + " cutoff sweep, 4-note chords", 4, settings, {}, "filter_1_cutoff" });
       if (model == kMulti)
-        scenarios.push_back({ "filter-multi-lfo8", "multi cutoff sweep, 8-note chords", 8, settings, {}, true });
+        scenarios.push_back({ "filter-multi-lfo8", "multi cutoff sweep, 8-note chords", 8, settings, {}, "filter_1_cutoff" });
     }
     // The Reverb model's FIR only runs above 300 Hz; its default cutoff is 100 Hz.
     scenarios.push_back({ "filter-reverb-bright", "reverb filter at 2 kHz, 4-note chords", 4,
@@ -192,6 +192,36 @@ namespace {
     return scenarios;
   }
 
+  // Keep the oscillator and chord fixed when comparing a held wave with a
+  // moving one. The mode numbers follow SynthOscillator::SpectralMorph.
+  std::vector<Scenario> oscillatorScenarios() {
+    std::vector<Scenario> scenarios;
+    auto add = [&](juce::String name, int unison, int first, int second = 0, bool sweep = false) {
+      Settings settings { { "osc_1_unison_voices", unison }, { "osc_1_spectral_morph_type", first },
+                          { "osc_1_spectral_morph_amount", .63 }, { "osc_1_secondary_spectral_morph_type", second },
+                          { "osc_1_secondary_spectral_morph_amount", .78 } };
+      if (sweep)
+        settings.emplace_back("modulation_1_amount", .3);
+      scenarios.push_back({ name, name + ", 8-note chords", 8, settings, {},
+                            sweep ? "osc_1_spectral_morph_amount" : "" });
+    };
+    add("wave-single", 1, 0);
+    add("wave-unison", 16, 0);
+    add("vocode", 16, 1);
+    add("vowel", 16, 17);
+    add("harmonic-shift", 8, 15);
+    add("ring-mod", 8, 21);
+    add("scramble", 8, 22);
+    add("phase-shimmer", 8, 23);
+    add("gate-vocode", 16, 18, 1);
+    add("vowel-skew", 16, 17, 11);
+    add("vocode-lfo", 16, 1, 0, true);
+    add("vowel-lfo", 16, 17, 0, true);
+    add("gate-vocode-lfo", 16, 18, 1, true);
+    add("vowel-skew-lfo", 16, 17, 11, true);
+    return scenarios;
+  }
+
   struct Options {
     juce::StringArray plugins;
     juce::File out;
@@ -205,6 +235,7 @@ namespace {
     int core = -1;
     bool effects = false;
     bool filters = false;
+    bool oscillators = false;
     bool child = false;
     juce::File save_audio;   // where each build's timed output goes (--save-audio)
     bool load = false;       // time loading and opening the editor instead of rendering (--load)
@@ -236,6 +267,8 @@ namespace {
       return presetScenarios(options);
     if (options.effects)
       return effectScenarios();
+    if (options.oscillators)
+      return oscillatorScenarios();
     return options.filters ? filterScenarios() : standardScenarios();
   }
 
@@ -742,9 +775,12 @@ namespace {
         auto* settings = state.getProperty("settings", {}).getDynamicObject();
         for (const auto& [name, value] : scenario.settings)
           settings->setProperty(name, value);
-        if (scenario.cutoff_lfo)
-          settings->setProperty("modulations", juce::JSON::parse(
-              R"([{"source":"lfo_1","destination":"filter_1_cutoff"}])"));
+        if (scenario.lfo_destination.isNotEmpty()) {
+          juce::var route(new juce::DynamicObject());
+          route.getDynamicObject()->setProperty("source", "lfo_1");
+          route.getDynamicObject()->setProperty("destination", scenario.lfo_destination);
+          settings->setProperty("modulations", juce::Array<juce::var> { route });
+        }
         writePluginState(*instance, state);
       }
       juce::MessageManager::getInstance()->runDispatchLoopUntil(options.settle_ms);
@@ -755,11 +791,11 @@ namespace {
       // was set to its default.
       const juce::var loaded = readPluginState(*instance).getProperty("settings", {});
       juce::StringArray unsupported;
-      if (scenario.cutoff_lfo) {
+      if (scenario.lfo_destination.isNotEmpty()) {
         const auto routes = loaded.getProperty("modulations", {});
         if (!routes.isArray() || routes.size() == 0 || routes[0].getProperty("source", {}) != "lfo_1" ||
-            routes[0].getProperty("destination", {}) != "filter_1_cutoff")
-          unsupported.add("cutoff LFO");
+            routes[0].getProperty("destination", {}) != scenario.lfo_destination)
+          unsupported.add("LFO to " + scenario.lfo_destination);
       }
       for (const auto& [name, value] : scenario.settings) {
         const juce::var actual = loaded.getProperty(name, {});
@@ -1030,6 +1066,8 @@ namespace {
       args.add("--effects");
     if (options.filters)
       args.add("--filters");
+    if (options.oscillators)
+      args.add("--oscillators");
     if (options.save_audio != juce::File())
       args.addArray({ "--save-audio", options.save_audio.getFullPathName() });
     if (!options.only.isEmpty())
@@ -1273,7 +1311,7 @@ namespace {
       "  AtlasBench --load --plugin <Atlas.vst3> [--plugin <Atlas.vst3> ...] [options]\n"
       "      Times loading each build and opening its editor, and lists every stretch the\n"
       "      message thread was held while the editor was open.\n"
-      "  AtlasBench --list [--effects | --filters]\n"
+      "  AtlasBench --list [--effects | --filters | --oscillators]\n"
       "\n"
       "options:\n"
       "  --out <file>        save the results as JSON\n"
@@ -1281,6 +1319,7 @@ namespace {
       "  --seconds <s>       audio timed per scenario and round (default 6)\n"
       "  --only <a,b*>       only these scenarios (wildcards allowed)\n"
       "  --effects           one scenario per effect instead of the standard set\n"
+      "  --oscillators       wavetable unison, held and modulated frequency morphs\n"
       "  --filters           one scenario per voice filter model instead of the standard set\n"
       "  --save-audio <dir>  keep each build's audio there and print how far it is from [A]'s\n"
       "  --block <n>         block size (default 128)\n"
@@ -1340,6 +1379,8 @@ int main(int argc, char** argv) {
       options.effects = true;
     else if (arg == "--filters")
       options.filters = true;
+    else if (arg == "--oscillators")
+      options.oscillators = true;
     else if (arg == "--save-audio" && has_value)
       options.save_audio = juce::File::getCurrentWorkingDirectory().getChildFile(argv[++i]);
     else if (arg == "--child")

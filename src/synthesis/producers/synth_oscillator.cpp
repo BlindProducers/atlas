@@ -868,8 +868,12 @@ namespace vital {
                    float amount, bool need_phases, const poly_float* data, int last_harmonic) {
         const float data_value = data ? data[0][0] : 0.0f;
         if (valid_ && source == source_ && type == type_ && amount == amount_ && need_phases == need_phases_ &&
-            data == data_ && data_value == data_value_ && last_harmonic == last_harmonic_)
+            data == data_ && data_value == data_value_) {
+          // Detuned voices often alternate between nearby harmonic limits.
+          // Keep the other lengths in the same four-frame cache.
+          last_harmonic_ = last_harmonic;
           return;
+        }
         valid_ = true;
         data_value_ = data_value;
         growable_ = !measuresWholeSpectrum(type);
@@ -891,6 +895,7 @@ namespace vital {
       struct Frame {
         int index = -1;
         int used = 0;
+        int limit = 0;
         // The highest harmonic made whole.
         int harmonics = 0;
         poly_float values[3][Wavetable::kPolyFrequencySize] {};
@@ -905,7 +910,7 @@ namespace vital {
         const int needed = growable_ ? std::min(harmonic, last_harmonic_) : last_harmonic_;
         Frame* target = &cache_[0];
         for (auto& frame : cache_) {
-          if (frame.index == index) {
+          if (frame.index == index && frame.limit == last_harmonic_) {
             target = &frame;
             if (frame.harmonics >= needed) {
               frame.used = ++clock_;
@@ -917,6 +922,7 @@ namespace vital {
         }
         const int made = std::min(last_harmonic_, 2 * needed + 2);
         target->index = index;
+        target->limit = last_harmonic_;
         target->used = ++clock_;
         target->harmonics = made < last_harmonic_ ? made - 1 : made;
         // The leading poly_float and the bins of harmonics 0 to made.
@@ -1014,7 +1020,7 @@ namespace vital {
     resetWavetableBuffers();
 
     fourier_transform_ = std::make_shared<FourierTransform>(kWaveformBits);
-    next_frame_bins_ = std::make_shared<SpectralBins>();
+    bins_ = std::make_shared<SpectralBins>();
     spectral_chain_ = std::make_shared<SpectralMorphChain>();
     random_amplitudes_ = std::make_shared<RandomValues>();
     secondary_random_amplitudes_ = std::make_shared<RandomValues>();
@@ -1279,17 +1285,24 @@ namespace vital {
                                                       float phase_adjustment, poly_int wave_index,
                                                       poly_float frame_blend, poly_float voice_increment,
                                                       poly_float note_increment, poly_float morph_amount) {
-    for (int i = index; i < index + 2; ++i) {
+    const SpectralMorph primary = voice_block_.spectral_morph;
+    const SpectralMorph secondary = voice_block_.secondary_spectral_morph;
+    const poly_float secondary_values = secondary_spectral_morph_values_[phase_update];
+    const bool share_pair = morph_amount[index] == morph_amount[index + 1] &&
+        wave_index[index] == wave_index[index + 1] && frame_blend[index] == frame_blend[index + 1] &&
+        (secondary == kNoSpectralMorph || (secondary_values[index] == secondary_values[index + 1] &&
+         ((!followsPitch(secondary) && !formant_shift && primary != kVowel) ||
+          voice_increment[index] == voice_increment[index + 1])));
+    // Shepard wraps use different read phases during a crossfade. Remove
+    // Fundamental edits completed buffers in place. Both need fresh frames.
+    const bool reusable = primary != kShepardTone && secondary != kShepardTone &&
+                          input(kUnisonRemoveFundamental)->at(0)[0] == 0.0f;
+    for (int i = index; i < index + (share_pair ? 1 : 2); ++i) {
       mono_float adjust_phase_inc = voice_increment[i] * phase_adjustment;
       mono_float formant_adjustment = voice_increment[i] * Wavetable::kWaveformSize;
       float bin = Wavetable::getFrequencyFloatBin(adjust_phase_inc);
       int buffer_index = phase_update * poly_float::kSize + i;
       last_buffers_[buffer_index] = wave_buffers_[buffer_index];
-
-      poly_float* fourier_buffer = fourier_frames_.first(buffer_index);
-      mono_float* destination = ((mono_float*)fourier_buffer) + poly_float::kSize - 1;
-      if (destination == wave_buffers_[buffer_index])
-        fourier_buffer = fourier_frames_.second(buffer_index);
 
       float shift = morph_amount[i];
       if (formant_shift)
@@ -1301,9 +1314,6 @@ namespace vital {
       int last_harmonic = std::max<int>(0, WaveFrame::kWaveformSize * futils::exp2(-bin_shift));
       last_harmonic = std::min(last_harmonic, WaveFrame::kWaveformSize / 2);
 
-      const SpectralMorph primary = voice_block_.spectral_morph;
-      const SpectralMorph secondary = voice_block_.secondary_spectral_morph;
-      const poly_float secondary_values = secondary_spectral_morph_values_[phase_update];
       float secondary_amount = secondary_values[i];
       if (secondary == kVocode)
         secondary_amount *= formant_adjustment;
@@ -1329,6 +1339,23 @@ namespace vital {
       };
       const poly_float* primary_data = morphData(primary, *random_amplitudes_, kSpectralMorphSeed);
       const poly_float* secondary_data = morphData(secondary, *secondary_random_amplitudes_, kSecondarySpectralMorphSeed);
+      const int next_index = std::min(table_index + 1, wavetable_data->num_frames - 1);
+      const float blend = next_index > table_index ? frame_blend[i] : 0.0f;
+      // The random tables change in place. Key them by seed, and key
+      // Shimmer by its moving rebuild counter, never by scratch addresses.
+      auto dataKey = [&](SpectralMorph type, const poly_float* data, int seed_input) {
+        if (readsRandomValues(type))
+          return input(seed_input)->at(0)[0];
+        return data ? data[0][0] : 0.0f;
+      };
+      const WaveKey key { wavetable_version_, table_index, last_harmonic, blend, primary, secondary,
+                          shift, secondary_amount, dataKey(primary, primary_data, kSpectralMorphSeed),
+                          dataKey(secondary, secondary_data, kSecondarySpectralMorphSeed) };
+      if (reusable && fourier_frames_.valid[buffer_index] && fourier_frames_.keys[buffer_index] == key)
+        continue; // last_buffers_ now equals wave_buffers_, so playback skips the crossfade too.
+      fourier_frames_.valid[buffer_index] = reusable;
+      fourier_frames_.keys[buffer_index] = key;
+
       const bool chained = secondary != kNoSpectralMorph && primary != kNoSpectralMorph;
       // A secondary Skew reads a different frame of the primary for nearly
       // every harmonic, and the chain runs the primary on each frame read. So a
@@ -1360,37 +1387,37 @@ namespace vital {
                    secondary_data);
       };
 
+      poly_float* fourier_buffer = bins_->current;
       // Smooth interpolation plays a position between two frames as both,
       // crossfaded. The inverse transform is linear, so mixing their bins
       // first needs only one transform.
-      const int next_index = std::min(table_index + 1, wavetable_data->num_frames - 1);
-      const float blend = next_index > table_index ? frame_blend[i] : 0.0f;
       if (blend > 0.0f) {
         // Without a transform a morph clears its bins only up to the last
         // harmonic, and the crossfade reads them all.
         std::fill(fourier_buffer + 1, fourier_buffer + kMaxPolyIndex + 2, poly_float(0.0f));
-        std::fill(next_frame_bins_->values + 1, next_frame_bins_->values + kMaxPolyIndex + 2, poly_float(0.0f));
+        std::fill(bins_->next + 1, bins_->next + kMaxPolyIndex + 2, poly_float(0.0f));
         morph(table_index, fourier_buffer, nullptr);
-        morph(next_index, next_frame_bins_->values, nullptr);
+        morph(next_index, bins_->next, nullptr);
         poly_float* bins = fourier_buffer + 1;
-        const poly_float* next_bins = next_frame_bins_->values + 1;
+        const poly_float* next_bins = bins_->next + 1;
         for (int b = 0; b <= kMaxPolyIndex; ++b)
           bins[b] = utils::interpolate(bins[b], next_bins[b], blend);
         transformAndWrapBuffer(fourier_transform_.get(), fourier_buffer);
       }
       else
         morph(table_index, fourier_buffer, fourier_transform_.get());
-      wave_buffers_[buffer_index] = ((mono_float*)fourier_buffer) + poly_float::kSize - 1;
+      auto* frame = fourier_frames_.first(buffer_index);
+      if (reinterpret_cast<mono_float*>(frame) + poly_float::kSize - 1 == last_buffers_[buffer_index])
+        frame = fourier_frames_.second(buffer_index);
+      std::copy_n(fourier_buffer, FourierFrames::kStride, frame);
+      wave_buffers_[buffer_index] = reinterpret_cast<mono_float*>(frame) + poly_float::kSize - 1;
 
-      if (i == index && morph_amount[i] == morph_amount[i + 1] && wave_index[i] == wave_index[i + 1] &&
-          frame_blend[i] == frame_blend[i + 1] &&
-          (secondary == kNoSpectralMorph || (secondary_values[i] == secondary_values[i + 1] &&
-           ((!followsPitch(secondary) && !formant_shift && primary != kVowel) ||
-            voice_increment[i] == voice_increment[i + 1])))) {
-        last_buffers_[buffer_index + 1] = wave_buffers_[buffer_index + 1];
-        wave_buffers_[buffer_index + 1] = wave_buffers_[buffer_index];
-        return;
-      }
+    }
+    if (share_pair) {
+      const int right = phase_update * poly_float::kSize + index + 1;
+      last_buffers_[right] = wave_buffers_[right];
+      wave_buffers_[right] = wave_buffers_[right - 1];
+      fourier_frames_.valid[right] = false;
     }
   }
   
@@ -1468,6 +1495,7 @@ namespace vital {
           int buffer_index = v * poly_float::kSize + i;
           last_buffers_[buffer_index] = wave_buffers_[buffer_index];
           wave_buffers_[buffer_index] = wave_buffers_[i];
+          fourier_frames_.valid[buffer_index] = false;
         }
       }
     }
@@ -1577,6 +1605,7 @@ namespace vital {
     for (int i = 0; i < kNumBuffers; ++i) {
       last_buffers_[i] = default_buffer;
       wave_buffers_[i] = default_buffer;
+      fourier_frames_.valid[i] = false;
     }
   }
 
@@ -2071,6 +2100,7 @@ namespace vital {
     for (int i = active_oscillators_; i < new_active_oscillators; ++i) {
       wave_buffers_[2 * i] = Wavetable::null_waveform();
       wave_buffers_[2 * i + 1] = Wavetable::null_waveform();
+      fourier_frames_.valid[2 * i] = fourier_frames_.valid[2 * i + 1] = false;
     }
 
     active_oscillators_ = new_active_oscillators;
@@ -2931,9 +2961,15 @@ namespace vital {
     applyMonoOverlapFade(num_samples, reset_mask);
   }
 
-  template<int waveform>
+  template<int waveform, bool plain>
   void SynthOscillator::processAnalogChunk(int num_samples, poly_float current_center_amplitude,
                                            poly_float current_detuned_amplitude) {
+    // Select the plain oscillator once per block so the sample loop
+    // needs no slot ramps or FM, sync and ring modulation branches.
+    if constexpr (!plain && waveform <= analog::kSquare) {
+      if (input(kDistortionType)->at(0)[0] == kNone && input(kSecondaryDistortionType)->at(0)[0] == kNone)
+        return processAnalogChunk<waveform, true>(num_samples, current_center_amplitude, current_detuned_amplitude);
+    }
     poly_float* audio_out = output(kRaw)->buffer;
     utils::zeroBuffer(audio_out, num_samples);
 
@@ -2994,6 +3030,8 @@ namespace vital {
       const poly_float* last_values;
     };
     auto makeSlot = [this](int type_input, const poly_float* values, const poly_float* last_values) {
+      if constexpr (plain)
+        return Slot { kAnalogNoModulation, nullptr, values, last_values };
       const DistortionType type = static_cast<DistortionType>(utils::iclamp(
           static_cast<int>(input(type_input)->at(0)[0]), 0, kNumDistortionTypes - 1));
       Slot slot { analogModulation(type, waveform), nullptr, values, last_values };

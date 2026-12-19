@@ -419,7 +419,7 @@ namespace vital {
 
       force_inline bool isAnalog() const { return isAnalogType(input(kOscillatorType)->at(0)[0]); }
       void processAnalog(int num_samples);
-      template<int waveform>
+      template<int waveform, bool plain = false>
       void processAnalogChunk(int num_samples, poly_float current_center_amplitude,
                               poly_float current_detuned_amplitude);
       void resetAnalog(poly_mask reset_mask);
@@ -573,27 +573,45 @@ namespace vital {
       int wavetable_frames_ = -1;
       Output* modulators_[kNumModulatorPositions];
     
-      // The spectral morph frames, two sets of kNumBuffers + 1. They used to be
-      // member arrays (about 1 MB), so every voice clone copied and touched
-      // them; now each oscillator has its own zeroed storage that stays
-      // untouched until a voice runs a spectral morph. A clone starts from
-      // zero, as the never-processed prototype holds.
+      // Inputs to a completed inverse transform. Pitch affects most modes
+      // only through the harmonic limit. Vocode's shift already includes it.
+      struct WaveKey {
+        int version, frame, last_harmonic;
+        float blend;
+        SpectralMorph first, second;
+        float amount, secondary_amount;
+        float first_data, second_data;
+
+        bool operator==(const WaveKey& other) const {
+          return version == other.version && frame == other.frame && last_harmonic == other.last_harmonic &&
+                 blend == other.blend && first == other.first && second == other.second &&
+                 amount == other.amount && secondary_amount == other.secondary_amount &&
+                 first_data == other.first_data && second_data == other.second_data;
+        }
+      };
+
+      // Two playable waves per lane, with one SIMD vector of wrap at
+      // either end. Only the shared scratch buffers need space for FFT work.
       struct FourierFrames {
         static constexpr int kFrames = kNumBuffers + 1;
-        FourierFrames() : storage(allocateZeroed<poly_float>(2 * kFrames * kSpectralBufferSize)) { }
+        static constexpr int kStride = Wavetable::kWaveformSize / poly_float::kSize + 2;
+        FourierFrames() : storage(allocateZeroed<poly_float>(2 * kFrames * kStride)) { }
         FourierFrames(const FourierFrames&) : FourierFrames() { }
         FourierFrames& operator=(const FourierFrames&) = delete;
-        poly_float* first(int index) { return storage.get() + index * kSpectralBufferSize; }
-        poly_float* second(int index) { return storage.get() + (kFrames + index) * kSpectralBufferSize; }
+        poly_float* first(int index) { return storage.get() + index * kStride; }
+        poly_float* second(int index) { return storage.get() + (kFrames + index) * kStride; }
         ZeroedBuffer<poly_float> storage;
+        WaveKey keys[kNumBuffers] {};
+        bool valid[kNumBuffers] {};
       };
       FourierFrames fourier_frames_;
-      // Smooth interpolation's second frame, morphed but not yet transformed.
-      // Shared by the voice clones, like the FFT workspace.
+      // Voice clones run sequentially. Smooth interpolation uses both
+      // scratch frames, then transforms the mix in the first.
       struct SpectralBins {
-        poly_float values[kSpectralBufferSize];
+        poly_float current[kSpectralBufferSize];
+        poly_float next[kSpectralBufferSize];
       };
-      std::shared_ptr<SpectralBins> next_frame_bins_;
+      std::shared_ptr<SpectralBins> bins_;
       std::shared_ptr<FourierTransform> fourier_transform_;
       std::shared_ptr<SpectralMorphChain> spectral_chain_;
       std::shared_ptr<RandomValues> random_amplitudes_;

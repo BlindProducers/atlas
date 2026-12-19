@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "oscillator_warp_fixture.h"
+#include <algorithm>
 #include <fstream>
 #include "../src/plugin/synth_editor.h"
 #include "producers_module.h"
@@ -61,6 +62,83 @@ namespace oscillator_warp_tests {
     // buffer's previous waveform there and plays what a fully open Low Pass plays.
     expect(render(0, 0, 0, 0, 1.0f) == render(0, 0, O::kLowPass, 0, 1.0f), "None matches a fully open Low Pass exactly");
   }
+  // Publishing an unchanged wavetable gives the reference oscillator a
+  // new version on every block, forcing every scheduled transform to run.
+  void testWaveReuse() {
+    Fixture<O> held(48000, 8), reference(48000, 8);
+    auto publish = [](Fixture<O>& f) {
+      expect(f.table.beginEdit(), "Start a wavetable revision");
+      f.table.commitEdit();
+    };
+    publish(held);
+    auto set = [&](int input, float value) {
+      held.set(input, value);
+      reference.set(input, value);
+    };
+    auto compare = [&](const std::string& change) {
+      bool same = true;
+      for (int block = 0; block < 16; ++block) {
+        publish(reference);
+        reference.process(113);
+        held.process(113);
+        for (int i = 0; i < 113; ++i)
+          for (int lane = 0; lane < vital::poly_float::kSize; ++lane)
+            same &= held.oscillator->output(O::kRaw)->buffer[i][lane] ==
+                    reference.oscillator->output(O::kRaw)->buffer[i][lane];
+      }
+      expect(same, "Reusing waves matches fresh transforms after " + change);
+    };
+    set(O::kSmoothlyInterpolate, 1);
+    set(O::kWaveFrame, 2.25f);
+    set(O::kSpectralMorphAmount, .48f);
+    set(O::kSecondarySpectralMorphAmount, .67f);
+    for (int type = 0; type < O::kNumSpectralMorphTypes; ++type) {
+      set(O::kSpectralMorphType, type);
+      compare("morph " + std::to_string(type));
+    }
+    set(O::kSpectralMorphType, O::kScramble);
+    set(O::kSecondarySpectralMorphType, O::kRandomAmplitudes);
+    compare("seeded chain");
+    set(O::kSpectralMorphSeed, 345);
+    compare("primary seed change");
+    set(O::kSecondarySpectralMorphSeed, 527);
+    compare("secondary seed change");
+    set(O::kWaveFrame, 2.75f);
+    compare("frame blend change");
+    set(O::kSpectralMorphType, O::kSpectralGate);
+    set(O::kSecondarySpectralMorphType, O::kVocode);
+    compare("detuned chain");
+    set(O::kMidiNote, 62);
+    compare("pitch change");
+    set(O::kSpectralUnison, 0);
+    compare("shared unison");
+    set(O::kSpectralUnison, 1);
+    set(O::kUnisonVoices, 3);
+    set(O::kUnisonRemoveFundamental, 1);
+    compare("fundamental removal");
+    set(O::kUnisonRemoveFundamental, 0);
+    set(O::kUnisonVoices, 8);
+    compare("restored unison");
+    set(O::kSecondarySpectralMorphType, O::kPhaseShimmer);
+    compare("moving secondary shimmer");
+
+    // A real edit with the same frame count must replace the held wave.
+    set(O::kSpectralMorphType, O::kNoSpectralMorph);
+    set(O::kSecondarySpectralMorphType, O::kNoSpectralMorph);
+    compare("return to plain playback");
+    vital::WaveFrame silence;
+    std::fill_n(silence.time_domain, vital::WaveFrame::kWaveformSize, 0.0f);
+    silence.toFrequencyDomain();
+    expect(held.table.beginEdit(), "Start a live waveform edit");
+    held.table.loadWaveFrame(&silence, 2);
+    held.table.loadWaveFrame(&silence, 3);
+    held.table.commitEdit();
+    held.render(10);
+    auto tail = held.render(2);
+    expect(std::all_of(tail.begin(), tail.end(), [](float x) { return x == 0.0f; }),
+           "A same-size table edit replaces both blended frames on a held note");
+  }
+
   void testAllPairsAndAutomation() {
     for (int a = 0; a < O::kNumDistortionTypes; ++a)
       for (int b = 1; b < O::kNumDistortionTypes; ++b)
@@ -471,6 +549,7 @@ namespace oscillator_warp_tests {
     testModeChangesAndNoteReset();
     testShepardWrapKeepsDistortion();
     testBypassAndStandaloneSlots();
+    testWaveReuse();
     testAllPairsAndAutomation();
     testAddedMorphModes();
     testShiftedHarmonicsKeepLoudness();

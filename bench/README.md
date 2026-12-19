@@ -159,6 +159,14 @@ flagged too.
 
 ## Scenarios
 
+`--oscillators` compares a single wavetable oscillator with 16-way unison
+and exercises both Frequency Morph slots. The Vocode, Vowel and two chained
+cases use 16-way unison. Harmonic Shift, Harmonic Ring Mod, Scramble and Phase
+Shimmer use eight. Each plays eight-note chords by default. Names ending in
+`-lfo` route LFO 1 to the first morph amount. Use `--only '*-lfo'` to measure
+continuous changes separately from held settings, or `--notes 1` for one note.
+`--list --oscillators` prints the set.
+
 `AtlasBench --list` prints the standard set: the initial patch, wavetable and
 analog unison, Analog Hard Sync, Braids, OpenWurli and OpenB3, three filter pairs, and six effect
 chains. `--effects` measures each effect alone instead, and `--filters` each
