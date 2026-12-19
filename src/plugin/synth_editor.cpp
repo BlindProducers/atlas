@@ -56,6 +56,7 @@
 #include "formant_filter.h"
 #include "ring_mod_filter.h"
 #include "sample_hold_filter.h"
+#include "multi_filter_core.h"
 #include "distortion.h"
 #include "frequency_filter_modifier.h"
 #include "file_source.h"
@@ -894,7 +895,8 @@ namespace {
   }
 
   bool isFilterParameterSuffix(const String& suffix) {
-    static const std::array<const char*, 34> allowed_suffixes = {{
+    static const std::array<const char*, 35> allowed_suffixes = {{
+      "multi_style",
       "destination",
       "table_frame",
       "reverb_cutoff",
@@ -1033,6 +1035,16 @@ namespace {
           default:
             return {};
         }
+      case vital::constants::kMultiFilter:
+        if (!vital::MultiFilterCore::isMorph(style))
+          return {};
+        if (style < vital::MultiFilterCore::kLPH12)
+          return kPasses;
+        if (style < vital::MultiFilterCore::kLNH12)
+          return { { { { 0.0, "Low pass" }, { 1.0, "Peak" }, { 2.0, "High pass" } } }, 3 };
+        if (style < vital::MultiFilterCore::kBPN12)
+          return { { { { 0.0, "Low pass" }, { 1.0, "Notch" }, { 2.0, "High pass" } } }, 3 };
+        return { { { { 0.0, "Band pass" }, { 1.0, "Peak" }, { 2.0, "Notch" } } }, 3 };
       // Its filter is a 12 dB state variable filter; Style is the distortion type.
       case vital::constants::kDistortionFilter:
         return kPasses;
@@ -2089,7 +2101,7 @@ namespace {
     if (effect_id == "eq")
       return equalizerParameterRank(suffix);
     if (effect_id == "filter_fx")
-      return rank({ "model", "style", "distortion_drive", "distortion_filter_order", "cutoff", "reverb_cutoff", "scream_amount", "resonance", "reverb_damp", "reverb_bass_preserve", "scream_input_gain", "table_frame", "drive", "blend", "blend_transpose", "keytrack",
+      return rank({ "model", "style", "multi_style", "distortion_drive", "distortion_filter_order", "cutoff", "reverb_cutoff", "scream_amount", "resonance", "reverb_damp", "reverb_bass_preserve", "scream_input_gain", "table_frame", "drive", "blend", "blend_transpose", "keytrack",
                     "formant_x", "formant_y", "formant_transpose", "formant_resonance", "formant_spread", "mix", "reverb_output", "scream_output_gain", "scream_autogain" });
     if (effect_id == "flanger")
       return rank({ "sync", "frequency", "tempo", "center", "mod_depth", "phase_offset", "feedback", "dry_wet" });
@@ -2304,7 +2316,7 @@ namespace {
              suffix == "string_clock" || suffix == "string_repeat";
     }
     const String filter_suffix = filterSuffixForParameter(id);
-    if (filter_suffix == "model" || filter_suffix == "style")
+    if (filter_suffix == "model" || filter_suffix == "style" || filter_suffix == "multi_style")
       return true;
     // The Sync of an LFO or a random generator picks which rate rows it shows.
     if (const String modulator = modulatorPrefix(id); modulator.isNotEmpty() && id == modulator + "sync")
@@ -4399,13 +4411,14 @@ namespace {
       if (suffix == "scream_autogain") return "Compensate Scream's output level. Env 1 controls the voice's release; there is no additional resonance tail.";
       if (suffix == "distortion_drive") return "Drive the Distortion model from minus 30 to plus 30 dB, as in the Distortion effect. For Bit Crush, more drive leaves fewer levels; for Down Sample, it lowers the sample rate.";
       if (suffix == "distortion_filter_order") return "Choose where the Distortion model's filter sits: None leaves it out, Pre filters before the distortion and Post after it. Cutoff, Resonance and Blend set the filter.";
-      if (suffix == "model") return "Choose the filter model. Wavetable turns a wavetable frame's spectrum into the filter response: harmonic 24 sits at Cutoff, so a saw is flat and a frame's spectral shape becomes the curve. Distortion is the Distortion effect working on each note on its own, so a chord gains no extra tones between its notes. Band Reject runs a lowpass below Cutoff and a highpass above it in parallel; Blend sets how far apart they sit.";
+      if (suffix == "multi_style") return "Choose two filters in series or morph between three responses. In a pair, Cutoff moves both filters and Second cutoff offset moves the second relative to the first. Low pass into high pass 6 dB has no resonance.";
+      if (suffix == "model") return "Choose the filter model. Multi combines two filters in series or morphs between three responses. Wavetable turns a wavetable frame's spectrum into the filter response: harmonic 24 sits at Cutoff, so a saw is flat and a frame's spectral shape becomes the curve. Distortion is the Distortion effect working on each note on its own, so a chord gains no extra tones between its notes. Band Reject runs a lowpass below Cutoff and a highpass above it in parallel; Blend sets how far apart they sit.";
       if (suffix == "table_frame") return "Choose the frame of the filter's wavetable, 0 to 256; scanning frames morphs the response. Load any Atlas wavetable or sample from this filter's wavetable controls.";
       if (suffix == "style") return "Choose the filter style or slope inside the selected model. For the Wavetable model, choose the phase mode: Minimum is tight and adds no delay, Raw uses the frame waveform itself as the kernel, and in Filter FX Linear keeps every phase aligned and Original keeps the wavetable's phases, both adding 2048 samples of compensated delay. For Ring Mod, choose the carrier waveform: sine, square, saw or triangle. For Sample & Hold, choose Hold for steps, Smooth for ramps between held values, or Inverted, which leaves only the aliasing residue at 50% Mix. For Distortion, choose the type: Soft Clip, Hard Clip, Linear Fold, Sine Fold, Bit Crush or Down Sample.";
       if (suffix == "cutoff") return "Set the main filter cutoff frequency. For Ring Mod, set the carrier frequency that multiplies the input. For Sample & Hold, set the hold rate; with Key Track, aliasing follows the played note. For Distortion, set the cutoff of its filter.";
       if (suffix == "resonance") return "Boost frequencies around the cutoff point. For the Wavetable model, exaggerate or flatten the frame's peaks and troughs: 50 percent leaves its shape as it is, 100 percent raises it to the fourth power, 0 percent to the fourth root.";
       if (suffix == "drive") return "Drive the filter input for more saturation.";
-      if (suffix == "blend") return "Morph between the available responses of the selected filter model. For Sample & Hold, reduce bit depth from off to 1 bit. For Band Reject, set the width of the notch, from 1.3 semitones at 0% to 128 semitones at 100%.";
+      if (suffix == "blend") return "Morph between the available responses of the selected filter model. For Sample & Hold, reduce bit depth from off to 1 bit. For Multi pairs, sweep the second cutoff from 68.4 semitones below the first to about 60 above it. The cutoffs coincide near 53.4%. For Multi morphs, the middle response is at the halfway point. For Band Reject, set the width of the notch, from 1.3 semitones at 0% to 128 semitones at 100%.";
       if (suffix == "blend_transpose") return "Tune the comb filter blend pitch.";
       if (suffix == "keytrack") return "Control how much filter cutoff follows the played note.";
       if (suffix == "formant_x") return "Move the formant filter along its X vowel axis.";
@@ -8992,16 +9005,15 @@ std::unique_ptr<AccessibleParameterRow> SynthEditor::buildAccessibleParameterRow
                                                     accessibleParameterTitle(sectionName, parameter.getName(128)));
 
   const String prefix = filterPrefixForParameter(parameter_id);
-  int model = 0;
-  if (auto* model_bridge = parameterBridge(prefix + "model"))
-    model = static_cast<int>(std::round(model_bridge->convertToEngineValue(model_bridge->getValue())));
-
+  const auto state = filterModelAndStyle(prefix);
+  const int model = state.first;
   if (suffix == "model") {
-    const int style = static_cast<int>(std::round(engineValueFor(parameterBridge(prefix + "style"))));
-    last_filter_states_[prefix] = { model, style };
+    last_filter_states_[prefix] = state;
     return std::make_unique<AccessibleParameterRow>(parameter, "Filter model");
   }
 
+  if (suffix == "multi_style")
+    return std::make_unique<AccessibleParameterRow>(parameter, "Multi style");
   if (suffix == "style") {
     const bool filter_fx = prefix.contains("filter_fx");
     const int max_style = jmax(0, numFilterStylesForModel(model, filter_fx) - 1);
@@ -9024,6 +9036,8 @@ std::unique_ptr<AccessibleParameterRow> SynthEditor::buildAccessibleParameterRow
     const String name = model == vital::constants::kComb ? "Comb blend"
                       : model == vital::constants::kSampleHoldFilter ? "Bit crush"
                       : model == vital::constants::kBandRejectFilter ? "Width"
+                      : model == vital::constants::kMultiFilter ?
+                          (vital::MultiFilterCore::isMorph(state.second) ? "Filter morph" : "Second cutoff offset")
                                                                      : "Filter blend";
     // Read by the model and style of the moment, not the pair the row was built for.
     auto row = std::make_unique<AccessibleParameterRow>(parameter, name, [this, bridge](double value) {
@@ -9269,6 +9283,11 @@ bool SynthEditor::shouldShowParameterInSection(const String& sectionName, AudioP
   if (model == vital::constants::kFormant)
     style = jlimit(0, vital::FormantFilter::kNumFormantStyles - 1, style);
 
+  const bool multi = model == vital::constants::kMultiFilter;
+  if (suffix == "multi_style")
+    return multi;
+  if (multi && (suffix == "style" || (suffix == "resonance" && style == vital::MultiFilterCore::kLH6)))
+    return false;
   const bool reverb = model == vital::constants::kReverbFilter;
   const bool scream = model == vital::constants::kScreamFilter;
   // Wavetable model: Cutoff, Resonance, Key Track, Phase mode (Style), Wavetable Frame and Mix.
@@ -10230,14 +10249,7 @@ bool SynthEditor::refreshFilterRowsIfNeeded() {
   bool changed = false;
   for (auto& filter : last_filter_states_) {
     const String& prefix = filter.first;
-    int model = -1;
-    int style = -1;
-    if (auto* model_bridge = parameterBridge(prefix + "model"))
-      model = static_cast<int>(std::round(model_bridge->convertToEngineValue(model_bridge->getValue())));
-    if (auto* style_bridge = parameterBridge(prefix + "style"))
-      style = static_cast<int>(std::round(style_bridge->convertToEngineValue(style_bridge->getValue())));
-
-    const std::pair<int, int> state { model, style };
+    const auto state = filterModelAndStyle(prefix);
     if (filter.second != state) {
       filter.second = state;
       changed = true;
@@ -18339,7 +18351,8 @@ std::pair<int, int> SynthEditor::filterModelAndStyle(const String& prefix) const
     return found != synth_.getControls().end() && found->second != nullptr
         ? static_cast<int>(std::round(found->second->value())) : 0;
   };
-  return { engine_value(prefix + "model"), engine_value(prefix + "style") };
+  const int model = engine_value(prefix + "model");
+  return { model, engine_value(prefix + (model == vital::constants::kMultiFilter ? "multi_style" : "style")) };
 }
 
 String SynthEditor::parameterValueText(const ValueBridge& bridge, double normalizedValue) const {
@@ -19749,7 +19762,7 @@ void SynthEditor::addEffectSlotGroups(const String& sectionName, Component& pare
       if (local_name.startsWith(effect_name_prefix) && !id.endsWith("suppressor_amount"))
         local_name = local_name.fromFirstOccurrenceOf(effect_name_prefix, false, false);
       const String filter_suffix = filterSuffixForParameter(id);
-      if (filter_suffix != "model" && filter_suffix != "style" && filter_suffix != "blend")
+      if (filter_suffix != "model" && filter_suffix != "style" && filter_suffix != "multi_style" && filter_suffix != "blend")
         row->setAccessibleName(floaty_mode ? "Time Sync" : id == enabled_id ? "Enabled" : local_name);
       row->setExplicitFocusOrder(focusOrder++);
       row->setControlFocusOrder(focusOrder++);

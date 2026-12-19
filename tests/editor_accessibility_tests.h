@@ -3878,6 +3878,24 @@ namespace {
         expect(valueText(blend) == "High comb", "Comb blend announces its high endpoint");
       }
 
+      synth.parameterChanged(filter_prefix + "model", vital::constants::kMultiFilter);
+      synth.parameterChanged(filter_prefix + "multi_style", 9);
+      pumpEditorEvents();
+      group = editorSection(editor, section, 19);
+      if (auto* multi = menu(group, "Multi style")) {
+        expect(multi->getNumItems() == 21 && multi->getText() == "Band pass into notch 12 dB" &&
+                   multi->getItemText(7) == "High pass into notch 12 dB", "Multi names both filters in series");
+        expect(titled(*group, "Second cutoff offset") && !titled(*group, "Filter style"),
+               "Multi pairs show the second cutoff and a dedicated style menu");
+        multi->setSelectedItemIndex(20, sendNotificationSync);
+        pumpEditorEvents();
+        group = editorSection(editor, section, 19);
+        if (auto* morph = slider(group, "Filter morph")) {
+          morph->setValue(0.5, sendNotificationSync);
+          expect(valueText(morph) == "Peak", "Multi morph announces its middle response");
+        }
+      }
+
       // Simulate automation changing the model while the editor remains open.
       synth.parameterChanged(filter_prefix + "model", vital::constants::kFormant);
       pumpEditorEvents();

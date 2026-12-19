@@ -704,6 +704,19 @@ namespace strings {
     "Wavetable",
     "Distortion",
     "Band Reject",
+    "Multi",
+  };
+
+  const std::string kMultiFilterStyleNames[] = {
+    "Low pass into high pass 6 dB", "Low pass into high pass 12 dB",
+    "Low pass into band pass 12 dB", "Low pass into peak 12 dB", "Low pass into notch 12 dB",
+    "High pass into band pass 12 dB", "High pass into peak 12 dB", "High pass into notch 12 dB",
+    "Band pass into peak 12 dB", "Band pass into notch 12 dB",
+    "Peak into peak 12 dB", "Peak into notch 12 dB", "Notch into notch 12 dB",
+    "Low pass to band pass to high pass 12 dB", "Low pass to band pass to high pass 24 dB",
+    "Low pass to peak to high pass 12 dB", "Low pass to peak to high pass 24 dB",
+    "Low pass to notch to high pass 12 dB", "Low pass to notch to high pass 24 dB",
+    "Band pass to peak to notch 12 dB", "Band pass to peak to notch 24 dB",
   };
 
   // Wavetable filter phase modes: Filter FX offers all four, the voice filters

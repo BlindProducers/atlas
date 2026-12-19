@@ -2,6 +2,7 @@
 #pragma once
 #include "band_reject_core.h"
 #include "band_reject_filter.h"
+#include "multi_filter_core.h"
 #include "filter_module.h"
 
 #include <cmath>
@@ -201,13 +202,85 @@ namespace band_reject_filter_tests {
       }
   }
 
+  // Exercise the same module's Multi model with the real control graph.
+  void testMulti() {
+    using Core = vital::MultiFilterCore;
+    for (bool fx : { false, true }) {
+      Module m(fx, 64, .5f, 0, 1);
+      const auto controls = m.module.getControls();
+      controls.at(m.prefix + "model")->set(vital::constants::kMultiFilter);
+      // Settle the cutoff smoother before comparing the actual wiring.
+      for (int block = 0; block < 400; ++block)
+        m.process(block, fx);
+      for (int style = 0; style < Core::kNumStyles; ++style) {
+        controls.at(m.prefix + "multi_style")->set(style);
+        bool valid = true;
+        double energy = 0, error = 0;
+        Core reference[2];
+        for (int block = 0; block < 16; ++block) {
+          tracked_allocations.store(0);
+          track_allocations.store(true);
+          const auto* out = m.process(block, fx);
+          track_allocations.store(false);
+          valid &= tracked_allocations.load() == 0;
+          for (int i = 0; i < kBlock; ++i) {
+            for (int lane = 0; lane < 2; ++lane) {
+              const double sample = out[i][lane];
+              valid &= std::isfinite(sample) && std::abs(sample) < 9;
+              valid &= out[i][lane + 2] == (fx ? sample : 0);
+              energy += sample * sample;
+              if (fx) {
+                const double wet = reference[lane].tick(style, m.audio.buffer[i][lane], 64, kRate,
+                                                         Core::damping(.5), 1, 1);
+                const double delta = sample - std::clamp(Core::kWetGain * wet, -4.0, 4.0);
+                error += delta * delta;
+              }
+            }
+          }
+        }
+        expect(valid && energy > 1e-8, "Multi plays without allocations or crosstalk, style " + std::to_string(style));
+        if (fx)
+          expect(error < 1e-4 * energy, "Multi FX follows its style and controls, style " + std::to_string(style));
+      }
+    }
+  }
+
+  void testMultiState() {
+    juce::MemoryBlock saved;
+    {
+      SynthPlugin plugin;
+      const auto controls = plugin.getControls();
+      controls.at("filter_1_model")->set(vital::constants::kMultiFilter);
+      controls.at("filter_1_multi_style")->set(vital::MultiFilterCore::kHN12);
+      controls.at("filter_1_blend")->set(1.25f);
+      controls.at("filter_1_style")->set(3);
+      controls.at("fx_slot_1_type")->set(vital::constants::kFilterFx + 1);
+      controls.at("fx_slot_1_enabled")->set(1);
+      controls.at("fx_slot_1_filter_fx_model")->set(vital::constants::kMultiFilter);
+      controls.at("fx_slot_1_filter_fx_multi_style")->set(vital::MultiFilterCore::kBPN24);
+      plugin.getStateInformation(saved);
+    }
+    SynthPlugin restored;
+    restored.setStateInformation(saved.getData(), static_cast<int>(saved.getSize()));
+    const auto controls = restored.getControls();
+    expect(controls.at("filter_1_model")->value() == vital::constants::kMultiFilter &&
+           controls.at("filter_1_multi_style")->value() == vital::MultiFilterCore::kHN12 &&
+           controls.at("filter_1_blend")->value() == 1.25f && controls.at("filter_1_style")->value() == 3 &&
+           controls.at("fx_slot_1_filter_fx_model")->value() == vital::constants::kMultiFilter &&
+           controls.at("fx_slot_1_filter_fx_multi_style")->value() == vital::MultiFilterCore::kBPN24,
+           "Multi recalls voice and FX styles independently of the shared Style control");
+  }
+
   int run() {
+    ScopedJuceInitialiser_GUI gui;
+    testMultiState();
+    testMulti();
     testSeries();
     testProcessorPlaysCore();
     testRestart();
     testModuleWiring();
     testFullResonanceStaysBounded();
-    std::cout << "Band Reject filter: " << failures << " failures\n";
+    std::cout << "Band Reject and Multi filters: " << failures << " failures\n";
     return failures ? 1 : 0;
   }
 } // namespace band_reject_filter_tests

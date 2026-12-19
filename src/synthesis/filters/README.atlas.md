@@ -150,3 +150,35 @@ bit for bit on every lane, the module against the core through its controls
 restart at its note offset, that processing allocates nothing and that full
 resonance stays bounded at every rate and cutoff. `AtlasTimingTests --dc-offsets` measures
 the model with the others.
+
+# Multi filter model
+
+Multi uses Alessio Scala's measurements of the Serum 2 FX filter and the same
+local JSFX reference as Band Reject. The separate Multi Style parameter keeps
+the existing Style range unchanged. The menu spells out each response in
+signal order. Band pass into notch 12 dB is the default.
+
+- The 13 pairs pass one stage's output through the next. Cutoff and key
+  tracking move both. Second cutoff offset uses Blend and sweeps the second
+  stage by approximately 128 semitones, from −68.4 to +59.6 relative to the
+  first, limited to the cutoff range. The two coincide at about 53.4%.
+  A notch after any other response has fixed damping. Both notches in the
+  double notch respond to resonance. The 6 dB pair uses two one-pole filters.
+- The eight morphs mix three responses of one state variable filter. Filter
+  morph uses Blend and reaches the middle response halfway. Each 24 dB style
+  repeats the morph in a second stage with damping 1 + k²/4.
+- Each stage soft clips its own input, takes two steps per sample and averages
+  the last three steps. At high cutoff the state variable stages switch to a
+  single step where the two steps would be unstable. Coefficients are cached
+  per lane. Filter FX processes one stereo pair. Voice filters reset each
+  note at its sample offset and use the module's 5 Hz DC blocker.
+- The measured resonance law is k = 2 (1 − r^¼) up to 80%. Above that, damping
+  moves linearly to 1/16 at 100% to avoid sustained oscillation. Atlas keeps
+  its own Drive in dB, Mix, modulation and oversampling. The wet signal uses
+  the measured 0.999830894 output gain and clips at ±4 before Mix.
+
+The Band Reject EEL2 reference test also compares all 21 Multi styles at four
+sample rates and four settings per rate with a reset halfway. It sets the
+script's resonance to match the effective damping. The Band Reject module
+test exercises the Multi styles in both voices and Filter FX, including
+silent lanes, stereo copies and audio thread allocations.

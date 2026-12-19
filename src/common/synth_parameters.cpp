@@ -16,6 +16,7 @@
 
 #include "synth_parameters.h"
 #include "source_types.h"
+#include "multi_filter_core.h"
 #include "braids_engine.h"
 #include "speech_voices.h"
 #include "string/string_voice.h"
@@ -1503,6 +1504,7 @@ namespace vital {
       ValueDetails::kLinear, false, " cents", "Tune", nullptr },
   };
 
+  static_assert(std::size(strings::kMultiFilterStyleNames) == MultiFilterCore::kNumStyles);
   const ValueDetails ValueDetailsLookup::filter_parameter_list[] = {
     { "mix", 0x000000, 0.0f, 1.0f, 1.0f, 0.0, 100.0,
       ValueDetails::kLinear, false, "%", "Mix", nullptr },
@@ -1570,6 +1572,9 @@ namespace vital {
       ValueDetails::kLinear, false, " dB", "Distortion Drive", nullptr },
     { "distortion_filter_order", 0x020125, 0.0, 2.0, 0.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "Distortion Filter Order", strings::kDistortionFilterOrderNames },
+    // The shared Style parameter keeps its original ten automation steps.
+    { "multi_style", 0x02013a, 0.0, MultiFilterCore::kNumStyles - 1.0, MultiFilterCore::kBN12, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "Multi Style", strings::kMultiFilterStyleNames },
   };
 
   const ValueDetails ValueDetailsLookup::osc_parameter_list[] = {

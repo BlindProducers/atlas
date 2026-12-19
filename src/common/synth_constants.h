@@ -223,6 +223,7 @@ namespace vital {
       kFilterTable,
       kDistortionFilter,
       kBandRejectFilter,
+      kMultiFilter,
       kNumFilterModels
     };
 
