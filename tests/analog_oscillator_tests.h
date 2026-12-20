@@ -526,6 +526,154 @@ namespace analog_oscillator_tests {
     return 2.0 * std::sqrt(std::max(0.0, power)) / samples.size();
   }
 
+  void testAnalogStack() {
+    static constexpr int rate = 48000;
+    auto stack = [](int voices, int active, float drift = 0.0f, float spread = 0.0f) {
+      auto f = std::make_unique<AnalogFixture>(rate, A::kSaw, 0.0f, voices, active);
+      f->oscillator->setVoiceCardSalt("osc_1");
+      // Real host values, before the two-semitone Detune Range.
+      f->set(O::kUnisonDetune, 20.0f);
+      f->set(O::kDetunePower, 1.5f);
+      f->set(O::kAnalogDrift, drift);
+      f->set(O::kAnalogVoiceSpread, spread);
+      return f;
+    };
+
+    const double upper = 220.0 * std::exp2(7.0 / 1200);
+    const double lower = 220.0 * std::exp2(-7.0 / 1200);
+    for (int count : {2, 3}) {
+      const auto x = stack(count, 1)->lanes(rate * 4);
+      for (int channel : {0, 1}) {
+        const auto& y = x[channel];
+        expect(amplitudeAt(y, lower, rate) > .12 && amplitudeAt(y, upper, rate) > .12,
+               "Both ears hear both outer pitches at the default detune");
+        expect((amplitudeAt(y, 220.0, rate) > .12) == (count == 3), "Only the odd stack has a centre");
+      }
+      const double similarity = correlation(x[0], x[1]);
+      expect(similarity > .60 && similarity < .995, "Stereo stack retains its mono body");
+    }
+
+    for (int count : {2, 3, 4, 6, 8, 16}) {
+      const int length = count == 3 ? rate * 4 : rate / 2;
+      const auto both = stack(count, 3, .88f, .4f)->lanes(length);
+      for (int active : {1, 2}) {
+        const auto one = stack(count, active, .88f, .4f)->lanes(length);
+        for (int i = 2 * (active - 1); i < 2 * active; ++i)
+          expect(maximumDifference(one[i], both[i]) < .0002,
+                 "Same detuning and tone when packing voice " + std::to_string(active) +
+                 " with " + std::to_string(count) + " members");
+      }
+    }
+    auto single = stack(2, 1, .65f);
+    single->lane(rate / 6);
+    single->set(O::kUnisonVoices, 1.0f);
+    const auto joined = single->lanes(rate / 6);
+    expect(maximumDifference(joined[0], joined[1]) < .0001, "Returning to one saw centres the held note");
+
+    auto sync = stack(3, 1);
+    sync->fixedFrequency(200.0f);
+    sync->set(O::kUnisonDetune, 0.0f);
+    sync->distortion(O::kSync, .552f);
+    expect(std::abs(mean(sync->lane(rate))) < .001, "Unison saw keeps non-integer sync free of DC");
+
+    AnalogFixture bass(rate, A::kSine, 0.0f, 2);
+    bass.set(O::kUnisonDetune, 20.0f);
+    bass.fixedFrequency(55.0f);
+    bass.distortion(O::kSync, .552f);
+    bass.lane(4800);
+    bass.set(O::kUnisonVoices, 1.0f);
+    bass.process(128);
+    bass.process(128);
+    const auto* rejoined = bass.oscillator->output(O::kRaw)->buffer;
+    double error = 0.0;
+    for (int i = 0; i < 128; ++i)
+      error = std::max(error, std::abs(double(rejoined[i][0] - rejoined[i][1])));
+    expect(error < .0001, "A rejoined bass copies the sync history immediately");
+
+    AnalogFixture frozen(rate, A::kSine, 0.0f, 8, 3);
+    frozen.set(O::kUnisonDetune, 20.0f);
+    frozen.set(O::kRandomPhase, .5f);
+    frozen.set(O::kRandomPhaseMode, O::kRandomPhaseFrozen);
+    const auto locked = frozen.lanes(4096);
+    expect(locked[0] == locked[2] && locked[1] == locked[3], "Frozen offsets repeat on another card");
+
+    auto frozen_saw = stack(8, 3);
+    frozen_saw->set(O::kRandomPhase, .5f);
+    frozen_saw->set(O::kRandomPhaseMode, O::kRandomPhaseFrozen);
+    const auto saws = frozen_saw->lanes(4096);
+    expect(saws[0] == saws[2] && saws[1] == saws[3],
+           "A Frozen saw bank with aging off repeats on another voice card");
+
+    // The modulation sum is squared after adding the base Detune control.
+    // A full knob plus a full-scale source therefore reaches 400.
+    auto extreme = stack(3, 1);
+    auto limit = stack(3, 1);
+    for (auto* f : {extreme.get(), limit.get()})
+      f->set(O::kDetuneRange, 6.0f);
+    extreme->set(O::kUnisonDetune, 400.0f);
+    limit->set(O::kUnisonDetune, 100.0f);
+    expect(extreme->lane(4096) == limit->lane(4096), "Detune modulation stops at the maximum range");
+    for (auto* f : {extreme.get(), limit.get()})
+      f->set(O::kUnisonDetune, 20.0f);
+    expect(extreme->lane(4096) == limit->lane(4096), "A held note recovers after extreme Detune modulation");
+
+    // An octave either side of 16 kHz produces 8 kHz and 32 kHz. The
+    // latter must disappear instead of turning into a tone at Nyquist.
+    AnalogFixture high(rate, A::kSine, 0.0f, 2);
+    high.fixedFrequency(16000.0f);
+    high.set(O::kUnisonDetune, 100.0f);
+    high.set(O::kDetuneRange, 12.0f);
+    const auto band = high.lanes(4800);
+    for (int i : {0, 1}) {
+      expect(amplitudeAt(band[i], 8000.0, rate) > .25, "High stack retains the lower oscillator");
+      expect(amplitudeAt(band[i], 24000.0, rate) < .001, "High stack avoids a pinned Nyquist tone");
+    }
+
+    // MIDI 129 is 14.08 kHz. One octave up the carrier is inaudible
+    // but its first sub octave is still well inside the pass band.
+    AnalogFixture divided(rate, A::kSine);
+    divided.set(O::kMidiNote, 117.0f);
+    divided.set(O::kTranspose, 24.0f);
+    divided.set(O::kSubWaveform, A::kSubSine);
+    divided.set(O::kSubLevel, 1.0f);
+    const auto sub = divided.lane(4800);
+    expect(amplitudeAt(sub, 14080.0, rate) > .95 && amplitudeAt(sub, 12000.0, rate) < .001,
+           "The sub divides the actual pitch above Nyquist");
+
+    for (int block : { 1, 17, 32, 128 }) {
+      AnalogFixture changing(rate, A::kSine, 0.0f, 3);
+      changing.fixedFrequency(55.0f);
+      changing.set(O::kUnisonDetune, 20.0f);
+      changing.set(O::kDetunePower, 1.5f);
+      changing.lane(4096);
+      const auto* data = changing.oscillator->output(O::kRaw)->buffer;
+      auto previous = data[127];
+      double worst_step = 0.0;
+      for (int voices : {2, 8, 3, 1, 5, 3, 4, 2, 1, 16, 1}) {
+        changing.set(O::kUnisonVoices, voices);
+        for (int start = 0; start < 256; start += block) {
+          changing.process(block);
+          for (int i = 0; i < block; ++i) {
+            for (int side : {0, 1})
+              worst_step = std::max(worst_step, std::abs(double(data[i][side]) - previous[side]));
+            previous = data[i];
+          }
+        }
+      }
+      std::cout << "Largest 55 Hz step during voice changes, block " << block << ": " << worst_step << '\n';
+      expect(worst_step < .075, "Changing Unison Voices on a held note fades the entering and leaving pairs");
+    }
+
+    auto first = stack(1, 3, 1.0f);
+    first->controls[O::kNotePressed].output()->trigger_value = 1.0f;
+    const auto lines = first->lanes(rate);
+    expect(lines[0] == lines[2], "Detached notes repeat the same pitch on a different card");
+    auto chord = stack(1, 3, 1.0f);
+    chord->controls[O::kNotePressed].output()->trigger_value = vital::poly_float(1, 1, 2, 2);
+    const auto held = chord->lanes(rate);
+    expect(maximumDifference(held[0], held[2]) > .5, "Overlapping notes wander independently");
+  }
+
   void testAging() {
     // Static, so the lambdas below can use them without capturing them: MSVC
     // asks for a capture where Clang does not.
@@ -574,6 +722,46 @@ namespace analog_oscillator_tests {
     expect(highest - lowest > 10.0, "Drift moves the pitch over time");
     expect(lowest > -400.0 && highest < 400.0, "Drift stays within range");
 
+    // Compare the same part of a held note across different buffer sizes.
+    // The trajectory should depend on elapsed time, not buffer size.
+    auto pitchTrace = [&](float depth, int block) {
+      auto f = make(60, depth, 0.0f);
+      std::vector<double> trace;
+      std::vector<float> segment(6144);
+      for (int window = 0; window < 48; ++window) {
+        for (int n = 0; n < int(segment.size()); n += block) {
+          f->process(block);
+          const auto* out = f->oscillator->output(O::kRaw)->buffer;
+          for (int i = 0; i < block; ++i)
+            segment[n + i] = out[i][0];
+        }
+        trace.push_back(centsBetween(crossingFrequency(segment, rate), plain_frequency));
+      }
+      return trace;
+    };
+    const auto small = pitchTrace(.65f, 32);
+    double previous = 0.0;
+    for (float amount : { .25f, .45f, .65f, .85f, 1.0f }) {
+      const auto pitch = pitchTrace(amount, 128);
+      double sum = 0.0, error = 0.0;
+      for (size_t i = 0; i < pitch.size(); ++i) {
+        sum += pitch[i] * pitch[i];
+        error = std::max(error, std::abs(pitch[i] - small[i]));
+      }
+      const double excursion = std::sqrt(sum / pitch.size());
+      std::cout << "Drift " << amount << " RMS cents " << excursion << '\n';
+      expect(excursion > previous && excursion < 35.0, "Drift increases progressively and stays bounded");
+      if (amount == .65f) {
+        expect(excursion > 2.0 && excursion < 12.0, "Midrange Drift stays musical");
+        expect(error < .25, "32 and 128 sample blocks follow the same tuning curve");
+      }
+      previous = excursion;
+    }
+    auto centre = make(60, .9f, .35f);
+    centre->set(O::kSubLevel, .5f);
+    const auto centred = centre->lanes(rate);
+    expect(centred[0] == centred[1], "One drifting oscillator keeps a centred image with its sub");
+
     // Each unison oscillator drifts on its own as well.
     auto unison = [](float drift) {
       AnalogFixture f(rate, A::kSaw, 0.0f, 4);
@@ -603,6 +791,16 @@ namespace analog_oscillator_tests {
     lone->set(O::kSoundingVoices, 1.0f);
     expect(std::abs(centsBetween(crossingFrequency(lone->lane(samples), rate), plain_frequency)) < 0.1,
            "One voice doesn't sag");
+
+    // The supply should settle under a chord, then recover over time.
+    lone->set(O::kSoundingVoices, 12.0f);
+    const double loaded = rms(lone->lane(rate / 2));
+    lone->set(O::kSoundingVoices, 1.0f);
+    const double recovering = rms(lone->lane(rate / 12));
+    lone->lane(rate);
+    const double recovered = rms(lone->lane(samples));
+    expect(loaded < recovering && recovering < recovered * .98 && recovered > rms(plain) * .99,
+           "Sag releases gradually to the original level");
 
     // Wear moves the pulse width, softens edges on high notes and adds even harmonics.
     auto worn = [](int waveform, int note, float wear) {
@@ -669,6 +867,18 @@ namespace analog_oscillator_tests {
     expect(hiss_hum < hum_120 * 0.1, "Noise doesn't bring in hum");
     expect(hiss_high > 1.0e-6 && hum_high < 1.0e-7, "Hum doesn't bring in hiss");
 
+    for (int mains : {50, 60}) {
+      AnalogFixture matching(rate, A::kSine);
+      matching.fixedFrequency(2.0f * mains);
+      matching.set(O::kAnalogHumFrequency, mains == 60 ? 1.0f : 0.0f);
+      matching.set(O::kAnalogHum, 1.0f);
+      matching.lane(rate / 2);
+      double sum = 0.0;
+      for (float sample : matching.lane(rate))
+        sum += sample;
+      expect(std::abs(sum / rate) < .0001, "Hum does not rectify a matching note to DC");
+    }
+
     const auto crackling = noisy(1.0f, 0.0f, 1.0f, false), quiet = noisy(0.5f, 0.0f, 1.0f, false);
     int pops = 0;
     for (size_t i = 1; i < crackling.size(); ++i)
@@ -678,9 +888,65 @@ namespace analog_oscillator_tests {
       quiet_pops += std::abs(quiet[i] - quiet[i - 1]) > 0.12f;
     std::cout << "Crackle: " << pops << " sharp jumps at 100% Noise, " << quiet_pops << " at 50%\n";
     expect(pops > 0 && quiet_pops == 0, "Crackle only in the top half of Noise");
+
+    // Sweep each remaining slider independently. Measure the intended
+    // property rather than peak output, which varies as oscillators beat.
+    double detune = 0.0, droop = 0.0, colour = 0.0, floor = 0.0, ripple = 0.0;
+    for (float amount : {.25f, .5f, .75f, 1.0f}) {
+      auto card = make(60, 0.0f, amount);
+      auto supply = make(60, 0.0f, 0.0f);
+      supply->set(O::kAnalogSag, amount);
+      supply->set(O::kSoundingVoices, 6.0f);
+      const double pitch = std::abs(centsBetween(crossingFrequency(card->lane(samples), rate), plain_frequency));
+      const double sag = centsBetween(plain_frequency, crossingFrequency(supply->lane(samples), rate));
+      const auto sine = worn(A::kSine, 60, amount);
+      const double harmonic = amplitudeAt(sine, plain_frequency * 2.0, rate) / amplitudeAt(sine, plain_frequency, rate);
+      auto residual = noisy(amount, 0.0f, 1.0f);
+      for (size_t i = 0; i < residual.size(); ++i)
+        residual[i] -= tone[i];
+      const double noise = rms(residual);
+      const double hum = amplitudeAt(noisy(0.0f, amount, 1.0f), 120.0, rate);
+      expect(pitch > detune, "Spread strengthens card detuning");
+      expect(sag > droop, "Sag increases pitch droop");
+      expect(harmonic > colour, "Wear increases the second harmonic");
+      expect(noise > floor, "Noise raises the noise floor");
+      expect(hum > ripple, "Hum increases mains ripple");
+      detune = pitch;
+      droop = sag;
+      colour = harmonic;
+      floor = noise;
+      ripple = hum;
+    }
+
+    // A recycled lane must be silent before the next sample-accurate attack.
+    for (int sample_rate : {44100, 48000, 96000}) {
+      AnalogFixture f(sample_rate, A::kSaw, .0f, 5, 3);
+      f.set(O::kSoundingVoices, 8);
+      for (int b = 0; b < 100; ++b) {
+        for (int id : {O::kAnalogDrift, O::kAnalogVoiceSpread, O::kAnalogSag,
+                       O::kAnalogWear, O::kAnalogNoise, O::kAnalogHum})
+          f.set(id, b % 3 == 0 ? 1.0f : (b % 3 == 1 ? 0.0f : .65f));
+        tracked_allocations.store(0);
+        track_allocations.store(true);
+        f.process(128);
+        track_allocations.store(false);
+        expect(tracked_allocations.load() == 0, "Changing aging amounts allocates nothing");
+        bool finite = true;
+        for (int i = 0; i < 128; ++i)
+          finite = finite && vital::utils::isFinite(f.oscillator->output(O::kRaw)->buffer[i]);
+        expect(finite, "Automating the six aging controls stays finite");
+      }
+      f.controls[O::kReset].output()->trigger(vital::poly_mask(A::kUninitializedStep), vital::kVoiceOn, 41);
+      f.process(128);
+      bool silent = true;
+      for (int i = 0; i < 41; ++i)
+        silent = silent && vital::poly_float::abs(f.oscillator->output(O::kRaw)->buffer[i]).sum() == 0.0f;
+      expect(silent, "Wear, Noise and Hum respect the note offset on retrigger");
+    }
   }
 
   int runDsp() {
+    testAnalogStack();
     testAging();
     testHardSync();
     testFmAndRingMod();
@@ -844,6 +1110,10 @@ namespace analog_oscillator_tests {
     plugin.parameterChanged("osc_2_analog_shape", .7f);
     plugin.parameterChanged("osc_2_sub_octave", A::kSubOctaveDown2);
     plugin.parameterChanged("osc_2_sub_waveform", A::kSubTriangle);
+    const char* aging[] = { "analog_drift", "analog_voice_spread", "analog_wear",
+                            "analog_sag", "analog_noise", "analog_hum" };
+    for (const char* id : aging)
+      plugin.parameterChanged(std::string("osc_2_") + id, .625f);
     MemoryBlock state;
     plugin.getStateInformation(state);
     SynthPlugin restored;
@@ -855,6 +1125,17 @@ namespace analog_oscillator_tests {
     expect(restored.getConnectionIndex("macro_control_1", "osc_1_analog_shape") >= 0, "Shape modulation survives reload");
     MemoryInputStream stream(state.getData(), state.getSize(), false);
     auto legacy = json::parse(stream.readEntireStreamAsString().toStdString());
+    legacy["engine_behavior_version"] = 4;
+    const auto beta = legacy.dump();
+    restored.setStateInformation(beta.data(), int(beta.size()));
+    for (const char* id : aging)
+      expectClose(restored.getControls().at(std::string("osc_2_") + id)->value(), .625f, 0,
+                  std::string("Older Analog preset keeps ") + id);
+    MemoryBlock migrated;
+    restored.getStateInformation(migrated);
+    MemoryInputStream updated(migrated.getData(), migrated.getSize(), false);
+    expect(json::parse(updated.readEntireStreamAsString().toStdString()).value("engine_behavior_version", 0) >= 5,
+           "Resaving records the revised Analog behavior");
     for (int osc = 1; osc <= vital::kNumOscillators; ++osc) for (const auto& entry : defaults)
       legacy["settings"].erase("osc_" + std::to_string(osc) + "_" + entry.first);
     legacy["settings"]["modulations"] = json::array();
@@ -869,9 +1150,15 @@ namespace analog_oscillator_tests {
     plugin.parameterChanged("osc_1_type", O::kWavetableType);
     plugin.parameterChanged("osc_1_analog_waveform", A::kSaw);
     SynthEditor editor(plugin);
+    // JUCE only creates accessibility handlers with a native peer. Keep
+    // the editor hidden so the checks never take keyboard focus.
+    editor.setVisible(false);
+    editor.addToDesktop(ComponentPeer::windowIsTemporary);
     pumpEditor();
     const char* analog_rows[] = { "1 Analog Waveform", "1 Analog Shape", "1 Sub Level",
-                                  "1 Sub Octave", "1 Sub Waveform" };
+                                  "1 Sub Octave", "1 Sub Waveform", "1 Analog Drift", "1 Analog Voice Spread",
+                                  "1 Analog Wear", "1 Analog Supply Sag", "1 Analog Noise", "1 Analog Hum",
+                                  "1 Analog Hum Frequency" };
     const char* wavetable_rows[] = { "1 Wave Frame", "Load wavetable",
                                      "1 Frequency Morph Type" };
     const char* shared_rows[] = { "1 Type", "1 Level", "1 Pan", "1 Unison Voices",
@@ -930,6 +1217,37 @@ namespace analog_oscillator_tests {
              position("1 Solo") < position("1 Type"), "Solo follows the switch, then Type");
       expect(position("1 Pan") < position("1 Analog Waveform"), "Analog rows follow Pan");
       expect(position("1 Sub Waveform") < position("1 Unison Voices"), "Analog rows precede unison");
+      int last = position("1 Sub Waveform");
+      for (const char* title : { "1 Analog Drift", "1 Analog Voice Spread", "1 Analog Wear",
+                                 "1 Analog Supply Sag", "1 Analog Noise", "1 Analog Hum" }) {
+        auto* slider = dynamic_cast<Slider*>(findInSection(editor, "Oscillator 1", title));
+        expect(slider != nullptr && position(title) > last, std::string("Analog slider in order: ") + title);
+        if (!slider)
+          continue;
+        last = position(title);
+        auto* handler = slider->getAccessibilityHandler();
+        auto* value = handler ? handler->getValueInterface() : nullptr;
+        expect(handler && handler->getRole() == AccessibilityRole::slider && handler->getTitle() == title,
+               std::string("Accessible slider name and role: ") + title);
+        expect(value && !value->isReadOnly(), std::string("Accessible value is editable: ") + title);
+        slider->keyPressed(KeyPress(KeyPress::endKey));
+        slider->keyPressed(KeyPress(KeyPress::rightKey));
+        const double step = slider->getValue() - slider->getMinimum();
+        slider->keyPressed(KeyPress(KeyPress::rightKey, ModifierKeys::shiftModifier, 0));
+        expect(std::abs(slider->getValue() - slider->getMinimum() - step * 1.1) < 1e-5,
+               std::string("Shift and arrow make a fine step: ") + title);
+        slider->keyPressed(KeyPress(KeyPress::leftKey, ModifierKeys::shiftModifier, 0));
+        slider->keyPressed(KeyPress(KeyPress::pageUpKey));
+        expect(step > 0.0 && std::abs(slider->getValue() - slider->getMinimum() - 11 * step) < 1e-5,
+               std::string("Arrow and page steps: ") + title);
+        slider->keyPressed(KeyPress(KeyPress::homeKey));
+        expect(slider->getValue() == slider->getMaximum() && value && value->getCurrentValueAsString() == "100%",
+               std::string("Home exposes 100 percent: ") + title);
+        slider->keyPressed(KeyPress(KeyPress::endKey));
+        expect(slider->getValue() == slider->getMinimum() && value && value->getCurrentValueAsString() == "0%",
+               std::string("End exposes 0 percent: ") + title);
+      }
+      expect(last < position("1 Analog Hum Frequency"), "Hum frequency follows the aging sliders");
     }
 
     // Distortion modes for Analog: None, Hard Sync, then FM and ring mod sources.
