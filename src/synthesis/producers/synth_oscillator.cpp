@@ -2932,8 +2932,6 @@ namespace vital {
     poly_mask reset_mask = getResetMask(kReset);
     poly_int trigger_offset = input(kReset)->source->trigger_offset;
     poly_mask retrigger_mask = getResetMask(kRetrigger) & ~reset_mask;
-    current_center_amplitude = utils::maskLoad(current_center_amplitude, center_amplitude_, reset_mask);
-    current_detuned_amplitude = utils::maskLoad(current_detuned_amplitude, detuned_amplitude_, reset_mask);
 
     setPhaseIncMults();
     setPhaseIncBuffer(num_samples, reset_mask, trigger_offset, active_voice_mask);
@@ -2952,6 +2950,34 @@ namespace vital {
 
     const int waveform = utils::iclamp(static_cast<int>(std::roundf(input(kAnalogWaveform)->at(0)[0])),
                                        0, analog::kNumWaveforms - 1);
+    if (waveform <= analog::kSquare && unison_ > 2 && input(kStackStyle)->at(0)[0] == 0 &&
+        input(kDistortionType)->at(0)[0] == kNone && input(kSecondaryDistortionType)->at(0)[0] == kNone) {
+      // Identical ramps sum in amplitude. Keep the usual power normalization
+      // for independent ramps, even if Detune returns to zero on a held note.
+      const int pairs = active_oscillators_ / 2;
+      const int retained = std::min(pairs, (previous_unison_ + 1) / 2);
+      poly_mask aligned = (poly_float::equal(input(kUnisonDetune)->at(0), 0.0f) |
+                           poly_float::equal(input(kDetuneRange)->at(0), 0.0f)) &
+                          poly_float::equal(input(kRandomPhase)->at(0), 0.0f) &
+                          poly_float::equal(input(kAnalogDrift)->at(0), 0.0f) &
+                          poly_float::equal(input(kAnalogVoiceSpread)->at(0), 0.0f);
+      for (int p = 1; p < retained; ++p)
+        aligned &= poly_int::equal(phases_[p], phases_[0]);
+      aligned &= utils::swapStereo(aligned);
+      if (aligned.anyMask()) {
+        // Only newly enabled pairs need a starting phase. Never move the
+        // running oscillators, or resume a stale phase from an inactive pair.
+        for (int p = retained; p < pairs; ++p)
+          phases_[p] = utils::maskLoad(phases_[p], phases_[0], aligned);
+        // Scale the targets before the existing per-pair crossfade so the
+        // incoming and outgoing voice counts each keep their own gain.
+        const poly_float sum = center_amplitude_ + detuned_amplitude_ * (pairs - 1);
+        center_amplitude_ = utils::maskLoad(center_amplitude_, center_amplitude_ / sum, aligned);
+        detuned_amplitude_ = utils::maskLoad(detuned_amplitude_, detuned_amplitude_ / sum, aligned);
+      }
+    }
+    current_center_amplitude = utils::maskLoad(current_center_amplitude, center_amplitude_, reset_mask);
+    current_detuned_amplitude = utils::maskLoad(current_detuned_amplitude, detuned_amplitude_, reset_mask);
     switch (waveform) {
       case analog::kSine:
         processAnalogChunk<analog::kSine>(num_samples, current_center_amplitude, current_detuned_amplitude);

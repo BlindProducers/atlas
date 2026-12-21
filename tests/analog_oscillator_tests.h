@@ -640,10 +640,10 @@ namespace analog_oscillator_tests {
     expect(amplitudeAt(sub, 14080.0, rate) > .95 && amplitudeAt(sub, 12000.0, rate) < .001,
            "The sub divides the actual pitch above Nyquist");
 
-    for (int block : { 1, 17, 32, 128 }) {
+    for (float detune : { 0.0f, 20.0f }) for (int block : { 1, 17, 32, 128 }) {
       AnalogFixture changing(rate, A::kSine, 0.0f, 3);
       changing.fixedFrequency(55.0f);
-      changing.set(O::kUnisonDetune, 20.0f);
+      changing.set(O::kUnisonDetune, detune);
       changing.set(O::kDetunePower, 1.5f);
       changing.lane(4096);
       const auto* data = changing.oscillator->output(O::kRaw)->buffer;
@@ -660,8 +660,27 @@ namespace analog_oscillator_tests {
           }
         }
       }
-      std::cout << "Largest 55 Hz step during voice changes, block " << block << ": " << worst_step << '\n';
+      std::cout << "Largest 55 Hz step during voice changes, detune " << detune << ", block " << block
+                << ": " << worst_step << '\n';
       expect(worst_step < .075, "Changing Unison Voices on a held note fades the entering and leaving pairs");
+    }
+
+    // A slow fade can hide a large gain change from the sample-step test.
+    // Switch mid-cycle so resuming an idle oscillator at zero also fails.
+    for (int active : {1, 2, 3}) {
+      AnalogFixture aligned(rate, A::kSine, 0.0f, 1, active);
+      aligned.fixedFrequency(220.0f);
+      aligned.set(O::kUnisonDetune, 0.0f);
+      const auto single = aligned.lanes(4800);
+      for (int voices : {16, 1, 3, 8, 2, 15, 1}) {
+        aligned.set(O::kUnisonVoices, voices);
+        const auto held = aligned.lanes(4800);
+        for (int lane = 0; lane < vital::poly_float::kSize; ++lane) {
+          if (active & (1 << (lane / 2)))
+            expect(std::abs(toDb(rms(held[lane]) / rms(single[lane]))) < .1,
+                   "Aligned unison voices keep the same level when the count changes");
+        }
+      }
     }
 
     auto first = stack(1, 3, 1.0f);
