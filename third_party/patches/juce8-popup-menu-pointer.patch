@@ -1,0 +1,65 @@
+diff --git a/modules/juce_gui_basics/menus/juce_PopupMenu.cpp b/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
+--- a/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
++++ b/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
+@@ -1428,7 +1428,7 @@
+     WeakReference<Component> componentAttachedTo;
+     Rectangle<int> windowPos;
+     bool needsToScroll = false;
+-    bool hideOnExit = false, disableMouseMoves = false, hasAnyJuceCompHadFocus = false;
++    bool hideOnExit = false, disableMouseMoves = true, hasAnyJuceCompHadFocus = false;
+     int numColumns = 0, contentHeight = 0, childYOffset = 0;
+     Component::SafePointer<ItemComponent> currentChild;
+     std::unique_ptr<MenuWindow> activeSubMenu;
+@@ -1456,7 +1456,10 @@
+ {
+ public:
+     MouseSourceState (MenuWindow& w, MouseInputSource s)
+-        : window (w), source (s), lastScrollTime (Time::getMillisecondCounter())
++        // A popup can open under a stationary pointer. The first timer tick
++        // must not move the selection away from the keyboard or screen reader.
++        : window (w), source (s), lastMousePos (s.getScreenPosition().roundToInt()),
++          lastScrollTime (Time::getMillisecondCounter())
+     {
+         startTimerHz (20);
+     }
+@@ -1487,7 +1490,7 @@
+ 
+ private:
+     Point<int> lastMousePos;
+-    double scrollAcceleration = 0;
++    double scrollAcceleration = 1.0;
+     uint32 lastScrollTime = 0, lastMoveTime = 0;
+     bool isDown = false;
+ 
+@@ -1566,16 +1569,19 @@
+     void highlightItemUnderMouse (Point<int> globalMousePos, Point<int> localMousePos, uint32 timeNow)
+     {
+         const auto mouseTimedOut = lastMoveTime != 0 && 350 < (timeNow - lastMoveTime);
+-        const auto mouseHasMoved = 2 < lastMousePos.getDistanceFrom (globalMousePos);
++        // A new click can select a row without moving the pointer. Ignore
++        // the button still held from opening the menu.
++        const auto newPress = ! isDown && source.isDragging() && window.allowMouseUpToTriggerItem();
++        const auto pointerInput = newPress || 2 < lastMousePos.getDistanceFrom (globalMousePos);
+         const auto isMouseOver = window.reallyContains (localMousePos, true);
+ 
+-        if (mouseHasMoved && isMouseOver)
++        if (pointerInput && isMouseOver)
+         {
+             window.disableMouseMoves = false;
+             lastMoveTime = timeNow;
+         }
+ 
+-        if (! mouseHasMoved && ! mouseTimedOut)
++        if (! pointerInput && ! mouseTimedOut)
+             return;
+ 
+         if (window.disableMouseMoves)
+@@ -1656,7 +1662,7 @@
+ 
+     bool scrollIfNecessary (Point<int> localMousePos, const uint32 timeNow)
+     {
+-        if (window.canScroll()
++        if (! window.disableMouseMoves && window.canScroll()
+              && isPositiveAndBelow (localMousePos.x, window.getWidth())
+              && (isPositiveAndBelow (localMousePos.y, window.getHeight()) || source.isDragging()))
+         {

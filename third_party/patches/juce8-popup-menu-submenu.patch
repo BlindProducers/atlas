@@ -1,0 +1,13 @@
+diff --git a/modules/juce_gui_basics/menus/juce_PopupMenu.cpp b/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
+--- a/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
++++ b/modules/juce_gui_basics/menus/juce_PopupMenu.cpp
+@@ -229,7 +229,8 @@
+ 
+         String getTitle() const override
+         {
+-            return itemComponent.item.text;
++            const auto& item = itemComponent.item;
++            return hasActiveSubMenu (item) ? item.text + ", has submenu" : item.text;
+         }
+ 
+         AccessibleState getCurrentState() const override

@@ -68,6 +68,12 @@ Fetched by default, needed to build Atlas:
     already does under Wine. Atlas then makes no Direct3D device at all.
     It changes the vblank dispatcher the idle-vblank patch changed, so it
     is applied after it. `AtlasBench --load` times the editor opening.
+  - `juce8-popup-menu-pointer.patch` keeps a stationary pointer from moving
+    the selection or scrolling when a menu or submenu opens underneath it.
+    JUCE records the pointer position when the menu opens and waits for
+    movement or a new click before letting the pointer take over.
+  - `juce8-popup-menu-submenu.patch` adds “has submenu” to the accessible
+    name of each item that opens a submenu. The visible label stays the same.
   - `juce8-uia-text-reading.patch`: Windows screen readers read a text field
     through UI Automation text ranges. JUCE's `Move` worked out where a range
     should go but left it where it was, and gave a backward move a positive
