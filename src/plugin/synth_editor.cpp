@@ -21709,11 +21709,10 @@ bool SynthEditor::loadWavetableIntoCreator(WavetableCreator& creator, const File
       // migrate and load them through WavetableCreator::updateJson().
       creator.jsonToState(data);
     }
-    // A table file is named after the file, as an audio file is: the name stored
-    // inside is what the table was called when it was exported, often another.
+    // Both import paths already rendered the table. Renaming it after the
+    // file doesn't require publishing the same frames again.
     creator.setName(file.getFileNameWithoutExtension().toStdString());
     creator.setFileLoaded(file.getFullPathName().toStdString());
-    creator.render();
     synth_.markStateChanged(wavetableUndoBlock(&creator));
     return true;
   }

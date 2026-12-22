@@ -287,6 +287,38 @@ namespace {
 }
 
 namespace {
+  // Next wavetable used to render each file twice. With a single cycle the
+  // first frame matches the last, even across consecutive renders.
+  void testSingleCycleSwitches() {
+    vital::Wavetable table(vital::kNumOscillatorWaveFrames);
+    WavetableCreator creator(&table);
+    creator.init();
+    Module module(false);
+    module.settle();  // Let cutoff smoothing finish before comparing kernels.
+    module.filter.setTableWavetable(&table);
+    auto* filter = module.filter.getTableFilter();
+    const auto input = noise(512);
+    auto load = [&](const std::vector<float>& cycle) {
+      creator.initFromAudioFile(cycle.data(), kFrameSize, int(kRate), WavetableCreator::kWavetableSplice,
+                                FileSource::kFreqInterpolate);
+      module.run(input);
+      const auto imported = filter->installedKernel(0);
+      creator.render();
+      module.run(input);
+      expect(filter->installedKernel(0) == imported, "rendering a single cycle again preserves its filter response");
+      return imported;
+    };
+
+    std::vector<float> saw(kFrameSize), square(kFrameSize);
+    for (int i = 0; i < kFrameSize; ++i) {
+      saw[i] = 0.5f - float(i) / kFrameSize;
+      square[i] = i < kFrameSize / 2 ? 0.5f : -0.5f;
+    }
+    const auto original = load(saw);
+    expect(load(square) != original, "switching to a square changes the filter response");
+    expect(load(saw) == original, "returning to the saw restores its original gain");
+  }
+
   // Two-frame table: a square and a saw, as a filter table for Filter 1.
   void loadTestTable(WavetableCreator& creator, const char* name) {
     std::vector<float> audio(2 * 2048);
@@ -414,6 +446,7 @@ int main() {
   testNoteReset();
   testFilterFxModule();
   testModulationAndCrossfade();
+  testSingleCycleSwitches();
   testCpuBudget();
   testPresetsCarryTables();
   testFxBusPresetsCarryTables();

@@ -100,7 +100,7 @@ float WavetableCreator::renderFrame(int position, bool in_order) {
   // frame is copied from its neighbour in the table instead of worked out.
   const size_t time_bytes = sizeof(held_time_);
   const size_t harmonic_bytes = sizeof(held_harmonics_);
-  const bool held = in_order && held_position_ == position - 1 &&
+  const bool held = in_order && position > 0 && held_position_ == position - 1 &&
                     memcmp(held_time_, compute_frame_combine_.time_domain, time_bytes) == 0 &&
                     memcmp(held_harmonics_, compute_frame_combine_.frequency_domain, harmonic_bytes) == 0;
   if (held) {
