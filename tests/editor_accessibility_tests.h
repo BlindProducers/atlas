@@ -2705,7 +2705,22 @@ namespace {
         start->setValue(1000.0, sendNotificationSync);
         expect(std::abs(file->getKeyframe(1)->getStartPosition() - 1000.0) < 1.0, "the start position crops the audio");
       }
-      expect(find(editor, "Flatten wavetable to editable frames") != nullptr, "flattening is an explicit action");
+      const auto original = creator->stateToJson();
+      press(editor, "Flatten wavetable to editable frames");
+      const auto flattened = creator->stateToJson();
+      expect(atlas::wavetable_edit::waveSourceOfLayer(creator, 0) != nullptr, "flatten creates editable frames");
+      editor.keyPressed(KeyPress('z', ModifierKeys::commandModifier, 0));
+      pumpEditorEvents();
+      expect(find(editor, "Replace audio") != nullptr && creator->stateToJson() == original,
+             "undo flatten restores the imported audio and its edited keyframes");
+      auto* restored = dynamic_cast<FileSource*>(creator->getGroup(0)->getComponent(0));
+      expect(restored != nullptr && restored->buffer()->size == static_cast<int>(audio.size()) &&
+             std::equal(audio.begin(), audio.end(), restored->getDataBuffer()),
+             "undo keeps the full recording at its original precision, including the cropped tail");
+      editor.keyPressed(KeyPress('z', ModifierKeys::commandModifier | ModifierKeys::shiftModifier, 0));
+      pumpEditorEvents();
+      expect(find(editor, "Set harmonic") != nullptr && creator->stateToJson() == flattened,
+             "redo flatten restores the editable frames");
       editor.removeFromDesktop();
     }
   }

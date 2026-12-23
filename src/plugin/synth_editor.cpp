@@ -22692,8 +22692,7 @@ int SynthEditor::addAccessibleWavetableEditorControls(int oscillator, Component&
                 [this, oscillator] { chooseWavetableLayerAudio(oscillator); });
     }
     addButton("Flatten wavetable to editable frames",
-              "Replace every layer, modifier and imported audio with the rendered table as wave source frames, so "
-              "each frame can be edited harmonic by harmonic. This cannot be undone",
+              "Replace all layers and modifiers with editable frames",
               [this, oscillator] { flattenWavetableToFrames(oscillator); });
   }
   endGroup();
@@ -23634,10 +23633,10 @@ void SynthEditor::removeWavetableLinePoint(int oscillator, int componentIndex, c
 }
 
 void SynthEditor::flattenWavetableToFrames(int oscillator) {
-  auto* creator = isPositiveAndBelow(oscillator, vital::kNumOscillators) ? synth_.getWavetableCreator(oscillator) : nullptr;
-  auto* source = atlas::wavetable_edit::flattenToWaveSource(creator);
+  auto* source = synth_.undoHistory().flattenWavetable(oscillator);
   if (source == nullptr)
     return;
+
   auto& state = wavetable_keyboard_state_[oscillator];
   state.layer = 0;
   state.frame = 0;

@@ -8,6 +8,7 @@
 #include "synth_plugin.h"
 #include "tuning.h"
 #include "wavetable_creator.h"
+#include "wavetable_edit_model.h"
 
 #include <algorithm>
 #include <cctype>
@@ -281,6 +282,44 @@ void UndoHistory::describeNextStep(const String& description, const String& merg
   // Recorded at the end of this message even if the action changes nothing,
   // so the name never passes to a later step.
   markPending();
+}
+
+WaveSource* UndoHistory::flattenWavetable(int oscillator) {
+  if (!onMessageThread() || applying_ || !isPositiveAndBelow(oscillator, vital::kNumOscillators))
+    return nullptr;
+  auto* creator = synth_.getWavetableCreator(oscillator);
+  if (creator == nullptr)
+    return nullptr;
+
+  commitPendingEdits();
+  ensureBaseline();
+  const std::string key = "settings/wavetables/" + std::to_string(oscillator);
+  auto& baseline = baseline_blocks_[key];
+  if (baseline == nullptr)
+    baseline = textOf(creator->stateToJson());
+  Step step;
+  step.flatten = std::make_unique<FlattenChange>();
+  step.flatten->oscillator = oscillator;
+  // Presets store only the used part of an audio layer, at 16-bit precision.
+  for (int i = 0; i < creator->numGroups(); ++i) {
+    auto* group = creator->getGroup(i);
+    if (group->numComponents() == 0)
+      continue;
+    if (auto* file = dynamic_cast<FileSource*>(group->getComponent(0))) {
+      if (const auto* data = file->getDataBuffer())
+        step.flatten->layer_audio[i].assign(data, data + file->buffer()->size);
+    }
+  }
+
+  auto* source = atlas::wavetable_edit::flattenToWaveSource(creator);
+  if (source == nullptr)
+    return nullptr;
+  step.blocks.push_back({ key, baseline, textOf(creator->stateToJson()) });
+  baseline = step.blocks.front().after;
+  step.description = "flatten Oscillator " + String(oscillator + 1) + " wavetable";
+  pushStep(std::move(step));
+  synth_.notifyHostStateChanged();
+  return source;
 }
 
 void UndoHistory::recordFileChange(const File& file, const String& description, std::optional<MemoryBlock> before,
@@ -674,6 +713,9 @@ void UndoHistory::mergeInto(Step& top, Step step) {
 
 size_t UndoHistory::stepBytes(const Step& step) {
   size_t bytes = sizeof(Step) + step.controls.size() * sizeof(ControlChange);
+  if (step.flatten)
+    for (const auto& layer : step.flatten->layer_audio)
+      bytes += layer.second.size() * sizeof(float);
   for (const auto& name : step.touched)
     bytes += name.size();
   for (const auto& block : step.blocks) {
@@ -906,6 +948,27 @@ UndoHistory::Outcome UndoHistory::apply(const Step& step, bool undoing) {
   Outcome outcome;
   outcome.description = describe(step);
   const ScopedValueSetter<bool> applying(applying_, true);
+
+  if (step.flatten) {
+    const auto& block = step.blocks.front();
+    const auto& state = undoing ? block.before : block.after;
+    const int oscillator = step.flatten->oscillator;
+    auto* creator = synth_.getWavetableCreator(oscillator);
+    creator->jsonToState(json::parse(*state), false);
+    if (undoing) {
+      for (const auto& [layer, samples] : step.flatten->layer_audio) {
+        auto* file = dynamic_cast<FileSource*>(creator->getGroup(layer)->getComponent(0));
+        if (file != nullptr && !samples.empty())
+          file->loadBuffer(samples.data(), static_cast<int>(samples.size()), file->buffer()->sample_rate);
+      }
+    }
+    synth_.renderWavetable(oscillator);
+    baseline_blocks_[block.key] = state;
+    synth_.notifyHostStateChanged();
+    outcome.reloaded = true;
+    outcome.applied = true;
+    return outcome;
+  }
 
   if (step.file != nullptr) {
     if (!applyFile(*step.file, undoing, outcome.failure))

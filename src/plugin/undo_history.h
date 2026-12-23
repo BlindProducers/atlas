@@ -14,6 +14,7 @@
 #include <vector>
 
 class SynthPlugin;
+class WaveSource;
 
 namespace vital {
   class Value;
@@ -95,6 +96,8 @@ class UndoHistory : private AsyncUpdater, private Timer {
     // the same non-empty `mergeKey` in a row make one step that goes back to
     // where the first began (presets autoloaded while browsing).
     void describeNextStep(const String& description, const String& mergeKey = {});
+    // Keep the entire imported recording, including samples outside the current keyframes.
+    WaveSource* flattenWavetable(int oscillator);
     // The user's action wrote or removed `file` (Save patch as default, the
     // Default patch group's Browse and Reset): its bytes before and after,
     // none where it did not exist.
@@ -151,6 +154,11 @@ class UndoHistory : private AsyncUpdater, private Timer {
       std::optional<MemoryBlock> after;
     };
 
+    struct FlattenChange {
+      int oscillator;
+      std::map<int, std::vector<float>> layer_audio;
+    };
+
     struct Step {
       String description;
       String merge_key;
@@ -158,6 +166,7 @@ class UndoHistory : private AsyncUpdater, private Timer {
       std::vector<ControlChange> controls;
       std::vector<BlockChange> blocks;
       std::shared_ptr<const FileChange> file;
+      std::unique_ptr<FlattenChange> flatten;
       double time_ms = 0.0;
       size_t bytes = 0;
     };
