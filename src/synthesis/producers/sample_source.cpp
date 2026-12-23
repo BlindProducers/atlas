@@ -666,6 +666,16 @@ namespace vital {
     constexpr mono_float kSliceDecayRangeLog2 = 6.643856f;   // log2(100), 40 dB
   }
 
+  int SampleSource::whiteKeySliceIndex(int note, int root) {
+    // Zero-based white key within the octave. A black root starts on the next white key.
+    static constexpr int degree[] = { 0, -1, 1, -1, 2, 3, -1, 4, -1, 5, -1, 6 };
+    if (root < 0 || note < root || note > 127 || degree[note % 12] < 0)
+      return -1;
+    if (degree[root % 12] < 0)
+      ++root;
+    return 7 * (note / 12 - root / 12) + degree[note % 12] - degree[root % 12];
+  }
+
   SampleSource::SampleSource() : SampleSource(nullptr) { }
 
   SampleSource::SampleSource(std::shared_ptr<Sample> sample) :
@@ -793,8 +803,7 @@ namespace vital {
     poly_float input_pan = utils::clamp(input(kPan)->at(0), -1.0f, 1.0f);
     pan_amplitude_ = futils::panAmplitude(input_pan);
 
-    // In Slicer mode a key picks a slice, not a pitch: slice 1 on the root
-    // key and one more per semitone up, each at the file's own pitch.
+    // In Slicer mode the key selects a slice and leaves its pitch unchanged.
     const bool slicer = utils::iclamp(static_cast<int>(input(kMode)->at(0)[0] + 0.5f), 0, kNumModes - 1) == kSlicer;
     poly_float input_midi = 0.0f;
     if (!slicer && input(kKeytrack)->at(0)[0])
@@ -817,14 +826,19 @@ namespace vital {
     if (slicer) {
       // A note picks its slice, and the slice's own pitch, as it starts.
       const poly_float chosen = utils::round(input(kMidi)->at(0) - input(kRootKey)->at(0));
-      slice_index_ = utils::maskLoad(slice_index_, chosen, latch_mask);
+      const bool white_keys = input(kSliceWhiteKeys)->at(0)[0] != 0.0f;
       const Sample::Slices* slices = sample_->activeSlices();
       const int count = slices != nullptr ? slices->count : 0;
       poly_float reversed = utils::toFloat(poly_int(slice_reverse_mask_ & 1u));
       for (int lane = 0; lane < poly_float::kSize; ++lane) {
         if (!latch_mask[lane])
           continue;
-        const int index = static_cast<int>(slice_index_[lane]);
+        int index = static_cast<int>(chosen[lane]);
+        if (white_keys) {
+          const int root = static_cast<int>(input(kRootKey)->at(0)[lane]);
+          index = whiteKeySliceIndex(root + index, root);
+        }
+        slice_index_.set(lane, index);
         const bool valid = index >= 0 && index < count;
         slice_pitch_.set(lane, valid ? slices->pitches[index] : 0.0f);
         slice_gain_.set(lane, valid ? slices->gains[index] : 1.0f);

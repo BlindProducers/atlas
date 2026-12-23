@@ -260,6 +260,7 @@ namespace vital {
         kStretchLength,
         kFormants,
         kMode,
+        kSliceWhiteKeys,
         kSliceLoop,
         kPlayThrough,
         kSliceStretchMode,
@@ -286,7 +287,7 @@ namespace vital {
         kNumStretchModes
       };
       // Mode: Classic plays the file between Start and End; Slicer plays the
-      // slice a key picks, slice 1 on the root key and one per semitone up.
+      // slice a key picks, starting at the first mapped key at or above the root.
       enum Mode {
         kClassic,
         kSlicer,
@@ -296,6 +297,8 @@ namespace vital {
       // slice's length (Off, 2, 3, 4, 6, 8, 12, 16).
       static constexpr int kNumStutterChoices = 8;
       static constexpr int kVoicesPerProcessor = poly_float::kSize / 2;
+
+      static int whiteKeySliceIndex(int note, int root);
 
       SampleSource();
       explicit SampleSource(std::shared_ptr<Sample> sample);

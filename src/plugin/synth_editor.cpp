@@ -2613,7 +2613,7 @@ namespace {
     }
     if (id.startsWith("sample_")) {
       const String suffix = id.fromFirstOccurrenceOf("sample_", false, false);
-      static const std::array<const char*, 46> sample_order = {{
+      static const std::array<const char*, 47> sample_order = {{
         "on",
         "solo",
         "destination",
@@ -2631,6 +2631,7 @@ namespace {
         "slice_by",
         "slice_divisions",
         "slice_sensitivity",
+        "slice_white_keys",
         "playback_mode",
         "stretch_mode",
         "slice_stretch_mode",
@@ -4054,6 +4055,8 @@ namespace {
       if (suffix == "slice_decay") return "Fade each slice out as it plays. Higher is shorter; 100% leaves a short hit.";
       if (suffix == "slice_sensitivity") return "Set how small a rise in level counts as a transient. Higher finds more slices.";
       if (suffix == "play_through") return "Play on from the slice to the end of the file.";
+      if (suffix == "slice_white_keys")
+        return "Play consecutive slices on white keys only, starting at the root or the next white key above it. Black keys play no slice.";
       if (suffix == "slice_loop") return "Repeat the slice while the note is held.";
       if (suffix == "slice_stretch_mode")
         return "Off plays the slice faster for a higher pitch. Tempo stretches it to the host tempo and Fixed keeps its length; both change the pitch without the length.";
@@ -24252,7 +24255,14 @@ void SynthEditor::auditionSlice(int oscillator, int slice, int start, int end) {
   vital::Sample* sample = synth_.getSample(oscillator);
   if (state == nullptr || sample == nullptr)
     return;
-  const int note = jlimit(0, 127, roundToInt(sourceSlotValue(oscillator, "sample_root_key")) + slice);
+  const int root = roundToInt(sourceSlotValue(oscillator, "sample_root_key"));
+  int note = root + slice;
+  if (sourceSlotValue(oscillator, "sample_slice_white_keys") != 0.0f) {
+    while (note <= 127 && vital::SampleSource::whiteKeySliceIndex(note, root) != slice)
+      ++note;
+  }
+  if (note > 127)
+    return;
   // Held for the slice's length in the file, at least a tenth of a second.
   const int milliseconds = jlimit(100, 4000, roundToInt((end - start) * 1000.0 / jmax(1, sample->sampleRate())));
   state->noteOn(1, note, 0.8f);

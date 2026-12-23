@@ -45,6 +45,7 @@ namespace vital {
     stretch_mode_ = createBaseControl(prefix_ + "stretch_mode");
     Value* formants = createBaseControl(prefix_ + "formants");
     mode_ = createBaseControl(prefix_ + "mode");
+    Value* slice_white_keys = createBaseControl(prefix_ + "slice_white_keys");
     Value* slice_loop = createBaseControl(prefix_ + "slice_loop");
     Value* play_through = createBaseControl(prefix_ + "play_through");
     slice_stretch_mode_ = createBaseControl(prefix_ + "slice_stretch_mode");
@@ -95,6 +96,7 @@ namespace vital {
     sampler_->plug(stretch_length, SampleSource::kStretchLength);
     sampler_->plug(formants, SampleSource::kFormants);
     sampler_->plug(mode_, SampleSource::kMode);
+    sampler_->plug(slice_white_keys, SampleSource::kSliceWhiteKeys);
     sampler_->plug(slice_loop, SampleSource::kSliceLoop);
     sampler_->plug(play_through, SampleSource::kPlayThrough);
     sampler_->plug(slice_stretch_mode_, SampleSource::kSliceStretchMode);

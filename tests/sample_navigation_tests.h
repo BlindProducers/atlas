@@ -232,10 +232,11 @@ namespace sample_navigation {
     check(findSlider(editor, "5 Sample Loop Start") != nullptr && findSlider(editor, "5 Sample Playback Mode") != nullptr,
           "Classic shows its Start, End, loop and playback rows");
     check(find(editor, "Slices editor") == nullptr && findSlider(editor, "5 Sample Number of Slices") == nullptr &&
-          findSlider(editor, "5 Sample Stutter") == nullptr,
+          find(editor, "5 Sample White Keys Only") == nullptr && findSlider(editor, "5 Sample Stutter") == nullptr,
           "Classic shows no Slicer rows");
 
     plugin.parameterChanged("osc_5_sample_mode", 1.0f);
+    plugin.parameterChanged("osc_5_sample_slice_white_keys", 1.0f);
     SynthEditor slicer_editor(plugin);
     // The message loop is not running here: each edit is committed by hand, as it would be between keys.
     auto& history = plugin.undoHistory();
@@ -249,6 +250,7 @@ namespace sample_navigation {
           findSlider(slicer_editor, "5 Sample Keytrack") == nullptr &&
           find(slicer_editor, "5 Sample Random Phase") == nullptr,
           "Slicer hides the Start, End, loop, playback, Keytrack and Random Phase rows");
+    check(find(slicer_editor, "5 Sample White Keys Only") != nullptr, "Slicer offers White Keys Only");
     check(findSlider(slicer_editor, "5 Sample Number of Slices") != nullptr &&
           findSlider(slicer_editor, "5 Sample Sensitivity") == nullptr,
           "Slice by Grid shows Number of Slices and not Sensitivity");
@@ -264,6 +266,8 @@ namespace sample_navigation {
             "the editor reads the slice's start, end and length: " + slices->statusText().toStdString());
       slices->handleShortcut(KeyPress(KeyPress::downKey));
       check(slices->statusText().startsWith("Slice 2 of 16"), "Down moves to the next slice");
+      slices->handleShortcut(KeyPress(KeyPress::spaceKey));
+      check(plugin.getKeyboardState()->isNoteOn(1, 62), "Space previews slice 2 on D when White Keys Only is on");
       slices->handleShortcut(KeyPress(KeyPress::rightKey));
       history.commitPendingEdits();
       check(source(plugin, 0)->slices()[1] == 3000 + 480, "Right moves the slice's start by 10 ms");
