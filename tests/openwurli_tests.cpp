@@ -10,6 +10,7 @@
 #include "editor_navigation.h"
 #include "parameter_slider.h"
 #include "sound_engine.h"
+#include "dc_filter.h"
 #include "source_types.h"
 #include "source_slot_module.h"
 #include "openwurli_amp_module.h"
@@ -424,8 +425,7 @@ namespace {
                                                    { "pickup_low_cut", 0.0f } });
     expect(plain == defaults, "the defaults are OpenWurli's calibration");
 
-    // Bark: a deeper swing into the pickup raises the upper harmonics, and the level with them
-    // (OpenWurli levels the keyboard against middle C at the same swing).
+    // Bark scales the physical displacement before the nonlinear pickup.
     const auto soft_bark = renderVoiced(45, 0.8f, { { "bark", 0.0f } });
     const auto hard_bark = renderVoiced(45, 0.8f, { { "bark", 1.0f } });
     const double ratios[] = { harmonicRatio(soft_bark, 45), harmonicRatio(plain, 45), harmonicRatio(hard_bark, 45) };
@@ -472,7 +472,7 @@ namespace {
     const auto c6 = renderVoiced(84, 1.0f, {}, kRate / 2);
     const auto c6_raw = renderVoiced(84, 1.0f, { { "register_balance", 0.0f } }, kRate / 2);
     close(db(rms(c6, kRate / 10, kRate / 2) / rms(c6_raw, kRate / 10, kRate / 2)), 3.6,
-          "register balance applies OpenWurli's trim", 0.05);
+          "register balance preserves the legacy level difference", 0.05);
     expect(renderVoiced(60, 1.0f, { { "register_balance", 0.0f } }, kRate / 4) == renderVoiced(60, 1.0f, {}, kRate / 4),
            "middle C has no register trim");
 
@@ -731,6 +731,24 @@ namespace {
     expect(result.residual < 1.0e-6, std::string(what) + " matches OpenWurli sample for sample");
   }
 
+  std::vector<float> referencePickup(const std::string& reference, const std::string& directory,
+                                     int rate, int note, float velocity) {
+    const std::string output = directory + "/voice_" + std::to_string(rate) + "_" + std::to_string(note) + ".f64";
+    char velocity_text[32];
+    std::snprintf(velocity_text, sizeof(velocity_text), "%.17g", velocity);
+    const std::string command = "\"" + reference + "\" voice --note " + std::to_string(note) + " --velocity " +
+                                velocity_text + " --seconds 2 --rate " + std::to_string(rate) + " --out \"" + output + "\"";
+    expect(std::system(command.c_str()) == 0, "the reference renders");
+    std::ifstream stream(output, std::ios::binary);
+    std::vector<double> volts(static_cast<size_t>(2 * rate));
+    stream.read(reinterpret_cast<char*>(volts.data()), static_cast<std::streamsize>(volts.size() * sizeof(double)));
+    expect(stream.good(), "the reference wrote every sample");
+    std::vector<float> expected(volts.size());
+    for (size_t i = 0; i < volts.size(); ++i)
+      expected[i] = static_cast<float>(volts[i] * vital::OpenWurliSource::kPickupToOutput * 0.5);
+    return expected;
+  }
+
   // The oscillator alone at its defaults against OpenWurli's Voice: the pickup
   // voltage times 100, times 0.5 for the default level.
   int oscillatorReference(const std::string& reference) {
@@ -738,22 +756,7 @@ namespace {
     for (int rate : { 44100, 48000, 96000 }) {
       for (int note : { 40, 60, 76 }) {
         const float velocity = 100.0f / 127.0f;
-        const std::string output = directory + "/voice_" + std::to_string(rate) + "_" + std::to_string(note) + ".f64";
-        char velocity_text[32];
-        std::snprintf(velocity_text, sizeof(velocity_text), "%.9g", velocity);
-        const uint32_t seed = static_cast<uint32_t>(note) * 2654435761u + 1u;
-        const std::string command = "\"" + reference + "\" voice --note " + std::to_string(note) + " --velocity " +
-                                    velocity_text + " --seconds 2 --rate " + std::to_string(rate) + " --seed " +
-                                    std::to_string(seed) + " --out \"" + output + "\"";
-        expect(std::system(command.c_str()) == 0, "the reference renders");
-        std::ifstream stream(output, std::ios::binary);
-        std::vector<double> volts(static_cast<size_t>(2 * rate));
-        stream.read(reinterpret_cast<char*>(volts.data()), static_cast<std::streamsize>(volts.size() * sizeof(double)));
-        expect(stream.good(), "the reference wrote every sample");
-        std::vector<float> expected(volts.size());
-        for (size_t i = 0; i < volts.size(); ++i)
-          expected[i] = static_cast<float>(volts[i] * vital::OpenWurliSource::kPickupToOutput * 0.5);
-
+        const auto expected = referencePickup(reference, directory, rate, note, velocity);
         SynthPlugin plugin;
         preparePlayback(plugin, rate);
         setControl(plugin, "volume", 6400.0f);
@@ -768,7 +771,7 @@ namespace {
 
   // Atlas end to end, an OpenWurli oscillator at its defaults into the amp at
   // its defaults, against WurliEngine rendering the same note (with the
-  // plugin's +14 dB): one reed, one preamp, the same hammer noise seed.
+  // plugin's +12 dB): one reed, one preamp, the same hammer strike.
   int engineReference(const std::string& reference) {
     const std::string directory = scratchDirectory();
     for (int rate : { 44100, 48000, 96000 }) {
@@ -785,8 +788,17 @@ namespace {
         std::vector<float> expected(static_cast<size_t>(2 * rate));
         stream.read(reinterpret_cast<char*>(expected.data()), static_cast<std::streamsize>(expected.size() * sizeof(float)));
         expect(stream.good(), "the reference wrote every sample");
-        for (float& sample : expected)
-          sample = static_cast<float>(sample * vital::OpenWurliAmpModule::kOutputGain);
+        // ReorderableEffectChain removes only the DC added by an amp slot.
+        // Model the same 5 Hz low-pass on the wet minus dry reference signal.
+        const auto dry = referencePickup(reference, directory, rate, note, velocity);
+        // The effect chain builds with fast math and folds 1 - (1 - x) to x.
+        const float coefficient = 2.0f * vital::kPi * vital::DcBlocker::kCutoff / rate;
+        float added = 0.0f;
+        for (size_t i = 0; i < expected.size(); ++i) {
+          const float wet = static_cast<float>(expected[i] * std::pow(10.0, 12.0 / 20.0));
+          added += (wet - dry[i] - added) * coefficient;
+          expected[i] = wet - added;
+        }
 
         SynthPlugin plugin;
         preparePlayback(plugin, rate);

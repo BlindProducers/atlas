@@ -11,8 +11,10 @@
 #pragma once
 
 #include "wurli_voice.h"
+#include "wurli_strike_cache.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -21,6 +23,7 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace openwurli_tests {
@@ -29,7 +32,6 @@ namespace voice_tests {
     int note;
     double velocity;
     double rate;
-    uint32_t seed;
     double seconds;
     double off;     // note-off time in seconds; negative = no note-off
     bool mlp;
@@ -84,7 +86,7 @@ namespace voice_tests {
     std::vector<double> out(total, 0.0);
 
     openwurli::Voice voice;
-    voice.noteOn(c.note, c.velocity, c.rate, c.seed, c.mlp, c.settings);
+    voice.noteOn(c.note, c.velocity, c.rate, c.mlp, c.settings);
     size_t start = 0;
     while (start < total) {
       size_t end = std::min(start + static_cast<size_t>(chunk), total);
@@ -120,7 +122,7 @@ namespace voice_tests {
   inline bool renderVoiceReference(const std::string& binary, const VoiceCase& c, const std::string& path) {
     std::string command = shellQuote(binary) + " voice --note " + std::to_string(c.note) + " --velocity " +
                           formatDouble(c.velocity) + " --seconds " + formatDouble(c.seconds) + " --rate " +
-                          formatDouble(c.rate) + " --seed " + std::to_string(c.seed) + " --chunk 256";
+                          formatDouble(c.rate) + " --chunk 256";
     if (c.off >= 0.0)
       command += " --off " + formatDouble(c.off);
     if (c.mlp)
@@ -153,50 +155,45 @@ namespace voice_tests {
     int index = 0;
     for (int note : notes) {
       for (double velocity : velocities) {
-        cases.push_back({ note, velocity, 48000.0, static_cast<uint32_t>(1000 + index), 2.0, 1.0, index % 2 == 1 });
+        cases.push_back({ note, velocity, 48000.0, 2.0, 1.0, index % 2 == 1 });
         ++index;
       }
     }
     // Sample rates, with and without the MLP.
     for (int note : { 33, 60, 84, 92, 96 }) {
       for (double rate : { 44100.0, 96000.0 }) {
-        cases.push_back({ note, 0.8, rate, 12345u, 2.0, 0.75, false });
-        cases.push_back({ note, 0.8, rate, 12345u, 2.0, 0.75, true });
+        cases.push_back({ note, 0.8, rate, 2.0, 0.75, false });
+        cases.push_back({ note, 0.8, rate, 2.0, 0.75, true });
       }
     }
-    // Noise seeds.
-    for (uint32_t seed : { 0u, 1u, 12345u, 2654435761u, 0xffffffffu }) {
-      cases.push_back({ 60, 1.0, 48000.0, seed, 2.0, 1.0, false });
-      cases.push_back({ 84, 0.63, 44100.0, seed, 2.0, 1.0, true });
-    }
-    // Note-off timing: at once, inside the onset ramp and the noise burst, never, near the end;
+    // Check the complete keyboard during hammer contact, including second touches.
+    for (int note = 33; note <= 96; ++note)
+      cases.push_back({ note, 100.0 / 127.0, 48000.0, 0.05, 0.001, false });
+    // Note-off at once, during contact, never or near the end,
     // and longer renders through the renormalisation of many 1024-sample periods.
-    cases.push_back({ 60, 0.8, 48000.0, 7u, 2.0, 0.0, false });
-    cases.push_back({ 45, 0.8, 48000.0, 7u, 2.0, 0.0005, true });
-    cases.push_back({ 72, 0.3, 44100.0, 7u, 3.0, -1.0, false });
-    cases.push_back({ 36, 1.0, 96000.0, 7u, 3.0, 2.9, true });
-    cases.push_back({ 53, 0.63, 44100.0, 7u, 3.0, 0.2, false });
-    cases.push_back({ 96, 1.0, 44100.0, 7u, 3.0, 0.1, true });
-    // Velocity 0 (silent reed and noise) and a full-range velocity at the keyboard ends.
-    cases.push_back({ 60, 0.0, 48000.0, 9u, 1.0, 0.5, false });
-    cases.push_back({ 33, 1.0, 44100.0, 9u, 3.0, 2.0, true });
-    // Voicing (CalibrationConfig): swing scales within the tables' reach (Atlas holds larger
-    // swings at the reach; the Rust does not), air drag off and at its band corners, the
-    // voicing slope, the register trim off, and the C-2 fork, each across the keyboard.
-    int setting_index = 0;
+    cases.push_back({ 60, 0.8, 48000.0, 2.0, 0.0, false });
+    cases.push_back({ 45, 0.8, 48000.0, 2.0, 0.0005, true });
+    cases.push_back({ 72, 0.3, 44100.0, 3.0, -1.0, false });
+    cases.push_back({ 36, 1.0, 96000.0, 3.0, 2.9, true });
+    cases.push_back({ 53, 0.63, 44100.0, 3.0, 0.2, false });
+    cases.push_back({ 96, 1.0, 44100.0, 3.0, 0.1, true });
+    // Velocity 0 (minimum hammer speed) and a full-range velocity at the keyboard ends.
+    cases.push_back({ 60, 0.0, 48000.0, 1.0, 0.5, false });
+    cases.push_back({ 33, 1.0, 44100.0, 3.0, 2.0, true });
+    // Air drag, swing, the Atlas gain offsets and the C-2 fork across the keyboard.
     for (int note : { 33, 48, 53, 60, 72, 88, 96 }) {
       for (int variant = 0; variant < 8; ++variant) {
         VoiceCase c { note, variant % 2 == 0 ? 1.0 : 0.55, variant < 4 ? 48000.0 : 44100.0,
-                      static_cast<uint32_t>(500 + setting_index++), 2.0, 1.2, variant == 5 };
+                      2.0, 1.2, variant == 5 };
         switch (variant) {
           case 0: c.settings.swing_scale = 0.5; break;
-          case 1: c.settings.swing_scale = 1.6; break;
+          case 1: c.settings.swing_scale = 2.0; break;
           case 2: c.settings.air_drag_scale = 0.0; break;
-          case 3: c.settings.air_drag_scale = 2.236; c.settings.swing_scale = 1.3; break;
+          case 3: c.settings.air_drag_scale = 2.236; c.settings.swing_scale = 0.5; break;
           case 4: c.settings.voicing_slope = 0.12; break;
           case 5: c.settings.voicing_slope = -0.2; c.settings.register_trim = false; break;
           case 6: c.settings.c2_to_emitter = true; break;
-          default: c.settings.c2_to_emitter = true; c.settings.swing_scale = 0.75; c.settings.air_drag_scale = 0.447;
+          default: c.settings.c2_to_emitter = true; c.settings.swing_scale = 0.5; c.settings.air_drag_scale = 0.447;
                    c.settings.register_trim = false; break;
         }
         cases.push_back(c);
@@ -235,9 +232,18 @@ namespace voice_tests {
     double first = -1.0;
     double last = -1.0;
     int crossings = 0;
-    for (size_t i = std::max<size_t>(begin, 1); i < end; ++i) {
-      if (samples[i - 1] < 0.0 && samples[i] >= 0.0) {
-        const double fraction = -samples[i - 1] / (samples[i] - samples[i - 1]);
+    // These pitch tests use C4 and C#4. Average over about half a cycle
+    // to suppress the strong second harmonic's extra zero crossings.
+    const size_t width = static_cast<size_t>(rate / 540.0);
+    double current = 0.0;
+    for (size_t i = begin; i < end; ++i) {
+      const double previous = current;
+      current += samples[i];
+      if (i < begin + width)
+        continue;
+      current -= samples[i - width];
+      if (previous < 0.0 && current >= 0.0) {
+        const double fraction = -previous / (current - previous);
         const double time = (static_cast<double>(i - 1) + fraction) / rate;
         if (first < 0.0)
           first = time;
@@ -271,7 +277,7 @@ namespace voice_tests {
     int index = 0;
     for (const VoiceCase& c : cases) {
       const std::string label = "voice note " + std::to_string(c.note) + " vel " + formatShort(c.velocity) +
-                                " rate " + formatShort(c.rate) + " seed " + std::to_string(c.seed) + " " +
+                                " rate " + formatShort(c.rate) + " " +
                                 formatShort(c.seconds) + " s" +
                                 (c.off >= 0.0 ? " off " + formatShort(c.off) + " s" : std::string(" no off")) +
                                 (c.mlp ? " mlp" : "") + settingsLabel(c.settings);
@@ -315,12 +321,6 @@ namespace voice_tests {
       if (identical && peak > 0.0) {
         std::printf("ok   %s: bit-identical at chunks 1/37/256/4096, peak %.4g V\n", label.c_str(), peak);
       }
-      else if (identical) {
-        // Only velocity 0 renders silence.
-        const bool expected = c.velocity == 0.0;
-        std::printf("%s %s: bit-identical silence\n", expected ? "ok  " : "FAIL", label.c_str());
-        failures += expected ? 0 : 1;
-      }
       else {
         std::printf("FAIL %s: max |diff| %.3g V (chunk %d), peak %.4g V %s\n", label.c_str(), max_diff, worst_chunk,
                     peak, problem.c_str());
@@ -336,6 +336,25 @@ namespace voice_tests {
     const double rate = 48000.0;
 
     {
+      const auto cache = openwurli::StrikeCache::acquire();
+      cache->request(48000);
+      constexpr int midi = openwurli::kMidiHi;
+      constexpr float velocity = 100.0f / 127.0f;
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      while (!cache->find(48000, midi, velocity) && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      failures += voiceSelfCheck(cache->find(48000, midi, velocity) && !cache->find(44100, midi, velocity) &&
+                                 !cache->find(48000, midi, 0.788), "strike cache requires exact rate and velocity");
+      openwurli::Voice live, cached;
+      openwurli::VoiceSettings settings;
+      settings.swing_scale = 1.3;
+      live.noteOn(midi, velocity, rate, true, settings);
+      cached.noteOn(midi, velocity, rate, true, settings, cache.get());
+      failures += voiceSelfCheck(bitIdentical(renderVoice(live, 0.5, rate, 256), renderVoice(cached, 0.5, rate, 1)),
+                                 "cached hammer and free reed match live integration");
+    }
+
+    {
       openwurli::Voice voice;
       std::vector<double> out(64, 1.0);
       voice.render(out.data(), 64);
@@ -347,8 +366,8 @@ namespace voice_tests {
       // setPitchRatio(1.0) must leave the output bit-identical.
       openwurli::Voice plain;
       openwurli::Voice unity;
-      plain.noteOn(64, 0.7, rate, 99u, mlp);
-      unity.noteOn(64, 0.7, rate, 99u, mlp);
+      plain.noteOn(64, 0.7, rate, mlp);
+      unity.noteOn(64, 0.7, rate, mlp);
       std::vector<double> a(static_cast<size_t>(rate)), b(static_cast<size_t>(rate));
       for (size_t start = 0; start < a.size(); start += 512) {
         const int length = static_cast<int>(std::min<size_t>(512, a.size() - start));
@@ -368,8 +387,8 @@ namespace voice_tests {
       // Returning to 1 restores the struck rotation exactly (no drift in the coefficients).
       openwurli::Voice plain;
       openwurli::Voice returned;
-      plain.noteOn(77, 0.9, rate, 4u, true);
-      returned.noteOn(77, 0.9, rate, 4u, true);
+      plain.noteOn(77, 0.9, rate, true);
+      returned.noteOn(77, 0.9, rate, true);
       returned.setPitchRatio(1.5);
       returned.setPitchRatio(0.75);
       returned.setPitchRatio(1.0);
@@ -382,8 +401,8 @@ namespace voice_tests {
       const double semitone = std::exp2(1.0 / 12.0);
       openwurli::Voice straight;
       openwurli::Voice bent;
-      straight.noteOn(60, 0.5, rate, 5u, false);
-      bent.noteOn(60, 0.5, rate, 5u, false);
+      straight.noteOn(60, 0.5, rate, false);
+      bent.noteOn(60, 0.5, rate, false);
       bent.setPitchRatio(semitone);
       const std::vector<double> a = renderVoice(straight, 1.2, rate, 256);
       const std::vector<double> b = renderVoice(bent, 1.2, rate, 256);
@@ -400,7 +419,7 @@ namespace voice_tests {
     {
       // A damped mid note goes silent within a few seconds of the note-off.
       openwurli::Voice voice;
-      voice.noteOn(60, 0.8, rate, 3u, false);
+      voice.noteOn(60, 0.8, rate, false);
       std::vector<double> buffer(256);
       for (int i = 0; i < 94; ++i)
         voice.render(buffer.data(), 256);
@@ -419,7 +438,7 @@ namespace voice_tests {
     {
       // A copy carries on exactly as the original.
       openwurli::Voice original;
-      original.noteOn(52, 0.9, rate, 11u, true);
+      original.noteOn(52, 0.9, rate, true);
       renderVoice(original, 0.3, rate, 256);
       openwurli::Voice copy = original;
       original.noteOff();
@@ -432,7 +451,7 @@ namespace voice_tests {
     {
       // clear() makes the voice inactive and silent.
       openwurli::Voice voice;
-      voice.noteOn(60, 0.8, rate, 1u, false);
+      voice.noteOn(60, 0.8, rate, false);
       renderVoice(voice, 0.1, rate, 256);
       const bool was_active = voice.active();
       voice.clear();
@@ -446,10 +465,10 @@ namespace voice_tests {
     {
       // Notes outside the keyboard play its end keys.
       openwurli::Voice low, lowest, high, highest;
-      low.noteOn(10, 0.8, rate, 2u, false);
-      lowest.noteOn(openwurli::kMidiLo, 0.8, rate, 2u, false);
-      high.noteOn(127, 0.8, rate, 2u, true);
-      highest.noteOn(openwurli::kMidiHi, 0.8, rate, 2u, true);
+      low.noteOn(10, 0.8, rate, false);
+      lowest.noteOn(openwurli::kMidiLo, 0.8, rate, false);
+      high.noteOn(127, 0.8, rate, true);
+      highest.noteOn(openwurli::kMidiHi, 0.8, rate, true);
       const bool passed = bitIdentical(renderVoice(low, 0.2, rate, 256), renderVoice(lowest, 0.2, rate, 256)) &&
                           bitIdentical(renderVoice(high, 0.2, rate, 256), renderVoice(highest, 0.2, rate, 256));
       failures += voiceSelfCheck(passed, "notes outside 33-96 clamp to the keyboard");
@@ -461,9 +480,9 @@ namespace voice_tests {
       openwurli::VoiceSettings vintage;
       vintage.detune_scale = 1.0 + 11.0 / 3.0;
       openwurli::Voice plain, fresh, worn;
-      plain.noteOn(61, 0.8, rate, 6u, false);
-      fresh.noteOn(61, 0.8, rate, 6u, false, openwurli::VoiceSettings());
-      worn.noteOn(61, 0.8, rate, 6u, false, vintage);
+      plain.noteOn(61, 0.8, rate, false);
+      fresh.noteOn(61, 0.8, rate, false, openwurli::VoiceSettings());
+      worn.noteOn(61, 0.8, rate, false, vintage);
       const std::vector<double> a = renderVoice(plain, 1.2, rate, 256);
       const std::vector<double> b = renderVoice(fresh, 1.2, rate, 256);
       const std::vector<double> c = renderVoice(worn, 1.2, rate, 256);
@@ -481,21 +500,14 @@ namespace voice_tests {
     }
 
     {
-      // Bark past the tables' reach holds each note at the reach: bass at 4.29 mm, treble at
-      // 2.89 mm, so a doubled swing on A1 equals a swing of exactly the reach, and stays finite.
+      // Contact can now drive the bass well beyond the old 4.29 mm limit.
       openwurli::VoiceSettings doubled;
       doubled.swing_scale = 2.0;
-      openwurli::VoiceSettings at_reach;
-      at_reach.swing_scale = openwurli::kSwingReachMmBass / openwurli::keyParams(33).provisional_swing_mm;
-      const bool held = openwurli::pickupSwingMm(33, doubled) == openwurli::kSwingReachMmBass &&
-                        openwurli::pickupSwingMm(53, doubled) == 2.0 * openwurli::keyParams(53).provisional_swing_mm &&
-                        openwurli::pickupSwingMm(33, openwurli::VoiceSettings()) == openwurli::keyParams(33).swing_mm;
       openwurli::Voice voice;
-      voice.noteOn(33, 1.0, rate, 8u, false, doubled);
+      voice.noteOn(33, 1.0, rate, false, doubled);
       const std::vector<double> out = renderVoice(voice, 1.0, rate, 256);
       const bool finite = std::all_of(out.begin(), out.end(), [](double x) { return std::isfinite(x); });
-      failures += voiceSelfCheck(held && finite && at_reach.swing_scale > 1.0,
-                                 "a swing past the pickup table's reach is held at the reach");
+      failures += voiceSelfCheck(finite, "full Bark at A1 stays finite");
     }
 
     std::printf("%d voice self tests failed\n", failures);

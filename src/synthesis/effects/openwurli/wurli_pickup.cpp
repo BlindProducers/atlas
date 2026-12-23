@@ -1,17 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Ported from OpenWurli 0.9.0, crates/openwurli-dsp/src/pickup.rs (GPL-3.0-or-later).
+// Ported from OpenWurli 0.10.0, crates/openwurli-dsp/src/pickup.rs (GPL-3.0-or-later).
 #include "wurli_pickup.h"
+#include <cmath>
 
 namespace openwurli {
   const PickupLawTable& pickupLawFor(int midi) {
-    const int reed = std::max(midi - 32, 0);
-    if (reed <= 14)
-      return kPickupLawReeds01_14;
-    if (reed <= 20)
-      return kPickupLawReeds15_20;
-    if (reed <= 42)
-      return kPickupLawReeds21_42;
-    return kPickupLawReeds43_64;
+    return kPickupLaws[std::clamp(midi, 33, 96) - 33];
+  }
+
+  double Pickup::gainPerSlope(double frequency) const {
+    return kPickupSensitivity * (frequency / std::sqrt(frequency * frequency + fc_ * fc_));
+  }
+
+  double Pickup::maxSlopeWithin(double reach) const {
+    const auto knot = [this](double offset) {
+      return std::clamp((offset - kPickupRestOffsetMm - law_->u0) / law_->du, 0.0, double(law_->size - 1));
+    };
+    const int last = static_cast<int>(std::ceil(knot(reach)));
+    double curvature = 0.0;
+    for (int i = static_cast<int>(knot(-reach)); i <= last; ++i)
+      curvature = std::max(curvature, std::abs(law_->m[i]));
+    return rest_slope_ + curvature * reach;
   }
 
   double pickupBandSign(int midi) {
@@ -21,6 +30,10 @@ namespace openwurli {
   void Pickup::init(double sample_rate, int midi, double amplitude_mm, bool c2_to_emitter) {
     const double dt = 1.0 / sample_rate;
     law_ = &pickupLawFor(midi);
+    fc_ = c2_to_emitter ? kPickupFcC2Emitter : kPickupFc;
+    constexpr double e = 1e-4;
+    rest_slope_ = std::abs((law_->eval(-kPickupRestOffsetMm + e) -
+                            law_->eval(-kPickupRestOffsetMm - e)) / (2.0 * e));
     w_ = 0.0;
     s_prev_ = 0.0;
     m_prev_ = 1.0;

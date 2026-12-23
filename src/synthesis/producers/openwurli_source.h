@@ -6,7 +6,7 @@
 #include "wurli_voice.h"
 
 #include <array>
-#include <cstdint>
+#include <memory>
 
 namespace vital {
   // The per-voice engine of the OpenWurli oscillator type. Each note-on strikes
@@ -20,7 +20,6 @@ namespace vital {
     public:
       static constexpr int kVoicesPerProcessor = poly_float::kSize / 2;
       static constexpr mono_float kMaxAmplitude = 1.41421356237f;
-      // A fortissimo note peaks at roughly 1 to 1.7 before the slot level.
       static constexpr double kPickupToOutput = 100.0;
       // A re-struck or killed reed fades out over 5 ms, as engine.rs crossfades
       // a stolen voice.
@@ -90,9 +89,9 @@ namespace vital {
       // ramping from `from` at sample 0 to `to` at `count`.
       void render(VoiceState& state, double* output, int start, int end, int count, float from, float to);
 
+      std::shared_ptr<openwurli::StrikeCache> cache_;
       std::array<VoiceState, kVoicesPerProcessor> voices_;
       double sample_rate_ = 0.0;
-      uint32_t strike_count_ = 0;
       poly_float pan_amplitude_ = 0.0f;
       bool pan_initialized_ = false;
       SlotModulation modulation_;

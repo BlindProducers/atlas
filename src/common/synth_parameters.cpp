@@ -1988,7 +1988,7 @@ namespace vital {
     // Bark scales the reeds' swing at the pickup by 2^(2 x bark - 1), half to double.
     { "wurli_bark", 0x000000, 0.0, 1.0, 0.5, 0.0, 100.0,
       ValueDetails::kLinear, false, "%", "OpenWurli Bark", nullptr },
-    // Air drag on the reed: 45% to 224% is its plausible band, 0% none.
+    // Scale each reed's swing-dependent air drag. 0% disables it.
     { "wurli_damping", 0x000000, 0.0, 2.5, 1.0, 0.0, 100.0,
       ValueDetails::kLinear, false, "%", "OpenWurli Air Damping", nullptr },
     // Per-reed tuning spread, +-3 cents at 0% to +-14 cents at 100%.

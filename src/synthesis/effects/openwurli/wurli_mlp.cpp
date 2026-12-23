@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Ported from OpenWurli 0.9.0, crates/openwurli-dsp/src/mlp_correction.rs (GPL-3.0-or-later).
+// Ported from OpenWurli 0.10.0, crates/openwurli-dsp/src/mlp_correction.rs (GPL-3.0-or-later).
 #include "wurli_mlp.h"
 
 #include "wurli_math.h"
@@ -13,9 +13,6 @@ namespace openwurli {
     // Only H2 and H3 cleared the training data filters; heads from here on emit identity rather
     // than whatever their untrained weights and the clamps produce.
     constexpr int kNumTrainedHarmonics = 2;
-    // The ds head is not trained since the true-pitch fix upstream.
-    constexpr bool kDsTrained = false;
-    constexpr int kDsIndex = 10;
     // Training range (D2-D6) and the fade to identity outside it.
     constexpr double kTrainMidiLo = 38.0;
     constexpr double kTrainMidiHi = 86.0;
@@ -30,7 +27,6 @@ namespace openwurli {
       corrections.freq_offsets_cents[i] = 0.0;
     for (int i = 0; i < kNumDecay; ++i)
       corrections.decay_offsets[i] = 1.0;
-    corrections.ds_correction = 1.0;
     return corrections;
   }
 
@@ -79,10 +75,6 @@ namespace openwurli {
     for (int h = 0; h < kNumDecay && h < kNumTrainedHarmonics; ++h) {
       const double raw_decay = clamp(raw[kNumFreq + h], 0.3, 3.0);
       corrections.decay_offsets[h] = 1.0 + (raw_decay - 1.0) * fade;
-    }
-    if (kDsTrained) {
-      const double raw_ds = clamp(raw[kDsIndex], 0.7, 1.05);
-      corrections.ds_correction = 1.0 + (raw_ds - 1.0) * fade;
     }
     return corrections;
   }

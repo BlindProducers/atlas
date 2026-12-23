@@ -4218,12 +4218,11 @@ namespace {
                "upper partials. Off plays the physical model alone, as OpenWurli does by default.";
       if (suffix == "bark")
         return "Set how far the reeds swing into the pickup when struck. A deeper swing gives more of the 200A's "
-               "bark, its growling upper harmonics, and is a few decibels louder, as a harder strike would be. "
-               "50% is OpenWurli's calibration; 0% halves the swing and 100% doubles it, up to the pickup's limit "
-               "in the bass.";
+               "bark, its growling upper harmonics. 50% uses the swing from the hammer strike. "
+               "0% halves the swing and 100% doubles it.";
       if (suffix == "damping")
         return "Set the air drag on each reed, which makes a loud note lose energy faster just after the strike. "
-               "100% is OpenWurli's estimate, 45% to 224% the physically plausible range, and 0% none.";
+               "100% uses OpenWurli's air drag for each key. 0% turns air drag off.";
       if (suffix == "condition")
         return "Set how well the instrument is in tune. At 0% each reed is within 3 cents of pitch, as from the "
                "factory; at 100% within 14 cents, as on an unserviced vintage 200A. Each key keeps its own offset.";
@@ -4231,8 +4230,8 @@ namespace {
         return "Raise or lower the keys above middle C, as a technician voices the reeds. The change grows from "
                "nothing at middle C to this many decibels at the top key, C7. 0 dB is OpenWurli's voicing.";
       if (suffix == "register_balance")
-        return "Apply OpenWurli's level balance between registers, measured against recordings of a real 200A. "
-               "Off plays the physical model's own levels.";
+        return "On uses OpenWurli's natural levels across the keyboard. Off applies the same changes in "
+               "level as switching off Register Balance in earlier Atlas patches.";
       if (suffix == "pickup_low_cut")
         return "Choose the pickup's low cut. The schematic leaves where capacitor C-2 returns unclear: to ground, "
                "as OpenWurli assumes, the cut is at 880 hertz; to the first transistor's emitter, it is at 1436 "

@@ -52,7 +52,7 @@ namespace openwurli {
   //
   // Input: the summed pickup voltage (volts). Output: the power amp's rail
   // mapped to full scale (kPostSpeakerGain), i.e. what WurliEngine::render
-  // writes, kept in double, before the OpenWurli plugin's +14 dB output
+  // writes, kept in double, before the OpenWurli plugin's +12 dB output
   // alignment.
   //
   // Holds no heap memory and no pointers: copying gives an identical chain.

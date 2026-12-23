@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Ported from OpenWurli 0.9.0, crates/openwurli-dsp/src/speaker.rs
+// Ported from OpenWurli 0.10.0, crates/openwurli-dsp/src/speaker.rs
 // (GPL-3.0-or-later).
 #pragma once
 
@@ -20,7 +20,7 @@ namespace openwurli {
       // Starts at character 1.0.
       explicit Speaker(double sample_rate);
 
-      // 0 = bypass, 1 = authentic; changes under 0.002 are ignored.
+      // 0 = bypass, 1 = authentic. Follow every step of the character ramp.
       void setCharacter(double character);
       double process(double input);
       void reset();

@@ -6,7 +6,7 @@
 //! Every command takes --out PATH (default stdout); chain takes --in PATH
 //! (default stdin).
 //!
-//!   voice  --note N --velocity V --seconds S --rate R [--mlp] [--seed U] [--off S] [--chunk N]
+//!   voice  --note N --velocity V --seconds S --rate R [--mlp] [--off S] [--chunk N]
 //!          [--swing-scale X] [--air-drag-scale X] [--voicing-slope X] [--zero-trim] [--c2-emitter]
 //!          One Voice (reed, hammer, pickup) with that CalibrationConfig, f64 samples in volts.
 //!   chain  --rate R [--volume V] [--tremolo D] [--speaker C] [--chunk N]
@@ -18,7 +18,7 @@
 //!          set_speaker_character at time t (seconds, floored to a sample).
 //!   engine --rate R --seconds S [--volume V] [--tremolo D] [--speaker C] [--mlp]
 //!          [--chunk N] [--events t:on:note:velocity,t:off:note,...]
-//!          WurliEngine end to end (f32 samples, before the plugin's +14 dB).
+//!          WurliEngine end to end (f32 samples, before the plugin's +12 dB).
 
 use std::io::{Read, Write};
 
@@ -73,20 +73,35 @@ macro_rules! render_voice {
         let velocity = args.f64_or("--velocity", 0.8);
         let rate = args.f64_or("--rate", 44_100.0);
         let total = (args.f64_or("--seconds", 1.0) * rate) as usize;
-        let seed = args.f64_or("--seed", 0.0) as u32;
         let chunk = (args.f64_or("--chunk", 256.0) as usize).max(1);
         let off = args.value("--off").map(|v| (v.parse::<f64>().unwrap() * rate) as usize);
         let defaults = $dsp::tables::CalibrationConfig::default();
+        // Atlas expresses its treble and legacy balance controls relative to
+        // the release's fixed target. The old trim anchors run from C2 to C6.
+        let trim = if args.flag("--zero-trim") {
+            let db = [-2.6, -0.2, -1.6, 1.3, 0.5, -2.0, 0.0, 0.7, 0.8, -0.6, 1.4, 2.1, 3.6];
+            let x = (note.clamp(36, 84) - 36) as f64 / 4.0;
+            let i = (x as usize).min(11);
+            (db[i] + (x - i as f64) * (db[i + 1] - db[i])) * velocity.powf(1.3)
+        } else {
+            0.0
+        };
+        let treble = args.f64_or("--voicing-slope", 0.0) * note.saturating_sub(60) as f64;
         let cfg = $dsp::tables::CalibrationConfig {
-            swing_scale: args.f64_or("--swing-scale", defaults.swing_scale),
+            target_db: defaults.target_db + treble - trim,
             air_drag_scale: args.f64_or("--air-drag-scale", defaults.air_drag_scale),
-            voicing_slope: args.f64_or("--voicing-slope", defaults.voicing_slope),
-            zero_trim: args.flag("--zero-trim"),
             ..defaults
         };
 
         let mut voice =
-            $dsp::voice::Voice::note_on_with_config(note, velocity, rate, seed, args.flag("--mlp"), &cfg);
+            $dsp::voice::Voice::note_on_with_config(note, velocity, rate, args.flag("--mlp"), &cfg);
+        let scale = args.f64_or("--swing-scale", 1.0);
+        if scale != 1.0 {
+            let mut contact = $dsp::hammer::Contact::for_note(
+                note, velocity, 1.0, $dsp::variation::freq_detune(note));
+            contact.run();
+            voice.set_swing_mm(contact.free_modes(0.0).swing_mm * scale);
+        }
         let mut out = vec![0.0f64; total];
         let mut start = 0;
         while start < total {
