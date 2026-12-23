@@ -12785,6 +12785,14 @@ void SynthEditor::rebuildFocusOrder() {
     accessibility_focus_order_.push_back(component);
 }
 
+#if JUCE_MAC
+std::unique_ptr<AccessibilityHandler> SynthEditor::createAccessibilityHandler() {
+  if (synth_.wrapperType == AudioProcessor::wrapperType_VST3 && getParentComponent() != nullptr)
+    return createIgnoredAccessibilityHandler(*this);
+  return AudioProcessorEditor::createAccessibilityHandler();
+}
+#endif
+
 std::unique_ptr<ComponentTraverser> SynthEditor::createFocusTraverser() {
   return std::make_unique<OrderedFocusTraverser>(*this, false);
 }

@@ -397,6 +397,9 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     bool keyStateChanged(bool isKeyDown) override;
     std::unique_ptr<ComponentTraverser> createFocusTraverser() override;
     std::unique_ptr<ComponentTraverser> createKeyboardFocusTraverser() override;
+#if JUCE_MAC
+    std::unique_ptr<AccessibilityHandler> createAccessibilityHandler() override;
+#endif
     void focusGained(FocusChangeType cause) override;
     void focusOfChildComponentChanged(FocusChangeType cause) override;
 

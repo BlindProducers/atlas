@@ -73,7 +73,10 @@ Fetched by default, needed to build Atlas:
     JUCE records the pointer position when the menu opens and waits for
     movement or a new click before letting the pointer take over.
   - `juce8-popup-menu-submenu.patch` adds “has submenu” to the accessible
-    name of each item that opens a submenu. The visible label stays the same.
+    name of submenu items on macOS. On Windows, NVDA already announces
+    whether a submenu is expanded or collapsed.
+  - `juce8-vst3-mac-focus.patch` gives the macOS VST3 wrapper the editor's
+    title and focus order so VoiceOver enters Atlas once.
   - `juce8-uia-text-reading.patch`: Windows screen readers read a text field
     through UI Automation text ranges. JUCE's `Move` worked out where a range
     should go but left it where it was, and gave a backward move a positive

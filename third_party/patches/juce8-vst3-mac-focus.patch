@@ -1,0 +1,37 @@
+diff --git a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
+--- a/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
++++ b/modules/juce_audio_plugin_client/juce_audio_plugin_client_VST3.cpp
+@@ -2300,6 +2300,20 @@
+                 }
+             }
+ 
++           #if JUCE_MAC
++            std::unique_ptr<ComponentTraverser> createFocusTraverser() override
++            {
++                return pluginEditor != nullptr ? pluginEditor->createFocusTraverser()
++                                               : Component::createFocusTraverser();
++            }
++
++            std::unique_ptr<ComponentTraverser> createKeyboardFocusTraverser() override
++            {
++                return pluginEditor != nullptr ? pluginEditor->createKeyboardFocusTraverser()
++                                               : Component::createKeyboardFocusTraverser();
++            }
++           #endif
++
+             void createEditor (AudioProcessor& plugin)
+             {
+                 pluginEditor.reset (plugin.createEditorAndMakeActive());
+@@ -2318,6 +2332,12 @@
+                                                                              &owner);
+ 
+                     pluginEditor->setHostContext (editorHostContext.get());
++
++                   #if JUCE_MAC
++                    setTitle (pluginEditor->getTitle());
++                    setFocusContainerType (FocusContainerType::keyboardFocusContainer);
++                    pluginEditor->setFocusContainerType (FocusContainerType::none);
++                   #endif
+ 
+                     addAndMakeVisible (pluginEditor.get());
+                     pluginEditor->setTopLeftPosition (0, 0);
