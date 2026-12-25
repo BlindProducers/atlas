@@ -20,9 +20,8 @@ namespace vital {
       // oscillator at its default level (70.7%, so 0.5 after the level curve)
       // and centred.
       static constexpr double kInputPerVolt = 50.0;
-      // OpenWurli presents the amplifier's rail 14 dB up (OUTPUT_ALIGNMENT_DB),
-      // where playing at the defaults peaks around -6 to -10 dBFS.
-      static constexpr double kOutputGain = 5.0118723362727229;
+      // OpenWurli 0.10.0 plugin OUTPUT_ALIGNMENT_DB, +12 dB after the speaker.
+      static constexpr double kOutputGain = 3.9810717055349722;
       // Far above any reed (a fortissimo chord is tens of millivolts), and
       // below where an absurd input leaves the preamp's solver latched.
       static constexpr double kMaxInputVolts = 10.0;

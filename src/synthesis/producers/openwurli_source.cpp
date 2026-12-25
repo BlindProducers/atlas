@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "openwurli_source.h"
 
+#include "wurli_strike_cache.h"
 #include "futils.h"
 #include "synth_constants.h"
 
@@ -8,11 +9,8 @@
 #include <cmath>
 
 namespace vital {
-  OpenWurliSource::OpenWurliSource() : Processor(kNumInputs, kNumOutputs) {
-    // Built on the message thread with the slot's module, so a note-on never
-    // computes the per-key tables.
-    openwurli::prepareVoiceTables();
-  }
+  OpenWurliSource::OpenWurliSource() :
+      Processor(kNumInputs, kNumOutputs), cache_(openwurli::StrikeCache::acquire()) {}
 
   void OpenWurliSource::fadeOut(VoiceState& state) {
     if (!state.reed.active())
@@ -47,9 +45,8 @@ namespace vital {
                                const openwurli::VoiceSettings& settings) {
     fadeOut(state);
     state.key = std::max(openwurli::kMidiLo, std::min(openwurli::kMidiHi, static_cast<int>(std::lround(note))));
-    // engine.rs seeds each strike's hammer noise from its key and a running count.
-    const uint32_t seed = static_cast<uint32_t>(state.key) * 2654435761u + ++strike_count_;
-    state.reed.noteOn(state.key, std::max(0.0f, std::min(1.0f, velocity)), sample_rate_, seed, mlp, settings);
+    state.reed.noteOn(state.key, std::max(0.0f, std::min(1.0f, velocity)), sample_rate_, mlp, settings,
+                      cache_.get());
   }
 
   void OpenWurliSource::render(VoiceState& state, double* output, int start, int end, int count,
@@ -92,6 +89,7 @@ namespace vital {
         state.fade_remaining = 0;
       }
       sample_rate_ = sample_rate;
+      cache_->request(getSampleRate());
     }
 
     const int count = std::min(num_samples, kMaxBufferSize * kMaxOversample);

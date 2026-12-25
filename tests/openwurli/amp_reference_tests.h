@@ -95,12 +95,12 @@ namespace amp_detail {
 
   // One Voice from the reference (pickup volts), delayed by `start` seconds.
   inline bool referenceVoice(const std::string& binary, const std::string& scratch, int note, double velocity,
-                             double seconds, double rate, int seed, double start, double off,
+                             double seconds, double rate, double start, double off,
                              std::vector<double>& samples) {
     const std::string path = scratch + "/amp_voice.f64";
     std::string command = quote(binary) + " voice --note " + std::to_string(note) + " --velocity "
                           + number(velocity) + " --seconds " + number(seconds - start) + " --rate "
-                          + number(rate) + " --seed " + std::to_string(seed) + " --out " + quote(path);
+                          + number(rate) + " --out " + quote(path);
     if (off > 0.0)
       command += " --off " + number(off - start);
     std::vector<double> voice;
@@ -123,10 +123,9 @@ namespace amp_detail {
   inline bool referenceChord(const std::string& binary, const std::string& scratch, const std::vector<NoteEvent>& notes,
                              double seconds, double rate, std::vector<double>& sum) {
     sum.assign(static_cast<size_t>(seconds * rate), 0.0);
-    int seed = 7;
     for (const NoteEvent& event : notes) {
       std::vector<double> voice;
-      if (!referenceVoice(binary, scratch, event.note, event.velocity, seconds, rate, seed++, event.start, event.off,
+      if (!referenceVoice(binary, scratch, event.note, event.velocity, seconds, rate, event.start, event.off,
                           voice))
         return false;
       for (size_t i = 0; i < sum.size(); ++i)

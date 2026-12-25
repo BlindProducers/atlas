@@ -2613,7 +2613,7 @@ namespace {
     }
     if (id.startsWith("sample_")) {
       const String suffix = id.fromFirstOccurrenceOf("sample_", false, false);
-      static const std::array<const char*, 46> sample_order = {{
+      static const std::array<const char*, 47> sample_order = {{
         "on",
         "solo",
         "destination",
@@ -2631,6 +2631,7 @@ namespace {
         "slice_by",
         "slice_divisions",
         "slice_sensitivity",
+        "slice_white_keys",
         "playback_mode",
         "stretch_mode",
         "slice_stretch_mode",
@@ -4054,6 +4055,8 @@ namespace {
       if (suffix == "slice_decay") return "Fade each slice out as it plays. Higher is shorter; 100% leaves a short hit.";
       if (suffix == "slice_sensitivity") return "Set how small a rise in level counts as a transient. Higher finds more slices.";
       if (suffix == "play_through") return "Play on from the slice to the end of the file.";
+      if (suffix == "slice_white_keys")
+        return "Play consecutive slices on white keys only, starting at the root or the next white key above it. Black keys play no slice.";
       if (suffix == "slice_loop") return "Repeat the slice while the note is held.";
       if (suffix == "slice_stretch_mode")
         return "Off plays the slice faster for a higher pitch. Tempo stretches it to the host tempo and Fixed keeps its length; both change the pitch without the length.";
@@ -4215,12 +4218,11 @@ namespace {
                "upper partials. Off plays the physical model alone, as OpenWurli does by default.";
       if (suffix == "bark")
         return "Set how far the reeds swing into the pickup when struck. A deeper swing gives more of the 200A's "
-               "bark, its growling upper harmonics, and is a few decibels louder, as a harder strike would be. "
-               "50% is OpenWurli's calibration; 0% halves the swing and 100% doubles it, up to the pickup's limit "
-               "in the bass.";
+               "bark, its growling upper harmonics. 50% uses the swing from the hammer strike. "
+               "0% halves the swing and 100% doubles it.";
       if (suffix == "damping")
         return "Set the air drag on each reed, which makes a loud note lose energy faster just after the strike. "
-               "100% is OpenWurli's estimate, 45% to 224% the physically plausible range, and 0% none.";
+               "100% uses OpenWurli's air drag for each key. 0% turns air drag off.";
       if (suffix == "condition")
         return "Set how well the instrument is in tune. At 0% each reed is within 3 cents of pitch, as from the "
                "factory; at 100% within 14 cents, as on an unserviced vintage 200A. Each key keeps its own offset.";
@@ -4228,8 +4230,8 @@ namespace {
         return "Raise or lower the keys above middle C, as a technician voices the reeds. The change grows from "
                "nothing at middle C to this many decibels at the top key, C7. 0 dB is OpenWurli's voicing.";
       if (suffix == "register_balance")
-        return "Apply OpenWurli's level balance between registers, measured against recordings of a real 200A. "
-               "Off plays the physical model's own levels.";
+        return "On uses OpenWurli's natural levels across the keyboard. Off applies the same changes in "
+               "level as switching off Register Balance in earlier Atlas patches.";
       if (suffix == "pickup_low_cut")
         return "Choose the pickup's low cut. The schematic leaves where capacitor C-2 returns unclear: to ground, "
                "as OpenWurli assumes, the cut is at 880 hertz; to the first transistor's emitter, it is at 1436 "
@@ -24258,7 +24260,14 @@ void SynthEditor::auditionSlice(int oscillator, int slice, int start, int end) {
   vital::Sample* sample = synth_.getSample(oscillator);
   if (state == nullptr || sample == nullptr)
     return;
-  const int note = jlimit(0, 127, roundToInt(sourceSlotValue(oscillator, "sample_root_key")) + slice);
+  const int root = roundToInt(sourceSlotValue(oscillator, "sample_root_key"));
+  int note = root + slice;
+  if (sourceSlotValue(oscillator, "sample_slice_white_keys") != 0.0f) {
+    while (note <= 127 && vital::SampleSource::whiteKeySliceIndex(note, root) != slice)
+      ++note;
+  }
+  if (note > 127)
+    return;
   // Held for the slice's length in the file, at least a tenth of a second.
   const int milliseconds = jlimit(100, 4000, roundToInt((end - start) * 1000.0 / jmax(1, sample->sampleRate())));
   state->noteOn(1, note, 0.8f);

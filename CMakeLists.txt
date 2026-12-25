@@ -129,6 +129,8 @@ juce_generate_juce_header(Atlas)
 # FMA contraction and no fast-math, or it drifts from the reference renders.
 set(ATLAS_OPENWURLI_SOURCES
   src/synthesis/effects/openwurli/wurli_tables.cpp
+  src/synthesis/effects/openwurli/wurli_hammer.cpp
+  src/synthesis/effects/openwurli/wurli_strike_cache.cpp
   src/synthesis/effects/openwurli/wurli_pickup.cpp
   src/synthesis/effects/openwurli/wurli_pickup_tables.cpp
   src/synthesis/effects/openwurli/wurli_mlp.cpp

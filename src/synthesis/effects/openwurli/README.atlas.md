@@ -1,9 +1,9 @@
 # OpenWurli source
 
 The OpenWurli oscillator type and the OpenWurli Amp effect run a C++ port of
-OpenWurli 0.9.0 by hal0zer0, a physical model of the Wurlitzer 200A electric
+OpenWurli 0.10.0 by hal0zer0, a physical model of the Wurlitzer 200A electric
 piano, published under the GPL v3 or later at
-https://github.com/hal0zer0/openwurli (commit 531680b, `crates/openwurli-dsp`).
+https://github.com/hal0zer0/openwurli (commit 2878ec4, `crates/openwurli-dsp`).
 OpenWurli builds some stages with Melange, also GPL v3 or later
 (https://github.com/hal0zer0/melange at 7ecb36c, the revision OpenWurli pins):
 its biquad comes from `melange-primitives`, and the tremolo oscillator is a
@@ -13,8 +13,9 @@ code. OpenWurli is not affiliated with Wurlitzer.
 The original is Rust. Every file here is a translation, in double precision,
 with each expression evaluated in the original's order, so on macOS the port
 renders bit-identical samples to OpenWurli built by rustc (see Testing). The
-generated data, the pickup's field-solved capacitance tables, the MLP weights
-and the tremolo circuit's matrices, were copied as literal text.
+generated data are literal copies. Run `python3 tests/openwurli/import_tables.py`
+from the repository root with the reference submodule checked out to refresh
+the hammer, air drag, pickup and MLP tables. The tremolo matrices are unchanged.
 
 ## How Atlas splits the instrument
 
@@ -23,10 +24,11 @@ of them feed one amplifier. OpenWurli's engine (`engine.rs`) sums its voices
 and runs that sum through one chain. Atlas splits the two halves the same way:
 
 - Per voice, the oscillator type (`src/synthesis/producers/openwurli_source.*`):
-  `wurli_voice`, the modal reed (`reed.rs`), the hammer's dwell filter, onset
-  and attack noise (`hammer.rs`) and the electrostatic pickup (`pickup.rs`,
-  `pickup_tables.rs`), with the per-key tables (`tables.rs`, `variation.rs`)
-  and the optional MLP corrections (`mlp_correction.rs`, `mlp_weights.rs`).
+  `wurli_hammer` integrates the felt contact with seven reed modes at 81 points
+  across the hammer crown. At separation, `wurli_voice` continues those modes
+  with their actual amplitudes and phases, per-key air drag, optional MLP
+  corrections and the damper. Both phases drive `wurli_pickup` in millimetres
+  through the key's own shielded pickup law including its tuning solder.
 - Shared, the effect (`src/synthesis/modules/openwurli_amp_module.*`):
   `wurli_amp`, the 2x oversampled preamp (`dk_preamp_legacy.rs`,
   `oversampler.rs`) with the tremolo's LDR inside its feedback loop
@@ -37,7 +39,7 @@ and runs that sum through one chain. Atlas splits the two halves the same way:
 The oscillator's output is the pickup voltage times 100. The amp divides its
 input by 50, so an oscillator at its default level (70.7%, 0.5 after the level
 curve), centred, drives the preamp with the pickup's real voltage, and the amp
-adds OpenWurli's fixed +14 dB output alignment. The amp is mono, as the
+adds OpenWurli's fixed +12 dB output alignment. The amp is mono, as the
 instrument is: it plays the middle of its input and sends the result to both
 channels.
 
@@ -48,25 +50,20 @@ channels.
   (an Atlas addition) scales every mode's frequency from how the note was
   struck, so pitch bend, glide, transpose and tuning move the reed. A ratio of
   exactly 1 leaves the output bit-identical to OpenWurli.
-- The oscillator's voicing controls are OpenWurli's own calibration inputs,
-  which its plugin does not expose (`tables::CalibrationConfig`): Bark is
-  `swing_scale` (2^(2 x Bark - 1), half to double), Air Damping is
-  `air_drag_scale`, Treble Voicing shifts `voicing_slope` by its decibels over
-  the 36 semitones from C4 to C7, and Register Balance off is `zero_trim`. Two
-  are Atlas additions: Condition widens the per-reed tuning offsets of
-  `variation.rs` from +-3 to +-14 cents (its "Condition" TODO), and Pickup Low
-  Cut makes `pickup.rs`'s compile-time C-2 fork a switch (880 or 1436 Hz).
-  Atlas also holds a note's swing within its pickup table's reach (4.29 mm for
-  reeds 1-20, 2.89 mm above, as `tables.rs` states), where the Rust would run
-  off the table; no default reaches it. At their defaults every control leaves
-  the output bit-identical to OpenWurli's.
+- Bark scales displacement during contact and free vibration from half to
+  double. Air Damping scales the drag law. Treble Voicing adds a gain slope
+  from C4 to C7. Register Balance on uses the new fixed -34.72 dB anchor.
+  Off subtracts the earlier velocity-weighted trim so the switch retains its
+  relative effect. Condition widens per-reed tuning offsets from ±3 to ±14
+  cents. Pickup Low Cut selects the C-2 return (880 or 1436 Hz).
 - Each Atlas voice holds one reed. A note struck on a sounding voice, or a
   killed voice, fades the old reed out over 5 ms, as `engine.rs` crossfades a
-  stolen voice. Hammer noise is seeded from the key and a running strike count,
-  as in `engine.rs`.
+  stolen voice. A release during contact engages the damper at separation.
+  The free reed picks up the current pitch ratio at that same sample.
 - In Reed envelope mode (the default) the reed's own decay and damper shape the
-  note and hold the voice open until it is 80 dB down (`Voice::is_silent`);
-  Envelope 1 mode hands that to Env 1.
+  note. The voice stays open until a bound on pickup output falls below
+  OpenWurli's gate or the damped release times out. Envelope 1 mode hands
+  amplitude control to Env 1.
 - Atlas's sustain pedal and voice allocation replace `engine.rs`'s. The R-11
   "reed bar" trimmer stays at its factory default, as in the OpenWurli plugin.
 - `AmpChain::reset` restores the state saved after the warm-up instead of
@@ -77,10 +74,12 @@ channels.
 - Not ported: the alternative solvers behind features OpenWurli does not ship
   by default (`gen_preamp.rs`, `gen_power_amp.rs`, the legacy sine tremolo),
   the calibration bench options, and test-only code.
-- Per-key note parameters, the pickup level proxy's DFT and the Simpson
-  integrals are cached in tables built once (`prepareVoiceTables`, called when
-  an OpenWurli oscillator is created), with the same expressions, so a note-on
-  costs about 1 µs.
+- A worker shared by OpenWurli sources records strikes at MIDI velocities
+  1–127, publishing each key when ready, starting at C7. It keeps up to four
+  rates from 8 to 192 kHz while any source exists. Both JUCE's reciprocal
+  multiplication and direct division by 127 are matched exactly. Other
+  velocities, rates without a cache, keys still loading and nonzero Condition
+  integrate live, advancing only to the current sample with fixed storage.
 - macOS's libm rounds `pow(2, x)` and `exp2(x)`, `pow(10, x)` and `__exp10(x)`,
   and separate `sin`/`cos` and `__sincos_stret` differently for a few arguments,
   and rustc's LLVM picks the second of each pair. The port calls those
@@ -104,8 +103,8 @@ the untouched Rust with `rustc` into a reference renderer
 (`tests/openwurli/reference.rs`), and four more tests run:
 
 - `--voice-reference`: single reeds across the keyboard, velocities, sample
-  rates, MLP on and off, note-offs, noise seeds and voicing settings (the
-  CalibrationConfig fields, and the C-2 fork through a second copy of the
+  rates, MLP on and off, note-offs and voicing settings (the gain and swing
+  controls, air drag and the C-2 fork through a second copy of the
   crate built with it flipped), rendered in several block sizes, must equal
   OpenWurli's `Voice` sample for sample
   (`tests/openwurli/voice_reference_tests.h`).
@@ -115,11 +114,9 @@ the untouched Rust with `rustc` into a reference renderer
   (`tests/openwurli/amp_reference_tests.h`).
 - `--oscillator-reference` and `--engine-reference`: an Atlas patch, the
   oscillator alone or into the amp, all at their defaults, against OpenWurli's
-  `Voice` or `WurliEngine` playing the same note. They agree to float precision
+  `Voice` or `WurliEngine` playing the same note. The engine comparison
+  includes the Atlas effect slot's 5 Hz filter on the difference between
+  the wet and dry signals. They agree to float precision
   (a residual below 1e-6) from the second block on: every Atlas voice ramps its
   amplitude up across its first block, and Atlas's master volume at 0 dB is a
   gain of 1.0013.
-
-Measured on an M5 Pro: a reed costs about 0.7 ms per second of audio (0.07% of
-one core) and a note-on about 1 µs; the amp about 3% of one core at 44.1 to
-96 kHz, 18 KB, and 45 ms to prepare (on the effect preparation worker).

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Ported from OpenWurli 0.9.0, crates/openwurli-dsp/src/speaker.rs
+// Ported from OpenWurli 0.10.0, crates/openwurli-dsp/src/speaker.rs
 // (GPL-3.0-or-later). Floating-point expressions keep the Rust's operand
 // order; build without fast-math and with -ffp-contract=off.
 #include "wurli_speaker.h"
@@ -33,7 +33,7 @@ namespace openwurli {
 
   void Speaker::setCharacter(double character) {
     const double c = math::clamp(character, 0.0, 1.0);
-    if (std::fabs(c - character_) > 0.002) {
+    if (c != character_) {
       character_ = c;
       updateCoefficients();
     }

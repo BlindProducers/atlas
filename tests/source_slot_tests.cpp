@@ -1331,6 +1331,24 @@ namespace {
     }
     expect(energy(renderNote(plugin, length, 64)) < 1.0e-9, "a key past the last slice plays nothing");
     expect(energy(renderNote(plugin, length, 59)) < 1.0e-9, "a key below the root plays nothing");
+    set(plugin, "osc_1_sample_slice_white_keys", 1.0f);
+    for (int note : { 60, 62, 64, 65 })
+      expect(peakNear(renderNote(plugin, length, note), quarter / 2, 100) > 0.1f,
+             "white key " + std::to_string(note) + " plays its slice");
+    for (int note : { 59, 61, 63, 66, 67 })
+      expect(energy(renderNote(plugin, length, note)) < 1.0e-9,
+             "unmapped key " + std::to_string(note) + " plays nothing");
+    set(plugin, "osc_1_sample_root_key", 58.0f);
+    set(plugin, "osc_1_sample_play_through", 1.0f);
+    expect(energy(renderNote(plugin, length, 58)) < 1.0e-9, "a black root stays silent");
+    const auto first = renderNote(plugin, length, 59);
+    const auto second = renderNote(plugin, length, 60);
+    expect(peakNear(first, 3 * quarter + quarter / 2, 100) > 0.1f &&
+           peakNear(second, 2 * quarter + quarter / 2, 100) > 0.1f &&
+           peakNear(second, 3 * quarter + quarter / 2, 100) < 0.01f,
+           "a B flat root maps the first two slices to B and C across the octave");
+    set(plugin, "osc_1_sample_root_key", 60.0f);
+    set(plugin, "osc_1_sample_slice_white_keys", 0.0f);
     // Play through runs on from the slice to the end of the file.
     set(plugin, "osc_1_sample_play_through", 1.0f);
     const auto through = renderNote(plugin, length, 62);
@@ -1349,7 +1367,8 @@ namespace {
     const auto edited = renderNote(plugin, length, 60);
     expect(peakNear(edited, quarter / 2, 100) > 0.1f && peakNear(edited, quarter / 2 + quarter, 100) > 0.1f &&
            peakNear(edited, quarter / 2 + 2 * quarter, 100) < 0.01f, "an edited slice 1 plays both clicks");
-    // The slices are saved with the sample and come back with the preset.
+    // The slices and keyboard mapping come back with the preset.
+    set(plugin, "osc_1_sample_slice_white_keys", 1.0f);
     json saved = pluginState(plugin);
     SynthPlugin restored;
     preparePlugin(restored);
@@ -1357,6 +1376,8 @@ namespace {
     restored.setStateInformation(text.data(), int(text.size()));
     expect(restored.getSample(0)->slices() == std::vector<int>({ 0, quarter + quarter / 2 + 1000, 2 * quarter, 3 * quarter }),
            "the slices come back with the preset");
+    close(restored.getControls().at("osc_1_sample_slice_white_keys")->value(), 1.0f,
+          "White Keys Only comes back with the preset");
     // Transients find the four clicks, and a new file resets the slices.
     set(plugin, "osc_1_sample_slice_by", 1.0f);
     plugin.resliceSample(0);

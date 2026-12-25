@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Ported from OpenWurli 0.9.0, crates/openwurli-dsp/src/pickup.rs (GPL-3.0-or-later).
+// Ported from OpenWurli 0.10.0, crates/openwurli-dsp/src/pickup.rs (GPL-3.0-or-later).
 //
 // The Wurlitzer 200A pickup is a capacitive sensor: each reed swings in a slot between two fingers
 // of a comb held at +147 V, and its capacitance to the comb rises as it enters the finger band.
@@ -74,14 +74,8 @@ namespace openwurli {
     }
   };
 
-  // wurli_pickup_tables.cpp: one law per measured reed range (reed 1 = MIDI 33).
-  extern const PickupLawTable kPickupLawReeds01_14;
-  extern const PickupLawTable kPickupLawReeds15_20;
-  extern const PickupLawTable kPickupLawReeds21_42;
-  extern const PickupLawTable kPickupLawReeds43_64;
-
-  // The law for a note's reed: reed width and side clearance per range (1-14 | 15-20 | 21-42 |
-  // 43-64), finger thickness per finger section.
+  // Each key has its own shielded pickup law including its tuning solder.
+  extern const PickupLawTable kPickupLaws[64];
   const PickupLawTable& pickupLawFor(int midi);
   // +1 where the finger band sits above the reed (bass, reeds 1-20), -1 below it (treble): the
   // bass/treble solder flip at reeds 20|21.
@@ -94,17 +88,21 @@ namespace openwurli {
       // Pickup::new_for_note: `amplitude_mm` is the swing one unit of displacement stands for.
       // `c2_to_emitter` runs the network on the 1436 Hz corner.
       void init(double sample_rate, int midi, double amplitude_mm, bool c2_to_emitter = false);
-      void setAmplitudeMm(double amplitude_mm) { amplitude_mm_ = amplitude_mm; }
+      double restSlope() const { return rest_slope_; }
+      double maxSlopeWithin(double reach) const;
+      double gainPerSlope(double frequency) const;
       // In place: displacement in, volts out.
       void process(double* buffer, int num_samples);
       void reset();
 
     private:
+      double rest_slope_ = 0.0;
+      double fc_ = kPickupFc;
       double w_ = 0.0;          // plate-node voltage perturbation / kPickupSensitivity
       double s_prev_ = 0.0;     // previous source sample
       double m_prev_ = 1.0;     // previous normalised node capacitance 1 + kCReedRatio * s
       double beta_ = 0.0;       // dt / (2 kPickupTau)
-      const PickupLawTable* law_ = &kPickupLawReeds21_42;
+      const PickupLawTable* law_ = nullptr;
       double band_sign_ = 1.0;
       double c_rest_ = 0.0;     // law value at rest, so the source is zero at rest
       double amplitude_mm_ = 0.0;
