@@ -61,7 +61,7 @@ class LoadSave {
     };
 
     static const int kMaxCommentLength = 500;
-    static constexpr int kEngineBehaviorVersion = 4;
+    static constexpr int kEngineBehaviorVersion = 5;
     static const std::string kUserDirectoryName;
     static const std::string kPresetFolderName;
     static const std::string kWavetableFolderName;

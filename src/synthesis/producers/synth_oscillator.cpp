@@ -1039,6 +1039,8 @@ namespace vital {
 
   void SynthOscillator::reset(poly_mask reset_mask) {
     poly_float random_amount = input(kRandomPhase)->at(0);
+    if (isAnalog())
+      random_amount = utils::clamp(random_amount, 0.0f, 1.0f);
     poly_float frame_spread = isAnalog() ? poly_float(0.0f) : input(kUnisonFrameSpread)->at(0);
     // Frozen, every note starts each unison oscillator where the seed puts it,
     // like a rendered unison sample replayed.
@@ -1091,8 +1093,23 @@ namespace vital {
 
   void SynthOscillator::setPhaseIncMults() {
     poly_float range = input(kDetuneRange)->at(0);
-    poly_float cents = range * input(kUnisonDetune)->at(0);
+    poly_float detune = input(kUnisonDetune)->at(0);
     poly_float power = input(kDetunePower)->at(0);
+    if (isAnalog()) {
+      // Modulation is added before the quadratic Detune scaling. Limit
+      // the result before the cubic taper and the exponential pitch ratio.
+      range = utils::clamp(range, 0.0f, 48.0f);
+      detune = utils::clamp(detune, 0.0f, 100.0f);
+      power = utils::clamp(power, -5.0f, 5.0f);
+    }
+    if (isAnalog() && unison_ > 1 && input(kAnalogWaveform)->at(0)[0] < analog::kWhiteNoise) {
+      // Reserve the lower half for fine tuning. The default three-voice
+      // stack is -7, 0, +7 cents. The end still reaches Detune Range.
+      const poly_float wide = utils::max(detune * 0.02f - 1.0f, 0.0f);
+      detune = detune * 0.175f + wide * wide * wide * 82.5f;
+      power -= 1.5f; // Equal intervals at the default power.
+    }
+    poly_float cents = range * detune;
     int stack_style = std::roundf(input(kStackStyle)->at(0)[0]);
     const mono_float* stack_settings = kStackMultipliers[stack_style];
 
@@ -1100,10 +1117,11 @@ namespace vital {
     int bump = (unison_ % 2 == 0) ? 1 : 0;
 
     poly_mask sharp_flat_mask = constants::kLeftMask;
+    const bool linear = utils::equal(power, 0.0f);
     int num_updates = active_oscillators_ / 2;
     for (int i = 0; i < num_updates; ++i) {
       mono_float t = (2 * i + bump) / divisor;
-      poly_float adjusted_t = futils::powerScale(t, power);
+      poly_float adjusted_t = linear ? poly_float(t) : futils::powerScale(t, power);
       poly_float oscillator_cents = adjusted_t * cents;
 
       poly_float up_ratio = utils::centsToRatio(oscillator_cents);
@@ -1211,11 +1229,18 @@ namespace vital {
     }
 
     poly_float blend = input(kBlend)->at(0);
+    if (isAnalog())
+      blend = utils::clamp(blend, 0.0f, 1.0f);
     poly_float center = utils::interpolate(1.0f, kCenterLowAmplitude, blend);
     poly_float detuned_blend = -blend + 1.0f;
     detuned_blend *= detuned_blend;
     poly_float detuned = utils::interpolate(kDetunedHighAmplitude, 0.0f, detuned_blend);
 
+    if (isAnalog() && input(kAnalogWaveform)->at(0)[0] < analog::kWhiteNoise && unison_ % 2) {
+      // Both ears get the middle oscillator at full strength, whereas
+      // individual members of each side pair are shared between them.
+      center *= 0.58f;
+    }
     int half_oscillators = active_oscillators_ / 2;
     poly_float square_sums = center * center + detuned * detuned * (half_oscillators - 1);
     poly_float adjustment = poly_float(1.0f) / utils::sqrt(square_sums);
@@ -1551,18 +1576,31 @@ namespace vital {
 
   void SynthOscillator::stereoBlend(poly_float* audio_out, int num_samples, poly_mask reset_mask) {
     poly_float stereo_spread = utils::clamp(input(kStereoSpread)->at(0), 0.0f, 1.0f);
+    // With hard-panned pairs, two voices produced no beating in either
+    // ear. Keep both oscillators audible on both sides of a pitched stack.
+    const bool analog_stack = isAnalog() && unison_ > 1 && input(kAnalogWaveform)->at(0)[0] < analog::kWhiteNoise;
+    if (analog_stack)
+      stereo_spread *= 0.29f + 0.035f * std::min(8, unison_ - 2);
 
     poly_float current_stereo_mult = blend_stereo_multiply_;
     poly_float current_center_mult = blend_center_multiply_;
     blend_stereo_multiply_ = futils::equalPowerFade(stereo_spread * 0.5f + 0.5f);
     blend_center_multiply_ = futils::equalPowerFadeInverse(stereo_spread * 0.5f + 0.5f);
+    if (analog_stack) {
+      const poly_float norm = poly_float(1.0f) / (blend_center_multiply_ + blend_stereo_multiply_);
+      blend_stereo_multiply_ *= norm;
+      blend_center_multiply_ *= norm;
+    }
 
     current_stereo_mult = utils::maskLoad(current_stereo_mult, blend_stereo_multiply_, reset_mask);
     current_center_mult = utils::maskLoad(current_center_mult, blend_center_multiply_, reset_mask);
     poly_float delta_stereo_mult = (blend_stereo_multiply_ - current_stereo_mult) * (1.0f / num_samples);
     poly_float delta_center_mult = (blend_center_multiply_ - current_center_mult) * (1.0f / num_samples);
 
-    if (delta_stereo_mult.sum() + delta_center_mult.sum() == 0.0f && utils::equal(stereo_spread, 1.0f))
+    // Normalized crossfeed changes can cancel in the sum even though
+    // each coefficient is moving, particularly on a return to one voice.
+    if (utils::equal(delta_stereo_mult, 0.0f) && utils::equal(delta_center_mult, 0.0f) &&
+        utils::equal(stereo_spread, 1.0f))
       return;
 
     for (int i = 0; i < num_samples; ++i) {
@@ -1968,6 +2006,8 @@ namespace vital {
   }
 
   void SynthOscillator::process(int num_samples) {
+    if (num_samples <= 0)
+      return;
     wavetable_->markUsed();
     int wavetable_version = wavetable_->getActiveVersion();
     if (wavetable_version != wavetable_version_) {
@@ -1986,6 +2026,7 @@ namespace vital {
     bool left_active = active_voice[0] == 1.0f;
     bool right_active = active_voice[2] == 1.0f;
 
+    previous_unison_ = unison_;
     unison_ = utils::clamp(roundf(input(kUnisonVoices)->at(0)[0]), 1.0f, kMaxUnison);
     setActiveOscillators(unison_ + (unison_ % 2));
 
@@ -2808,50 +2849,33 @@ namespace vital {
     // Wavetable FM offsets the phase by up to 48 / 8 cycles at full amount.
     constexpr mono_float kAnalogFmCycles = 6.0f;
 
-    // Analog aging. Each control sets its own amount, and pitch depths grow
-    // with its square, so low settings stay subtle. Depths are at full
-    // amount, in cents. Drift is a slow wander from temperature plus a fast
-    // jitter from supply noise, both Ornstein-Uhlenbeck processes with unit
-    // variance. Voice Spread gives each voice card fixed pitch and level
-    // offsets.
-    constexpr mono_float kWanderCents = 80.0f;
-    constexpr mono_float kWanderSeconds = 3.0f;
-    constexpr mono_float kWanderSmoothSeconds = 0.4f;
-    constexpr mono_float kJitterCents = 15.0f;
-    constexpr mono_float kJitterSeconds = 0.008f;
-    constexpr mono_float kSpreadCents = 100.0f;
-    constexpr mono_float kSpreadDb = 8.0f;
-    // Each unison oscillator wanders on its own by this much more.
-    constexpr mono_float kUnisonWanderCents = 30.0f;
-    constexpr mono_float kSpreadSubDb = 6.0f;
-    // Supply Sag: pitch and level droop as more voices load the supply. Load
-    // approaches 1 with many voices and follows the count like a power supply.
+    // Tolerances stay modest through the middle of the sliders. The last
+    // part of the travel is for a badly out-of-calibration instrument.
+    constexpr mono_float kSpreadCents = 28.0f;
+    constexpr mono_float kSpreadDb = 2.7f;
+    constexpr mono_float kSpreadSubDb = 2.1f;
     constexpr mono_float kSagCents = 80.0f;
     constexpr mono_float kSagLevel = 0.4f;
     constexpr mono_float kSagVoices = 6.0f;
-    constexpr mono_float kSagSeconds = 0.06f;
-    // Wear: a fixed shape offset per voice card plus a little that wanders with
-    // the drift (pulse width and triangle slopes), uneven halves of the wave
-    // (even harmonics), and an edge softened by a fixed time constant, like a
-    // slow saw reset or lazy comparator, so high notes lose the most.
-    constexpr mono_float kWearShape = 0.35f;
-    constexpr mono_float kWearShapeWander = 0.15f;
-    constexpr mono_float kWearAsymmetry = 0.5f;
-    constexpr mono_float kWearEdgeSeconds = 0.00015f;
-    constexpr mono_float kWearMeanSeconds = 0.05f;
-    // Noise is hiss, with crackle from dirty contacts above 50%. Hum is mains
-    // hum (rectifier ripple, mostly the second harmonic). Levels are at full amount.
-    constexpr mono_float kHissLevel = 0.08f;
+    constexpr mono_float kWearEdgeSeconds = 0.000072f;
+    constexpr mono_float kHissLevel = 0.066f;
     constexpr mono_float kHumLevel = 0.05f;
-    constexpr mono_float kCrackleStart = 0.5f;
-    constexpr mono_float kCracklesPerSecond = 60.0f;
-    constexpr mono_float kCrackleLevel = 0.3f;
-    constexpr mono_float kCrackleSeconds = 0.0004f;
-    // Uniform noise in [-1, 1] times this has unit variance.
-    constexpr mono_float kUniformToUnitVariance = 1.7320508f;
+    constexpr mono_float kCracklesPerSecond = 38.0f;
+    constexpr mono_float kCrackleSeconds = 0.00055f;
 
     force_inline mono_float cardBipolar(uint32_t value) {
       return static_cast<mono_float>(value >> 8) * (2.0f / 16777216.0f) - 1.0f;
+    }
+
+    // A phase step of half a cycle no longer fits the signed conversion.
+    // Fade each out-of-band oscillator separately over the last 10% of
+    // the pass band. The other unison members and sub stay independent.
+    force_inline poly_float bandGain(poly_float step) {
+      return utils::clamp((poly_float(0.5f * kPhaseMult) - step) * (20.0f / kPhaseMult), 0.0f, 1.0f);
+    }
+
+    force_inline poly_int phaseStep(poly_float step) {
+      return utils::toInt(utils::min(step, 0.49999994f * kPhaseMult));
     }
 
     template<int sub_waveform>
@@ -2875,10 +2899,13 @@ namespace vital {
     template<int sub_waveform>
     void renderSub(poly_float* audio_out, int num_samples, const poly_float* phase_inc_buffer,
                    const poly_float* level, poly_int& sub_phase, int octave_shift, poly_mask pre_trigger_mask,
-                   poly_int trigger_offset, poly_float gain) {
+                   poly_int trigger_offset, poly_float previous_gain, poly_float gain) {
+      const poly_float gain_start = utils::maskLoad(previous_gain, gain, pre_trigger_mask);
+      const poly_float gain_step = (gain - gain_start) * (1.0f / num_samples);
+      const mono_float divisor = octave_shift == 1 ? 0.5f : 0.25f;
       for (int i = 0; i < num_samples; ++i) {
-        poly_int increment = utils::toInt(phase_inc_buffer[i]);
-        increment = octave_shift == 1 ? utils::shiftRight<1>(increment) : utils::shiftRight<2>(increment);
+        const poly_float step = phase_inc_buffer[i] * divisor;
+        const poly_int increment = phaseStep(step);
         sub_phase += increment;
         poly_float cycles_per_sample = utils::max(utils::toFloat(increment) * analog::kPhaseToCycles,
                                                   analog::kMinCyclesPerSample);
@@ -2886,7 +2913,7 @@ namespace vital {
                                                    poly_float(1.0f) / cycles_per_sample);
         poly_float amplitude = utils::max(level[i], 0.0f);
         poly_mask silent = pre_trigger_mask & poly_int::greaterThan(trigger_offset, poly_int(i));
-        audio_out[i] += (value * amplitude * amplitude * gain) & ~silent;
+        audio_out[i] += (value * bandGain(step) * amplitude * amplitude * (gain_start + gain_step * (i + 1))) & ~silent;
       }
     }
   }
@@ -2905,8 +2932,6 @@ namespace vital {
     poly_mask reset_mask = getResetMask(kReset);
     poly_int trigger_offset = input(kReset)->source->trigger_offset;
     poly_mask retrigger_mask = getResetMask(kRetrigger) & ~reset_mask;
-    current_center_amplitude = utils::maskLoad(current_center_amplitude, center_amplitude_, reset_mask);
-    current_detuned_amplitude = utils::maskLoad(current_detuned_amplitude, detuned_amplitude_, reset_mask);
 
     setPhaseIncMults();
     setPhaseIncBuffer(num_samples, reset_mask, trigger_offset, active_voice_mask);
@@ -2925,6 +2950,34 @@ namespace vital {
 
     const int waveform = utils::iclamp(static_cast<int>(std::roundf(input(kAnalogWaveform)->at(0)[0])),
                                        0, analog::kNumWaveforms - 1);
+    if (waveform <= analog::kSquare && unison_ > 2 && input(kStackStyle)->at(0)[0] == 0 &&
+        input(kDistortionType)->at(0)[0] == kNone && input(kSecondaryDistortionType)->at(0)[0] == kNone) {
+      // Identical ramps sum in amplitude. Keep the usual power normalization
+      // for independent ramps, even if Detune returns to zero on a held note.
+      const int pairs = active_oscillators_ / 2;
+      const int retained = std::min(pairs, (previous_unison_ + 1) / 2);
+      poly_mask aligned = (poly_float::equal(input(kUnisonDetune)->at(0), 0.0f) |
+                           poly_float::equal(input(kDetuneRange)->at(0), 0.0f)) &
+                          poly_float::equal(input(kRandomPhase)->at(0), 0.0f) &
+                          poly_float::equal(input(kAnalogDrift)->at(0), 0.0f) &
+                          poly_float::equal(input(kAnalogVoiceSpread)->at(0), 0.0f);
+      for (int p = 1; p < retained; ++p)
+        aligned &= poly_int::equal(phases_[p], phases_[0]);
+      aligned &= utils::swapStereo(aligned);
+      if (aligned.anyMask()) {
+        // Only newly enabled pairs need a starting phase. Never move the
+        // running oscillators, or resume a stale phase from an inactive pair.
+        for (int p = retained; p < pairs; ++p)
+          phases_[p] = utils::maskLoad(phases_[p], phases_[0], aligned);
+        // Scale the targets before the existing per-pair crossfade so the
+        // incoming and outgoing voice counts each keep their own gain.
+        const poly_float sum = center_amplitude_ + detuned_amplitude_ * (pairs - 1);
+        center_amplitude_ = utils::maskLoad(center_amplitude_, center_amplitude_ / sum, aligned);
+        detuned_amplitude_ = utils::maskLoad(detuned_amplitude_, detuned_amplitude_ / sum, aligned);
+      }
+    }
+    current_center_amplitude = utils::maskLoad(current_center_amplitude, center_amplitude_, reset_mask);
+    current_detuned_amplitude = utils::maskLoad(current_detuned_amplitude, detuned_amplitude_, reset_mask);
     switch (waveform) {
       case analog::kSine:
         processAnalogChunk<analog::kSine>(num_samples, current_center_amplitude, current_detuned_amplitude);
@@ -2954,6 +3007,28 @@ namespace vital {
     poly_float* raw = output(kRaw)->buffer;
     stereoBlend(raw, num_samples, reset_mask);
     ageAnalogWave(raw, num_samples);
+
+    // An automation boundary can leave just one sample for the pair
+    // ramps. Bridge short blocks from the last audible bank sample for
+    // 1.5 ms. Never carry the old note into a retrigger or fade the sub.
+    if (previous_unison_ != unison_ || bank_fade_position_ < 1.0f) {
+      const mono_float length = getSampleRate() * 0.0015f;
+      if (previous_unison_ != unison_) {
+        bank_fade_from_ = last_bank_sample_;
+        bank_fade_position_ = num_samples < length ? 0.0f : 1.0f;
+        bank_fade_mask_ = active_voice_mask;
+      }
+      bank_fade_mask_ &= active_voice_mask & ~reset_mask;
+      if (!bank_fade_mask_.anyMask() || waveform > analog::kSquare)
+        bank_fade_position_ = 1.0f;
+      for (int i = 0; i < num_samples && bank_fade_position_ < 1.0f; ++i) {
+        bank_fade_position_ = utils::min(1.0f, bank_fade_position_ + 1.0f / length);
+        const mono_float t = bank_fade_position_;
+        const poly_float sample = utils::interpolate(bank_fade_from_, raw[i], t * t * (3.0f - 2.0f * t));
+        raw[i] = utils::maskLoad(raw[i], sample, bank_fade_mask_);
+      }
+    }
+    last_bank_sample_ = raw[num_samples - 1];
     addAnalogSub(raw, num_samples, reset_mask);
     addAnalogNoise(raw, num_samples, reset_mask);
     ageAnalogLevel(raw, num_samples, reset_mask);
@@ -3012,14 +3087,15 @@ namespace vital {
     }
 
     // Wear moves the pulse width and triangle slopes.
-    const poly_float shape_offset = (waveform == analog::kSquare || waveform == analog::kTriangle) ?
-                                    wear_shape_ : poly_float(0.0f);
+    constexpr bool wear_changes_shape = waveform == analog::kSquare || waveform == analog::kTriangle;
+    const poly_float shape_start = wear_changes_shape ? previous_shape_ : poly_float(0.0f);
+    const poly_float shape_change = wear_changes_shape ? wear_shape_ - previous_shape_ : poly_float(0.0f);
 
     // Shape 0 on every lane lets the saw and sine skip their Shape work.
     poly_float loudest_shape = 0.0f;
     for (int i = 0; i < num_samples; ++i)
-      loudest_shape = utils::max(loudest_shape, shape_buffer[i] + shape_offset);
-    const bool shaped = loudest_shape.sum() > 0.0f;
+      loudest_shape = utils::max(loudest_shape, shape_buffer[i]);
+    const bool shaped = wear_changes_shape || loudest_shape.sum() > 0.0f;
 
     // The two Distortion slots. For Analog oscillators their order doesn't
     // matter: FM adds up, Hard Sync ratios multiply, and ring mods multiply.
@@ -3064,7 +3140,12 @@ namespace vital {
     }
 
     const poly_mask all_lanes = poly_int(analog::kUninitializedStep);
-    const int num_phase_updates = (poly_float::kSize - 1 + num_active_voices * active_oscillators_) / poly_float::kSize;
+    const poly_mask reset = getResetMask(kReset);
+    const bool changing = waveform <= analog::kSquare && previous_unison_ != unison_ &&
+                          (active_voice_mask & ~reset).anyMask();
+    const int previous_count = previous_unison_ + previous_unison_ % 2;
+    const int count = changing ? std::max(previous_count, active_oscillators_) : active_oscillators_;
+    const int num_phase_updates = (poly_float::kSize - 1 + num_active_voices * count) / poly_float::kSize;
     for (int n = 1; n <= num_phase_updates; ++n) {
       // Detuned blocks accumulate first; the centre block (0) runs last and blends.
       const int p = n % num_phase_updates;
@@ -3079,18 +3160,45 @@ namespace vital {
       analog::LaneState state = single_voice ? compactAndLoadState(analog_states_ + 2 * p, active_voice_mask)
                                              : analog_states_[p];
 
-      // Lanes past the last unison oscillator stay silent.
-      poly_mask valid = all_lanes;
-      if (single_voice && (p + 1) * static_cast<int>(poly_float::kSize) > active_oscillators_)
-        valid = active_voice_mask;
-
-      poly_float delta_phase_inc_mult = (phase_inc_mult - current_phase_inc_mult) * sample_inc;
+      // A packed vector holds two pairs of a single note, otherwise
+      // it holds one pair for each of two notes.
+      auto lanesFor = [&](int members) -> poly_mask {
+        const int remaining = members - p * (single_voice ? 4 : 2);
+        if (remaining <= 0)
+          return poly_int(0);
+        return single_voice && remaining == 2 ? active_voice_mask : all_lanes;
+      };
+      const poly_mask valid = lanesFor(count);
       poly_float center_mult = center ? current_center_amplitude : poly_float(1.0f);
       poly_float detuned_mult = center ? current_detuned_amplitude : poly_float(1.0f);
       poly_float delta_center = center ? (center_amplitude - current_center_amplitude) * sample_inc : poly_float(0.0f);
       poly_float delta_detuned = center ? (detuned_amplitude - current_detuned_amplitude) * sample_inc :
                                           poly_float(0.0f);
+      if (changing) {
+        // Keep retiring pairs running for one block. Weight each pair
+        // separately so a disappearing oscillator fades out even when
+        // other detuned pairs remain. Newly struck notes start at target.
+        const poly_mask old_lanes = lanesFor(previous_count);
+        const poly_mask new_lanes = lanesFor(active_oscillators_);
+        const poly_float target = (center ? center_amplitude : detuned_amplitude) & new_lanes;
+        center_mult = (center ? current_center_amplitude : current_detuned_amplitude) & old_lanes;
+        center_mult = utils::maskLoad(center_mult, target, reset);
+        delta_center = (target - center_mult) * sample_inc;
+        detuned_mult = 1.0f;
+        delta_detuned = 0.0f;
+        current_phase_inc_mult = utils::maskLoad(phase_inc_mult, current_phase_inc_mult, old_lanes & new_lanes);
+      }
+      const poly_float delta_phase_inc_mult = (phase_inc_mult - current_phase_inc_mult) * sample_inc;
       poly_float coefficient = noise_coefficient;
+      // The centre ramp exists in both channels. In packed mode the
+      // other two lanes here are the first detuned pair, not the centre.
+      poly_float bias = single_voice ? compactAndLoadVoice(unison_bias_ + 2 * p, active_voice_mask) : unison_bias_[p];
+      if (center && unison_ % 2)
+        bias &= ~(single_voice ? active_voice_mask : constants::kFullMask);
+      const poly_float colour = voiceValue(previous_character_);
+      const poly_float change = (voiceValue(character_) - colour) * sample_inc;
+      const bool join = changing && center && previous_unison_ % 2 == 0 && unison_ % 2;
+      const poly_mask right = ~constants::kLeftMask & active_voice_mask & ~reset;
 
       // Each slot's amount, gliding from the last block, per unison oscillator.
       poly_float amounts[2], amount_deltas[2];
@@ -3104,11 +3212,12 @@ namespace vital {
       }
 
       for (int i = 0; i < num_samples; ++i) {
-        current_phase_inc_mult += delta_phase_inc_mult;
-        poly_float increment = inc_buffer[i] * current_phase_inc_mult;
-        phase += utils::toInt(increment);
+        const poly_float multiplier = current_phase_inc_mult + delta_phase_inc_mult * (i + 1);
+        poly_float increment = inc_buffer[i] * multiplier;
+        phase += phaseStep(increment);
         poly_float t = analog::phaseToCycles(phase + offset_buffer[i]);
-        poly_float cycles_per_sample = utils::max(increment * analog::kPhaseToCycles, analog::kMinCyclesPerSample);
+        poly_float cycles_per_sample = utils::clamp(increment * analog::kPhaseToCycles, analog::kMinCyclesPerSample, 0.5f);
+        poly_float shape_offset = shape_start + shape_change * ((i + 1) * sample_inc);
         poly_float shape = voiceValue(utils::clamp(shape_buffer[i] + shape_offset, 0.0f, 1.0f));
         coefficient += noise_coefficient_delta;
         for (int s = 0; s < 2; ++s)
@@ -3148,6 +3257,21 @@ namespace vital {
           value = analogSample<waveform>(state, t, cycles_per_sample, poly_float(1.0f) / cycles_per_sample, shape,
                                          coefficient, shaped);
 
+        if constexpr (waveform == analog::kSaw) {
+          // Slightly different charging curves and output levels per
+          // circuit. The bend vanishes at the ends of the ramp so the
+          // height of the band-limited reset remains the same.
+          const poly_float amount = colour + change * (i + 1);
+          const poly_float bend = sync ? poly_float(0.0f) :
+              (poly_float(0.18f) + bias * 0.07f) * (poly_float(1.0f) - value * value);
+          value += amount * value * (bend + bias * 0.055f);
+        }
+        if constexpr (waveform <= analog::kSquare)
+          value *= bandGain(increment);
+        // When the inner pair becomes a single centre oscillator, let
+        // the outgoing right ramp fade into the left before locking phase.
+        if (join)
+          value += ((utils::swapStereo(value) - value) & right) * ((i + 1) * sample_inc);
         if (rm) {
           for (int s = 0; s < 2; ++s) {
             if (slots[s].modulation == kAnalogRm)
@@ -3160,6 +3284,14 @@ namespace vital {
         VITAL_ASSERT(utils::isFinite(audio_out[i]));
       }
 
+      if (join) {
+        phase = utils::maskLoad(phase, utils::swapStereo(phase), right);
+        if (sync || fm) {
+          analog::LaneState::visitFields([right](auto& field) {
+            field = utils::maskLoad(field, utils::swapStereo(field), right);
+          }, state);
+        }
+      }
       if (single_voice) {
         expandAndWriteVoice(phases_ + 2 * p, phase, active_voice_mask);
         expandAndWriteState(analog_states_ + 2 * p, state, active_voice_mask);
@@ -3175,6 +3307,15 @@ namespace vital {
   }
 
   void SynthOscillator::resetAnalog(poly_mask reset_mask) {
+    // A recycled lane must not leak the previous note before its trigger.
+    wear_dc_ &= ~reset_mask;
+    wear_edge_ &= ~reset_mask;
+    ramp_edge_ &= ~reset_mask;
+    crackle_ &= ~reset_mask;
+    noise_low_ &= ~reset_mask;
+    noise_mid_ &= ~reset_mask;
+    noise_high_ &= ~reset_mask;
+    ripple_dc_ &= ~reset_mask;
     // Pitched noise restarts the same pattern on every note, so its timbre is
     // repeatable; white noise gets fresh randomness per note.
     static constexpr uint32_t kLfsrSeed = 0x1d3b;
@@ -3185,9 +3326,54 @@ namespace vital {
 
     const int octave = utils::iclamp(static_cast<int>(std::roundf(input(kSubOctave)->at(0)[0])),
                                      0, analog::kNumSubOctaves - 1);
+    const bool pitched = input(kAnalogWaveform)->at(0)[0] < analog::kWhiteNoise;
     for (int v = 0; v < kNumVoicesPerProcess; ++v) {
       if (!reset_mask[2 * v])
         continue;
+
+      // Independent ramps in a detuned bank do not all discharge on the
+      // first sample. Keep fixed offsets for a repeatable attack. The
+      // user's phase control rotates the whole bank and randomization
+      // gradually replaces these offsets, including in Frozen mode.
+      if (pitched) {
+        const int left = 2 * v;
+        const mono_float detune = utils::clamp(input(kUnisonDetune)->at(0)[left], 0.0f, 100.0f);
+        const mono_float range = utils::clamp(input(kDetuneRange)->at(0)[left], 0.0f, 48.0f);
+        const mono_float width = utils::min(detune * range * 0.05f, 1.0f);
+        const mono_float amount = width * (1.0f - utils::clamp(input(kRandomPhase)->at(0)[left], 0.0f, 1.0f));
+        const bool frozen = std::roundf(input(kRandomPhaseMode)->at(0)[0]) == kRandomPhaseFrozen;
+        const uint32_t card = frozen ? 0 : voice_card_.index * kNumVoicesPerProcess + v + 1;
+        const uint32_t seed = analog::mixSeed(voice_card_.salt ^ analog::mixSeed(card));
+        // Freeze the small saw level and curve tolerances along with
+        // the phase offsets. Explicit Voice Spread still varies by card.
+        const uint32_t circuit = frozen ? analog::mixSeed(voice_card_.salt ^ analog::mixSeed(1)) : seed;
+        for (int i = 0; i < kNumPolyPhase; ++i) {
+          unison_bias_[i].set(left, cardBipolar(analog::mixSeed(circuit + 48 + 2 * i)));
+          unison_bias_[i].set(left + 1, cardBipolar(analog::mixSeed(circuit + 49 + 2 * i)));
+        }
+        for (int i = unison_ % 2; i < active_oscillators_ / 2; ++i) {
+          for (int side = 0; side < 2; ++side) {
+            const int member = 2 * i + side;
+            const mono_float jitter = cardBipolar(analog::mixSeed(seed + 64 + member));
+            mono_float cycles;
+            if (unison_ == 2)
+              cycles = side * 0.23f + jitter * 0.04f;
+            else if (unison_ == 3)
+              // Leave unequal gaps to the centre. Opposite phases here
+              // hollow out the attack when the outer pitches converge.
+              cycles = (side == 0 ? 0.02f : 0.20f) + jitter * 0.025f;
+            else {
+              // A jittered low-discrepancy sequence avoids both a single
+              // loud transient and an evenly spaced, cancelling phase set.
+              const mono_float turn = (member + 1) * 0.618034f;
+              cycles = (turn - std::floor(turn) - 0.5f) * 0.76f + jitter * 0.115f;
+            }
+            const int lane = left + side;
+            const uint32_t offset = static_cast<int64_t>(cycles * amount * 4294967296.0);
+            phases_[i].set(lane, phases_[i][lane] + offset);
+          }
+        }
+      }
 
       const mono_float random = random_generator_.next() * 0.5f + 0.5f;
       const uint32_t voice_seed = analog::mixSeed(static_cast<uint32_t>(random * 16777215.0f) ^ kSeedStep);
@@ -3233,22 +3419,21 @@ namespace vital {
 
     // A silent sub still keeps time, so it stays locked when it is raised.
     if (loudest.sum() <= 0.0f) {
-      for (int i = 0; i < num_samples; ++i) {
-        poly_int increment = utils::toInt(phase_inc_buffer[i]);
-        sub_phase_ += octave_shift == 1 ? utils::shiftRight<1>(increment) : utils::shiftRight<2>(increment);
-      }
+      const mono_float divisor = octave_shift == 1 ? 0.5f : 0.25f;
+      for (int i = 0; i < num_samples; ++i)
+        sub_phase_ += phaseStep(phase_inc_buffer[i] * divisor);
       return;
     }
 
     if (waveform == analog::kSubSine)
       renderSub<analog::kSubSine>(audio_out, num_samples, phase_inc_buffer, level, sub_phase_, octave_shift,
-                                  reset_mask, trigger_offset, sub_gain_);
+                                  reset_mask, trigger_offset, previous_sub_gain_, sub_gain_);
     else if (waveform == analog::kSubTriangle)
       renderSub<analog::kSubTriangle>(audio_out, num_samples, phase_inc_buffer, level, sub_phase_, octave_shift,
-                                      reset_mask, trigger_offset, sub_gain_);
+                                  reset_mask, trigger_offset, previous_sub_gain_, sub_gain_);
     else
       renderSub<analog::kSubSquare>(audio_out, num_samples, phase_inc_buffer, level, sub_phase_, octave_shift,
-                                    reset_mask, trigger_offset, sub_gain_);
+                                  reset_mask, trigger_offset, previous_sub_gain_, sub_gain_);
   }
 
   void SynthOscillator::setVoiceCardSalt(const std::string& salt) {
@@ -3256,7 +3441,32 @@ namespace vital {
     for (char c : salt)
       hash = (hash ^ static_cast<uint8_t>(c)) * 0x01000193u;
     voice_card_.salt = hash;
+    voice_card_.oscillator = salt.size() == 5 && salt.compare(0, 4, "osc_") == 0 ? salt[4] - '1' : -1;
     voice_card_.ready = false;
+  }
+
+  void SynthOscillator::DriftPath::restart(poly_mask mask) {
+    const poly_int time = analog::nextRandom(initial);
+    const poly_int first = analog::nextRandom(time);
+    const poly_int second = analog::nextRandom(first);
+    phase = utils::maskLoad(phase, analog::randomUnipolar(time), mask);
+    start = utils::maskLoad(start, analog::randomBipolar(first), mask);
+    end = utils::maskLoad(end, analog::randomBipolar(second), mask);
+    random = utils::maskLoad(random, second, mask);
+  }
+
+  poly_float SynthOscillator::DriftPath::advance(poly_float cycles) {
+    // Each lane has its own clock. A note or a knot on one voice may
+    // never move the destinations of the other voice in the SIMD pair.
+    phase += cycles;
+    const poly_mask next = poly_float::greaterThanOrEqual(phase, 1.0f);
+    if (next.anyMask()) {
+      phase = utils::maskLoad(phase, phase - 1.0f, next);
+      start = utils::maskLoad(start, end, next);
+      random = utils::maskLoad(random, analog::nextRandom(random), next);
+      end = utils::maskLoad(end, analog::randomBipolar(random), next);
+    }
+    return start + (end - start) * (phase * phase * (poly_float(3.0f) - phase * 2.0f));
   }
 
   void SynthOscillator::ageAnalogPitch(int num_samples, poly_mask reset_mask, poly_mask active_mask) {
@@ -3269,163 +3479,259 @@ namespace vital {
     poly_float largest = utils::max(utils::max(utils::max(drift, spread), utils::max(sag, wear)),
                                     utils::max(noise, hum));
     poly_mask aged = poly_float::greaterThan(largest, 0.0f);
-    // Nothing to do with every amount at 0, once the pitch and level have glided back.
+    previous_wear_ = utils::maskLoad(wear_amount_, wear, reset_mask);
+    previous_noise_ = utils::maskLoad(noise_amount_, noise, reset_mask);
+    previous_hum_ = utils::maskLoad(hum_amount_, hum, reset_mask);
+    wear_amount_ = wear;
+    noise_amount_ = noise;
+    hum_amount_ = hum;
+    previous_shape_ = wear_shape_;
+    previous_sub_gain_ = sub_gain_;
+    // A clean single oscillator remains sample-identical. Stack members
+    // have some intrinsic colour even before the aging controls are raised.
+    previous_character_ = character_;
+    const mono_float stack_colour = unison_ > 1 ? 0.72f : 0.0f;
+    character_ = utils::max(poly_float(stack_colour), utils::max(wear, utils::max(drift, spread)));
+    previous_character_ = utils::maskLoad(previous_character_, character_, reset_mask);
+    warmup_ &= ~reset_mask;
     poly_mask settled = poly_float::equal(drift_ratio_, 1.0f) & poly_float::equal(drift_target_gain_, 1.0f);
-    if (!aged.anyMask() && !(~settled).anyMask()) {
-      wear_amount_ = 0.0f;
-      noise_amount_ = 0.0f;
-      hum_amount_ = 0.0f;
+    const bool clean = !aged.anyMask() && !(~settled).anyMask() && unison_ == 1;
+    if (clean) {
       wear_shape_ = 0.0f;
+      previous_shape_ &= ~reset_mask;
       sub_gain_ = 1.0f;
-      return;
+      if (!reset_mask.anyMask())
+        return;
     }
 
-    if (!voice_card_.ready) {
+    if (!voice_card_.ready || reset_mask.anyMask()) {
+      // Initial conditions fitted to isolated oscillator pitch sweeps.
+      // Further motion is generated continuously, with no audio tables.
+      constexpr uint32_t calibration[] = { 2680559488u, 1045945130u, 3913008584u };
+      const int slot = voice_card_.oscillator;
+      const poly_mask restart = voice_card_.ready ? reset_mask : constants::kFullMask;
       for (int v = 0; v < kNumVoicesPerProcess; ++v) {
+        if (!restart[2 * v])
+          continue;
+        // A line of detached notes should retrigger the same pitch contour
+        // even if voice allocation rotates. Overlapping notes get separate
+        // contours. Fixed Spread, level and wear still belong to the card.
+        const float pressed = input(kNotePressed)->source->trigger_value[2 * v];
+        const bool lead = pressed > 0.0f ? pressed == 1.0f : voice_card_.index == 0 && v == 0;
+        const bool calibrated = lead && slot >= 0 && slot < 3;
         const uint32_t card = analog::mixSeed(voice_card_.salt ^
             analog::mixSeed(static_cast<uint32_t>(voice_card_.index * kNumVoicesPerProcess + v + 1)));
         for (int side = 0; side < 2; ++side) {
           const int lane = 2 * v + side;
+          thermal_.initial.set(lane, calibrated ? calibration[slot] : analog::mixSeed(card + 3));
+          // The middle circuit occupies both sides of an odd stack.
+          // Pair 1 is sharp on the left, flat on the right.
+          const bool bank = calibrated && slot == 0;
+          unison_drift_[0].initial.set(lane, bank && side == 0 ? calibration[1] : analog::mixSeed(card + 16 + side));
+          unison_drift_[1].initial.set(lane, bank ? calibration[side == 0 ? 2 : 0] : analog::mixSeed(card + 18 + side));
+          if (voice_card_.ready)
+            continue;
           voice_card_.pitch.set(lane, cardBipolar(analog::mixSeed(card + 1)));
           voice_card_.level.set(lane, cardBipolar(analog::mixSeed(card + 2)));
-          drift_random_.set(lane, analog::mixSeed(card + 4));
+          contact_random_.set(lane, analog::mixSeed(card + 10));
           noise_random_.set(lane, analog::mixSeed(card + 5));
           voice_card_.sub_level.set(lane, cardBipolar(analog::mixSeed(card + 6)));
           voice_card_.shape.set(lane, cardBipolar(analog::mixSeed(card + 7)));
           voice_card_.asymmetry.set(lane, cardBipolar(analog::mixSeed(card + 8)));
-          // Every unison oscillator lane has its own wander.
-          for (int i = 0; i < kNumPolyPhase; ++i)
-            unison_random_[i].set(lane, analog::mixSeed(card + 16 + 2 * i + side));
+          for (int i = 0; i < kNumPolyPhase; ++i) {
+            const int member = 2 * i + side;
+            if (i >= 2)
+              unison_drift_[i].initial.set(lane, analog::mixSeed(card + 16 + member));
+            unison_trim_[i].set(lane, cardBipolar(analog::mixSeed(card + 32 + member)));
+          }
         }
       }
+      thermal_.restart(restart);
+      for (auto& path : unison_drift_)
+        path.restart(restart);
       voice_card_.ready = true;
     }
+    if (clean)
+      return;
+    const double seconds = static_cast<double>(num_samples) / getSampleRate();
+    // The measured excursion at 65% is about 19% of the excursion at
+    // maximum. Increase the rate with the depth, in place of a second knob.
+    const poly_float squared = drift * drift;
+    const poly_float turns = (poly_float(0.1f) + squared * 0.9f) * static_cast<float>(seconds / 2.47);
+    poly_float slow = thermal_.advance(turns);
+    if (unison_ > 1 && unison_ % 2) {
+      const poly_float middle = unison_drift_[0].advance(turns);
+      slow = utils::maskLoad(utils::swapStereo(middle), middle, constants::kLeftMask);
+    }
+    warmup_ = utils::min(warmup_ + static_cast<float>(seconds / 0.060), 1.0f);
+    const poly_float ramp = warmup_ * warmup_ * (poly_float(3.0f) - warmup_ * 2.0f);
+    const poly_float depth = squared * (poly_float(1.0f) + squared * squared * 2.0f) * (55.0f / 3.0f) * ramp;
+    const poly_float wandering = slow * depth;
 
-    // Exact steps of the drift processes over this block, so block size doesn't matter.
-    const mono_float seconds = static_cast<mono_float>(num_samples) / getSampleRate();
-    const mono_float wander_keep = std::exp(-seconds / kWanderSeconds);
-    const mono_float wander_scale = kUniformToUnitVariance * std::sqrt(1.0f - wander_keep * wander_keep);
-    const mono_float jitter_keep = std::exp(-seconds / kJitterSeconds);
-    const mono_float smooth = 1.0f - std::exp(-seconds / kWanderSmoothSeconds);
-    drift_random_ = analog::nextRandom(drift_random_);
-    drift_wander_ = drift_wander_ * wander_keep + analog::randomBipolar(drift_random_) * wander_scale;
-    drift_random_ = analog::nextRandom(drift_random_);
-    drift_jitter_ = drift_jitter_ * jitter_keep + analog::randomBipolar(drift_random_) *
-                    (kUniformToUnitVariance * std::sqrt(1.0f - jitter_keep * jitter_keep));
-    drift_wander_smooth_ += (drift_wander_ - drift_wander_smooth_) * smooth;
-
-    wear_amount_ = wear;
-    noise_amount_ = noise;
-    hum_amount_ = hum;
-
-    // The supply load follows the voice count; a new note joins the supply as it is.
+    // A chord first pulls down the rail, then depletes the reservoir.
+    // Recovery is slower. A recycled card joins the load already present.
     const mono_float voices = utils::max(input(kSoundingVoices)->at(0)[0] - 1.0f, 0.0f);
-    const mono_float target_load = 1.0f - std::exp(-voices / kSagVoices);
-    sag_load_ = utils::maskLoad(sag_load_, poly_float(target_load), reset_mask);
-    sag_load_ += (poly_float(target_load) - sag_load_) * (1.0f - std::exp(-seconds / kSagSeconds));
+    const poly_float load = 1.0f - std::exp(-voices / kSagVoices);
+    auto follow = [seconds, load, reset_mask](poly_float& state, double attack, double release) {
+      state = utils::maskLoad(state, load, reset_mask);
+      poly_float rising = static_cast<mono_float>(1.0 - std::exp(-seconds / attack));
+      poly_float falling = static_cast<mono_float>(1.0 - std::exp(-seconds / release));
+      state += (load - state) * utils::maskLoad(falling, rising, poly_float::greaterThan(load, state));
+    };
+    follow(sag_load_, 0.012, 0.093);
+    follow(sag_reservoir_, 0.094, 0.39);
+    const poly_float rail = sag_load_ * 0.68f + sag_reservoir_ * 0.32f;
+    const poly_float pull = sag * sag;
+    const poly_float calibration = spread * (poly_float(0.15f) + spread * 0.85f);
 
-    poly_float cents = drift * drift * (drift_wander_smooth_ * kWanderCents + drift_jitter_ * kJitterCents) +
-                       spread * spread * voice_card_.pitch * kSpreadCents -
-                       sag * sag * sag_load_ * kSagCents;
+    poly_float cents = wandering + calibration * voice_card_.pitch * kSpreadCents -
+                       pull * (poly_float(0.12f) + pull * 0.88f) * rail * kSagCents;
     poly_float ratio = utils::maskLoad(poly_float(1.0f), futils::midiOffsetToRatio(cents * 0.01f), aged);
-    poly_float gain = futils::dbToMagnitude(spread * voice_card_.level * kSpreadDb) *
-                      (poly_float(1.0f) - sag * sag_load_ * kSagLevel);
+    poly_float gain = futils::dbToMagnitude(calibration * voice_card_.level * kSpreadDb) *
+                      (poly_float(1.0f) - pull * rail * kSagLevel);
     drift_target_gain_ = utils::maskLoad(poly_float(1.0f), gain, aged);
-    sub_gain_ = utils::maskLoad(poly_float(1.0f), futils::dbToMagnitude(spread * voice_card_.sub_level * kSpreadSubDb),
-                                aged);
-    wear_shape_ = wear_amount_ * (poly_float::abs(voice_card_.shape) * kWearShape +
-                                  poly_float::abs(drift_wander_smooth_) * kWearShapeWander);
+    sub_gain_ = utils::maskLoad(poly_float(1.0f),
+                                futils::dbToMagnitude(calibration * voice_card_.sub_level * kSpreadSubDb), aged);
+    wear_shape_ = wear * (poly_float(0.072f) + poly_float::abs(voice_card_.shape) * 0.22f +
+                          slow * 0.048f);
+    previous_shape_ = utils::maskLoad(previous_shape_, wear_shape_, reset_mask);
 
     // A lone voice also fills the other voice's lanes with its unison, as the
     // phase increments do. A new note starts on its own pitch.
+    poly_float start = utils::maskLoad(drift_ratio_, ratio, reset_mask);
+    start = utils::maskLoad(utils::swapVoices(start), start, active_mask);
     ratio = utils::maskLoad(utils::swapVoices(ratio), ratio, active_mask);
-    poly_float current = utils::maskLoad(drift_ratio_, ratio, reset_mask);
-    poly_float delta = (ratio - current) * (1.0f / num_samples);
+    const poly_float delta = (ratio - start) * (1.0f / num_samples);
     poly_float* increments = phase_inc_buffer_->buffer;
-    for (int i = 0; i < num_samples; ++i) {
-      current += delta;
-      increments[i] *= current;
-    }
+    for (int i = 0; i < num_samples; ++i)
+      increments[i] *= start + delta * (i + 1);
     drift_ratio_ = ratio;
 
-    // Each unison oscillator wanders on its own too. The unison multipliers
-    // glide from the last block's, so they only need this block's target.
-    poly_float unison_depth = drift * drift * (kUnisonWanderCents * 0.01f);
-    for (int i = 0; i < kNumPolyPhase; ++i) {
-      unison_random_[i] = analog::nextRandom(unison_random_[i]);
-      unison_wander_[i] = unison_wander_[i] * wander_keep + analog::randomBipolar(unison_random_[i]) * wander_scale;
-      poly_float unison_ratio = utils::maskLoad(poly_float(1.0f),
-                                                futils::midiOffsetToRatio(unison_wander_[i] * unison_depth), aged);
-      phase_inc_mults_[i] *= unison_ratio;
+    // Odd stacks represent their centre oscillator twice, once per channel.
+    // Keep that pair locked to the sub. Only setPhaseIncMults' live pairs
+    // can take a multiplier, otherwise unused entries compound every block.
+    for (int i = unison_ % 2; i < active_oscillators_ / 2; ++i) {
+      // Replace the common pitch motion, keeping only the shared supply
+      // and the card's tuning. Spread adds individual trim errors too.
+      const poly_float motion = unison_drift_[i].advance(turns);
+      const poly_float offset = (motion - slow) * depth + unison_trim_[i] * calibration * 9.0f;
+      phase_inc_mults_[i] *= futils::midiOffsetToRatio(offset * 0.01f);
       from_phase_inc_mults_[i] = utils::maskLoad(from_phase_inc_mults_[i], phase_inc_mults_[i], reset_mask);
     }
   }
 
   void SynthOscillator::ageAnalogWave(poly_float* audio_out, int num_samples) {
-    if (!poly_float::greaterThan(wear_amount_, 0.0f).anyMask())
+    const bool saw = input(kAnalogWaveform)->at(0)[0] == analog::kSaw;
+    const bool colour = saw && poly_float::greaterThan(utils::max(previous_character_, character_), 0.0f).anyMask();
+    const poly_float drive = saw && unison_ > 1 ? 1.0f : 0.0f;
+    const poly_float start_drive = utils::maskLoad(stack_drive_, drive, getResetMask(kReset));
+    stack_drive_ = drive;
+    if (!colour && start_drive.sum() == 0.0f && !poly_float::greaterThan(utils::max(previous_wear_, wear_amount_), 0.0f).anyMask())
       return;
 
-    // The edge softens with Wear squared, from none to about 1 kHz.
-    const mono_float sample_rate = getSampleRate();
-    poly_float edge_seconds = wear_amount_ * wear_amount_ * kWearEdgeSeconds;
-    poly_float edge_coefficient = 1.0f;
-    for (int lane = 0; lane < poly_float::kSize; ++lane) {
-      if (edge_seconds[lane] > 0.0f)
-        edge_coefficient.set(lane, 1.0f - std::exp(-1.0f / (edge_seconds[lane] * sample_rate)));
-    }
-    const mono_float mean_coefficient = 1.0f - std::exp(-1.0f / (kWearMeanSeconds * sample_rate));
-    poly_float asymmetry = wear_amount_ * voice_card_.asymmetry * kWearAsymmetry;
-
+    // A mismatched output stage bends the two halves differently. Reduce
+    // its headroom gradually and remove DC from just the nonlinear change.
+    const mono_float rate = getSampleRate();
+    const mono_float dc = 1.0f - std::exp(-2.0f * kPi * 5.0f / rate);
+    const poly_float bias = poly_float(0.16f) + voice_card_.asymmetry * 0.085f;
+    const poly_float edge = (poly_float(1.0f) + voice_card_.shape * 0.15f) * (rate * kWearEdgeSeconds);
+    const poly_float delta = (wear_amount_ - previous_wear_) * (1.0f / num_samples);
+    const poly_float colour_delta = (character_ - previous_character_) * (1.0f / num_samples);
+    const poly_float drive_delta = (drive - start_drive) * (1.0f / num_samples);
     for (int i = 0; i < num_samples; ++i) {
-      poly_float value = audio_out[i];
-      poly_float square = value * value;
-      wear_square_mean_ += (square - wear_square_mean_) * mean_coefficient;
-      value += asymmetry * (square - wear_square_mean_);
-      wear_edge_ += (value - wear_edge_) * edge_coefficient;
-      audio_out[i] = wear_edge_;
+      const poly_float wear = previous_wear_ + delta * (i + 1);
+      const poly_float x = audio_out[i];
+      // A bank of saws shares the mixer's headroom. A single soft knee
+      // rounds coincident peaks and fills in the quieter parts of a beat.
+      // Wear changes the same stage, without a second saturation pass.
+      const poly_float stack = start_drive + drive_delta * (i + 1);
+      const poly_float loading = stack * wear;
+      const poly_float knee = poly_float(0.52f) + stack * 0.66f + loading * 0.65f;
+      const poly_float drive_gain = poly_float(1.12f) + loading * 0.10f;
+      const poly_float limited = x * drive_gain / utils::sqrt(poly_float(1.0f) + x * x * knee);
+      const poly_float mix = stack + wear * (poly_float(1.0f) - stack);
+      const poly_float asymmetry = poly_float(1.0f) - stack * (poly_float(1.0f) - wear);
+      const poly_float change = limited - x + asymmetry * bias * limited * limited;
+      wear_dc_ += (change - wear_dc_) * dc;
+      const poly_float value = x + mix * (change - wear_dc_);
+      // A leaky integrator with a progressively slower reset. This form
+      // reaches dry exactly at zero without dividing by a time constant.
+      // Finite reset speed rolls off the upper partials of an aged
+      // ramp. Both stages become identities on a clean single saw.
+      const poly_float amount = previous_character_ + colour_delta * (i + 1);
+      const poly_float reset = colour ? amount * (poly_float(1.55f) - amount * 0.55f) * (rate * 0.0000098f)
+                                       : poly_float(0.0f);
+      const poly_float lag = edge * wear * wear + reset;
+      wear_edge_ = (value + lag * wear_edge_) / (poly_float(1.0f) + lag);
+      ramp_edge_ = (wear_edge_ + reset * ramp_edge_) / (poly_float(1.0f) + reset);
+      audio_out[i] = ramp_edge_;
     }
   }
 
   void SynthOscillator::addAnalogNoise(poly_float* audio_out, int num_samples, poly_mask reset_mask) {
-    if (!poly_float::greaterThan(utils::max(noise_amount_, hum_amount_), 0.0f).anyMask())
+    const bool noisy = poly_float::greaterThan(utils::max(noise_amount_, previous_noise_), 0.0f).anyMask();
+    const bool humming = poly_float::greaterThan(utils::max(hum_amount_, previous_hum_), 0.0f).anyMask();
+    if (!noisy && !humming)
       return;
 
-    const mono_float sample_rate = getSampleRate();
-    poly_float hiss = noise_amount_ * noise_amount_ * kHissLevel;
-    poly_float hum = hum_amount_ * hum_amount_ * kHumLevel;
-    const bool humming = poly_float::greaterThan(hum, 0.0f).anyMask();
-    poly_float crackle_amount = utils::max(noise_amount_ - kCrackleStart, 0.0f) * (1.0f / (1.0f - kCrackleStart));
-    poly_float crackle_chance = crackle_amount * crackle_amount * (kCracklesPerSecond / sample_rate);
-    const bool crackles = poly_float::greaterThan(crackle_chance, 0.0f).anyMask() ||
-                          poly_float::notEqual(crackle_, 0.0f).anyMask();
-    const mono_float crackle_decay = std::exp(-1.0f / (kCrackleSeconds * sample_rate));
+    const mono_float rate = getSampleRate();
+    const poly_float noise_delta = (noise_amount_ - previous_noise_) * (1.0f / num_samples);
+    const poly_float hum_delta = (hum_amount_ - previous_hum_) * (1.0f / num_samples);
+    const mono_float low = 1.0f - std::exp(-2.0f * kPi * 170.0f / rate);
+    const mono_float mid = 1.0f - std::exp(-2.0f * kPi * 1650.0f / rate);
+    const mono_float high = 1.0f - std::exp(-2.0f * kPi * 11500.0f / rate);
+    const mono_float scale = kHissLevel * std::sqrt(rate / 48000.0f);
+    const mono_float dc = 1.0f - std::exp(-2.0f * kPi * 5.0f / rate);
+    const mono_float decay = std::exp(-1.0f / (kCrackleSeconds * rate));
 
-    // Rectifier ripple: mostly twice the mains frequency, with a little of the
-    // mains itself and higher harmonics. One SIMD sine gives all four.
-    const mono_float mains = input(kAnalogHumFrequency)->at(0)[0] >= 0.5f ? 60.0f : 50.0f;
-    const mono_float hum_increment = mains / sample_rate;
+    // Transformer leakage and rectifier ripple with phase lag in the higher
+    // harmonics. Keep the clock running through retriggers and frequency changes.
+    const double increment = (input(kAnalogHumFrequency)->at(0)[0] >= 0.5f ? 60.0 : 50.0) / rate;
     const poly_float harmonics(1.0f, 2.0f, 3.0f, 4.0f);
-    const poly_float harmonic_levels(0.5f, 0.8f, 0.35f, 0.2f);
-
+    const poly_float lag(0.0f, 0.09f, 0.17f, 0.27f);
+    const poly_float levels(0.42f, 0.8f, 0.16f, 0.25f);
+    // Chord tones can start in phase. Keep the common transformer hum
+    // from growing linearly with polyphony and smooth changes in load.
+    const mono_float count = utils::max(1.0f, input(kSoundingVoices)->at(0)[0]);
+    const mono_float trim_target = 1.0f / std::sqrt(count);
+    const mono_float trim_step = 1.0f - std::exp(-1.0f / (0.026f * rate));
     const poly_int trigger_offset = input(kReset)->source->trigger_offset;
     for (int i = 0; i < num_samples; ++i) {
-      noise_random_ = analog::nextRandom(noise_random_);
-      poly_float noise = analog::randomBipolar(noise_random_);
-      poly_float value = noise * hiss;
-
-      hum_phase_ += hum_increment;
-      hum_phase_ -= std::floor(hum_phase_);
-      if (humming)
-        value += hum * (analog::sinCycles(utils::mod(harmonics * hum_phase_)) * harmonic_levels).sum();
-
-      if (crackles) {
+      poly_float value = 0.0f;
+      if (noisy) {
+        const poly_float amount = previous_noise_ + noise_delta * (i + 1);
         noise_random_ = analog::nextRandom(noise_random_);
-        poly_mask pop = poly_float::lessThan(analog::randomUnipolar(noise_random_), crackle_chance);
-        crackle_ = utils::maskLoad(crackle_ * crackle_decay, noise * kCrackleLevel, pop);
-        value += crackle_ * noise;
-      }
+        const poly_float white = analog::randomBipolar(noise_random_);
+        // Band-limited thermal hiss plus low-frequency transistor noise.
+        noise_low_ += (white - noise_low_) * low;
+        noise_mid_ += (white - noise_mid_) * mid;
+        noise_high_ += (white - noise_high_) * high;
+        const poly_float hiss = noise_high_ * 0.65f + noise_mid_ * 0.65f + noise_low_ * 1.9f;
+        value = hiss * amount * amount * scale;
 
-      poly_mask silent = reset_mask & poly_int::greaterThan(trigger_offset, poly_int(i));
+        // Independent contact events with short decaying bursts. Turning
+        // crackle up never changes the sequence of the underlying hiss.
+        const poly_float dirt = utils::max(amount * 2.0f - 1.0f, 0.0f);
+        contact_random_ = analog::nextRandom(contact_random_);
+        const poly_float chance = dirt * dirt * (kCracklesPerSecond / rate);
+        const poly_mask pop = poly_float::lessThan(analog::randomUnipolar(contact_random_), chance);
+        crackle_ = utils::maskLoad(crackle_ * decay, white * 0.32f, pop);
+        value += crackle_ * dirt * (poly_float(0.65f) + noise_high_ * 0.55f);
+      }
+      hum_phase_ += increment;
+      if (hum_phase_ >= 1.0)
+        hum_phase_ -= 1.0;
+      if (humming) {
+        const poly_float amount = previous_hum_ + hum_delta * (i + 1);
+        const poly_float wave = analog::sinCycles(utils::mod(harmonics * static_cast<float>(hum_phase_) - lag));
+        const mono_float ripple = (wave * levels).sum();
+        // Reject only the DC produced when a note coincides with the ripple.
+        const poly_float modulation = audio_out[i] * (0.012f * ripple);
+        ripple_dc_ += (modulation - ripple_dc_) * dc;
+        hum_trim_ += (trim_target - hum_trim_) * trim_step;
+        value += amount * amount * (poly_float(kHumLevel * hum_trim_ * ripple) + modulation - ripple_dc_);
+      }
+      const poly_mask silent = reset_mask & poly_int::greaterThan(trigger_offset, poly_int(i));
       audio_out[i] += value & ~silent;
     }
   }

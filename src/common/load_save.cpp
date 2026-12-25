@@ -1850,7 +1850,9 @@ bool LoadSave::jsonToState(SynthBase* synth, std::map<std::string, String>& save
   // subsequent saves persist this marker instead of silently changing again.
   // Version 3 is Destroy's new Drive and Level defaults
   // (migrateDestroyDefaults). Version 4 is the Trance gate's Ramp up shape
-  // rising from silence (migrateTranceGateRampUp).
+  // rising from silence (migrateTranceGateRampUp). Version 5 applies the
+  // revised Analog aging curves to older patches too. Preserve every
+  // slider position and modulation depth, including zero for a clean saw.
   int engine_behavior_version = 1;
   if (data.count("engine_behavior_version") && data["engine_behavior_version"].is_number_integer())
     engine_behavior_version = data["engine_behavior_version"].get<int>();

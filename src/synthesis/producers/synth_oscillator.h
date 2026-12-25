@@ -519,11 +519,13 @@ namespace vital {
       // order, so its fixed tolerances are the same every time a patch loads.
       struct VoiceCard {
         VoiceCard() : counter(std::make_shared<int>(0)) { }
-        VoiceCard(const VoiceCard& other) : counter(other.counter), index((*counter)++), salt(other.salt) { }
+        VoiceCard(const VoiceCard& other) :
+            counter(other.counter), index((*counter)++), salt(other.salt), oscillator(other.oscillator) { }
         VoiceCard& operator=(const VoiceCard&) = delete;
         std::shared_ptr<int> counter;
         int index = 0;
         uint32_t salt = 0;
+        int oscillator = -1;
         bool ready = false;
         // Per lane, in [-1, 1]: pitch, level and sub level offsets, the
         // shape offset and the waveform asymmetry.
@@ -534,31 +536,60 @@ namespace vital {
         poly_float asymmetry = 0.0f;
       };
       VoiceCard voice_card_;
-      poly_int drift_random_ = 1;
-      poly_float drift_wander_ = 0.0f;
-      poly_float drift_wander_smooth_ = 0.0f;
-      poly_float drift_jitter_ = 0.0f;
+      // Independent random curves, clocked in seconds. The two sides of a
+      // voice share a trajectory except for actual detuned unison pairs.
+      struct DriftPath {
+        poly_int initial = 1;
+        poly_int random = 1;
+        poly_float start = 0.0f;
+        poly_float end = 0.0f;
+        poly_float phase = 0.0f;
+        void restart(poly_mask mask);
+        poly_float advance(poly_float cycles);
+      };
+      DriftPath thermal_;
+      poly_float warmup_ = 0.0f;
+      poly_float character_ = 0.0f;
+      poly_float previous_character_ = 0.0f;
       // The pitch ratio and level the last block ended on.
       poly_float drift_ratio_ = 1.0f;
       poly_float drift_gain_ = 1.0f;
       poly_float drift_target_gain_ = 1.0f;
       // Each unison oscillator also wanders on its own.
-      poly_int unison_random_[kNumPolyPhase] {};
-      poly_float unison_wander_[kNumPolyPhase] {};
-      // Supply load from the number of sounding voices, smoothed like a power supply.
+      DriftPath unison_drift_[kNumPolyPhase];
+      poly_float unison_trim_[kNumPolyPhase] {};
+      poly_float unison_bias_[kNumPolyPhase] {};
+      // Fast rail drop and slower reservoir discharge.
       poly_float sag_load_ = 0.0f;
-      // This block's Wear, Noise and Hum amounts, the Wear shape offset and the sub gain.
+      poly_float sag_reservoir_ = 0.0f;
+      // Interpolate amount changes through the block, including transitions to zero.
+      poly_float previous_wear_ = 0.0f;
+      poly_float previous_noise_ = 0.0f;
+      poly_float previous_hum_ = 0.0f;
+      mono_float hum_trim_ = 1.0f;
+      poly_float previous_shape_ = 0.0f;
       poly_float wear_amount_ = 0.0f;
       poly_float noise_amount_ = 0.0f;
       poly_float hum_amount_ = 0.0f;
       poly_float wear_shape_ = 0.0f;
       poly_float sub_gain_ = 1.0f;
-      // Wear: the slow mean of the squared wave, and the softened edge.
-      poly_float wear_square_mean_ = 0.0f;
+      poly_float previous_sub_gain_ = 1.0f;
+      poly_float wear_dc_ = 0.0f;
       poly_float wear_edge_ = 0.0f;
-      // Noise: per voice randomness, the hum phase and the decaying crackle.
+      poly_float ramp_edge_ = 0.0f;
+      poly_float stack_drive_ = 0.0f;
+      int previous_unison_ = 1;
+      poly_float last_bank_sample_ = 0.0f;
+      poly_float bank_fade_from_ = 0.0f;
+      poly_mask bank_fade_mask_ = 0;
+      mono_float bank_fade_position_ = 1.0f;
       poly_int noise_random_ = 1;
-      mono_float hum_phase_ = 0.0f;
+      poly_int contact_random_ = 1;
+      poly_float noise_low_ = 0.0f;
+      poly_float noise_mid_ = 0.0f;
+      poly_float noise_high_ = 0.0f;
+      double hum_phase_ = 0.0;
+      poly_float ripple_dc_ = 0.0f;
       poly_float crackle_ = 0.0f;
 
       int transpose_quantize_;
