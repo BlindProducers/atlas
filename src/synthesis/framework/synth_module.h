@@ -187,6 +187,10 @@ namespace vital {
       Output* createMonoModControl(std::string name, bool audio_rate = false, bool smooth_value = false,
                                    Output* internal_modulation = nullptr);
 
+      // For processors that apply the parameter scale only while in use.
+      Output* createBasePolyModControl(const std::string& name, bool audio_rate = false, bool smooth_value = false,
+                                       Output* internal_modulation = nullptr, Input* reset = nullptr);
+
       // Creates any control that you can modulate polyphonically and monophonically.
       Output* createPolyModControl(std::string name, bool audio_rate = false, bool smooth_value = false,
                                    Output* internal_modulation = nullptr, Input* reset = nullptr);

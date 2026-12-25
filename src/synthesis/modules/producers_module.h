@@ -44,7 +44,9 @@ namespace vital {
         kAmplitudeEnvelope,
         // How many voices are sounding, for the Analog oscillator's supply sag.
         kSoundingVoices,
-        kNumInputs
+        kIndependentPortamento,
+        kSlotGlideMidi,
+        kNumInputs = kSlotGlideMidi + kNumOscillators
       };
 
       enum {
@@ -138,8 +140,8 @@ namespace vital {
       // A String slot playing its fretboard: its strings' channels play it, the keys do not.
       bool slotPlaysFretboard(int slot) const;
       poly_float getSourcePlaybackMask(int destination, poly_float zone_mask) const;
-      poly_float getZoneMask(Value* key_start, Value* key_end, Value* velocity_start, Value* velocity_end);
-      void plugPitchClamp(cr::ZonePitchClamp* clamp, Value* key_start, Value* key_end);
+      poly_float getZoneMask(int slot) const;
+      void plugPitchClamp(int slot);
       ZoneGain advanceZoneGain(poly_float& gain_state, poly_float target, poly_mask reset_mask,
                                bool crossfade_on, mono_float max_move);
       // `ratio`, when given, scales each sample (slots that follow Env 1 while an instrument holds the voice).

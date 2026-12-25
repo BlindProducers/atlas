@@ -818,7 +818,8 @@ namespace {
     if (suffix == "transpose_quantize" || suffix.startsWith("transpose_quantize_"))
       return OscillatorRowGroup::kScaleLock;
     static const StringArray pitch_and_unison {
-      "transpose", "tune", "fixed_frequency_mode", "fixed_frequency", "midi_track", "unison_voices",
+      "transpose", "tune", "portamento_time", "portamento_scale", "fixed_frequency_mode", "fixed_frequency",
+      "midi_track", "unison_voices",
       "unison_detune", "unison_blend", "unison_remove_fundamental", "stack_style", "detune_power", "detune_range",
       "stereo_spread", "phase", "random_phase", "random_phase_mode", "random_phase_seed"
     };
@@ -2332,11 +2333,10 @@ namespace {
     return false;
   }
 
-  // Switches that change which rows the editor shows, so flipping one
-  // rebuilds it: Envelope 1's analog mode swaps its Power rows for Analog Age,
-  // Glide zones shows Zone crossfade, and a Granular Keytrack shows Root key.
+  // Switches that change which rows the editor shows.
   bool isRowSwitchingToggle(const String& id) {
-    return id == "env_1_analog" || id == "portamento_glide_zones" || id.endsWith("_granular_keytrack");
+    return id == "env_1_analog" || id == "portamento_glide_zones" ||
+           id == "portamento_independent" || id.endsWith("_granular_keytrack");
   }
 
   // Convolution Reverb: free predelay in milliseconds, or a synced division.
@@ -2519,7 +2519,7 @@ namespace {
     const int global_rank = ordered(rank_id, {
         "volume", "oversampling", "beats_per_minute", "velocity_track", "stereo_mode", "stereo_routing",
         "pitch_bend_range", "pitch_wheel", "mod_wheel", "mpe_enabled", "bypass", "view_spectrogram",
-        "polyphony", "legato", "portamento_time", "portamento_slope", "portamento_force", "portamento_scale",
+        "polyphony", "legato", "portamento_independent", "portamento_time", "portamento_slope", "portamento_force", "portamento_scale",
         "portamento_glide_zones", "zone_crossfade", "voice_priority", "voice_override",
         "release_velocity_target", "release_velocity_mode", "release_velocity_glide_time", "release_velocity_glide_curve", "voice_transpose",
         "voice_tune", "voice_amplitude", "destination", "effect_chain_order", "post_effect_order" });
@@ -2530,7 +2530,7 @@ namespace {
                                             "transpose_quantize", "level", "pan" });
 
     auto oscillator_suffix_rank = [](const String& suffix) {
-      static const std::array<const char*, 62> oscillator_order = {{
+      static const std::array<const char*, 64> oscillator_order = {{
         "on",
         "type",
         "level",
@@ -2539,6 +2539,8 @@ namespace {
         "solo",
         "transpose",
         "tune",
+        "portamento_time",
+        "portamento_scale",
         "fixed_frequency_mode",
         "fixed_frequency",
         "transpose_quantize_key",
@@ -9201,6 +9203,8 @@ bool SynthEditor::shouldShowParameterInSection(const String& sectionName, AudioP
       continue;
     const String suffix = parameter_id.substring(prefix.length());
     const int type = sourceSlotType(osc - 1);
+    if (suffix == "portamento_time" || suffix == "portamento_scale")
+      return engineValueFor(parameterBridge("portamento_independent")) >= 0.5f;
     // Each type shows only its own parameters; slot-level controls always show.
     const int owner = vital::source_types::typeForParameterSuffix(suffix.toStdString());
     if (owner == vital::source_types::kString && type == vital::source_types::kString) {
@@ -10500,25 +10504,22 @@ bool SynthEditor::refreshEnvelopeAnalogRowsIfNeeded() {
   return true;
 }
 
-int SynthEditor::currentGlideZones() const {
-  if (auto* bridge = parameterBridge("portamento_glide_zones"))
-    return static_cast<int>(std::round(bridge->convertToEngineValue(bridge->getValue())));
-  return 0;
+int SynthEditor::portamentoRowFlags() const {
+  const bool zones = engineValueFor(parameterBridge("portamento_glide_zones")) >= 0.5f;
+  const bool independent = engineValueFor(parameterBridge("portamento_independent")) >= 0.5f;
+  return (zones ? 1 : 0) | (independent ? 2 : 0);
 }
 
-bool SynthEditor::refreshZoneCrossfadeRowIfNeeded() {
-  const int glide_zones = currentGlideZones();
-  if (last_glide_zones_ == glide_zones)
+bool SynthEditor::refreshPortamentoRowsIfNeeded() {
+  if (last_portamento_row_flags_ == portamentoRowFlags())
     return false;
-  last_glide_zones_ = glide_zones;
 
   const String parameter_id = focusedParameterId();
   const String accessible_title = focusedAccessibleTitle();
   const String section_key = focusedSectionKey();
   auto* persistent_focus = persistentFocusedComponent();
 
-  // Glide zones decides whether Zone crossfade shows: on Windows its switch
-  // stays through the rebuild, as Envelope 1's Analog switch does.
+  // Keep the focused switch through a rebuild on Windows.
   keepFocusedSwitchingRow();
   showAllSections(false);
 
@@ -10554,10 +10555,8 @@ void SynthEditor::clearSectionComponents() {
 
 void SynthEditor::showAllSections(bool announce) {
   clearSectionComponents();
-  // The rows built here already follow the glide setting; the timer rebuilds
-  // only when it changes. Never recorded, it rebuilt every row on the
-  // editor's first tick.
-  last_glide_zones_ = currentGlideZones();
+  // Rebuild only when a switch changes after these rows were created.
+  last_portamento_row_flags_ = portamentoRowFlags();
 
   showPresetControls();
   active_oscillator_ = -1;
@@ -27049,7 +27048,7 @@ void SynthEditor::timerCallback() {
     return;
   if (refreshOscillatorModeRowsIfNeeded())
     return;
-  if (refreshZoneCrossfadeRowIfNeeded())
+  if (refreshPortamentoRowsIfNeeded())
     return;
   if (refreshEnvelopeAnalogRowsIfNeeded())
     return;

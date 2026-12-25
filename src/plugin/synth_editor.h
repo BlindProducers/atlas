@@ -583,9 +583,9 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     // The Slices editor's context menu: Randomize, and Show as.
     void showSliceEditorMenu(SampleSliceEditor& editor);
     bool refreshOscillatorModeRowsIfNeeded();
-    bool refreshZoneCrossfadeRowIfNeeded();
+    bool refreshPortamentoRowsIfNeeded();
     bool refreshEnvelopeAnalogRowsIfNeeded();
-    int currentGlideZones() const;
+    int portamentoRowFlags() const;
     String focusedParameterId() const;
     String focusedAccessibleTitle() const;
     // The SectionName of the focused control or its nearest group, so a rebuild
@@ -1723,7 +1723,7 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     std::map<String, int> last_oscillator_modes_;
     // An SF2 preset menu lists another SoundFont than its slot plays.
     bool instrument_preset_menu_stale_ = false;
-    int last_glide_zones_ = -1;
+    int last_portamento_row_flags_ = -1;
     int last_envelope_analog_ = -1;
     int lfo_cycle_index_ = 3;
     int lfo_grid_index_ = 14;

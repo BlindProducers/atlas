@@ -17,6 +17,7 @@
 #pragma once
 
 #include "processor.h"
+#include "synth_constants.h"
 
 namespace vital {
 
@@ -33,8 +34,14 @@ namespace vital {
         kSlopePower,
         kReset,
         kNumNotesPressed,
-        kNumInputs
+        kIndependent,
+        kSlotTime,
+        kSlotScale = kSlotTime + kNumOscillators,
+        kSlotSource = kSlotScale + kNumOscillators,
+        kNumInputs = kSlotSource + kNumOscillators
       };
+
+      enum { kVoice, kSlot, kNumOutputs = kSlot + kNumOscillators };
 
       PortamentoSlope();
       virtual ~PortamentoSlope() { }
@@ -43,11 +50,16 @@ namespace vital {
         return new PortamentoSlope(*this);
       }
 
-      void processBypass(int start);
       virtual void process(int num_samples) override;
 
     private:
-      poly_float position_;
+      poly_float advance(poly_float& position, poly_float source, poly_float seconds, bool scale,
+                         poly_mask reset, poly_mask skip, int num_samples) const;
+
+      poly_float position_ = 0.0f;
+      poly_float slot_positions_[kNumOscillators] {};
+      poly_float slot_sources_[kNumOscillators] {};
+      bool independent_ = false;
 
       JUCE_LEAK_DETECTOR(PortamentoSlope)
   };

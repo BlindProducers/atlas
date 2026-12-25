@@ -120,6 +120,8 @@ namespace vital {
     reset_.owner = &voice_router_;
     note_.owner = &voice_router_;
     last_note_.owner = &voice_router_;
+    for (auto& source : slot_glide_sources_)
+      source.owner = &voice_router_;
     note_pressed_.owner = &voice_router_;
     note_count_.owner = &voice_router_;
     note_in_octave_.owner = &voice_router_;
@@ -170,6 +172,11 @@ namespace vital {
           if (voice->state().event == kVoiceOn) {
             note_.trigger(mask, voice->state().tuned_note, offset);
             last_note_.trigger(mask, voice->state().last_note, offset);
+            for (int i = 0; i < kNumOscillators; ++i) {
+              const auto& state = voice->state();
+              const poly_float start = state.has_slot_notes ? state.last_slot_notes[i] : state.last_note;
+              slot_glide_sources_[i].trigger_value = utils::maskLoad(slot_glide_sources_[i].trigger_value, start, mask);
+            }
             velocity_.trigger(mask, voice->state().velocity, offset);
             midi_key_.trigger(mask, voice->state().midi_note, offset);
             channel_.trigger(mask, voice->state().channel, offset);
@@ -792,6 +799,9 @@ namespace vital {
     if (tuning_)
       tuned_note = tuning_->convertMidiNote(note);
 
+    // Snapshot the previous pitches now. Another note can arrive before this
+    // voice renders, in which case it starts from this note's target.
+    voice->setSlotGlideSources(!internal_arp && have_slot_notes_ ? &last_slot_notes_ : nullptr);
     // An arpeggiator note glides only out of the note it continues.
     poly_float last_note = tuned_note;
     if (internal_arp) {
@@ -802,6 +812,7 @@ namespace vital {
       if (last_played_note_[0] >= 0.0f)
         last_note = last_played_note_;
       last_played_note_ = tuned_note;
+      have_slot_notes_ = false;
 
       int note_value = combineNoteChannel(note, channel);
       pressed_notes_.remove(note_value);
@@ -893,6 +904,7 @@ namespace vital {
               tuned_note = tuning_->convertMidiNote(old_note);
 
             total_notes_++;
+            new_voice->setSlotGlideSources(have_slot_notes_ ? &last_slot_notes_ : nullptr);
             if (legato_)
               new_voice->retarget(old_note, tuned_note, last_played_note_,
                                   pressed_notes_.size() + 1, total_notes_, sample, old_channel);

@@ -855,12 +855,14 @@ namespace vital {
     };
 
     // Shifts a MIDI pitch so its glide component is clamped to a zone's key range.
-    // When disabled it is a transparent pass-through of the incoming pitch.
+    // A slot can replace the shared glide without losing tuning or pitch bend.
     class ZonePitchClamp : public Operator {
       public:
         enum {
           kMidi,
           kGlideMidi,
+          kIndependent,
+          kSlotGlide,
           kZoneStart,
           kZoneEnd,
           kEnable,
@@ -875,12 +877,17 @@ namespace vital {
 
         void process(int num_samples) override {
           poly_float midi = input(kMidi)->at(0);
+          poly_float glide = input(kGlideMidi)->at(0);
+          if (input(kIndependent)->at(0)[0] >= 0.5f) {
+            const poly_float slot = input(kSlotGlide)->at(0);
+            midi = slot + (midi - glide);
+            glide = slot;
+          }
           if (input(kEnable)->at(0)[0] == 0.0f) {
             output()->buffer[0] = midi;
             return;
           }
 
-          poly_float glide = input(kGlideMidi)->at(0);
           poly_float start = input(kZoneStart)->at(0);
           poly_float end = input(kZoneEnd)->at(0);
           poly_float low = poly_float::min(start, end);

@@ -140,6 +140,7 @@ namespace vital {
       Output* midi_offset_output_;
       Processor* bent_midi_;
       Processor* current_midi_note_;
+      Value* independent_portamento_ = nullptr;
       EnvelopeModule* amplitude_envelope_;
       Processor* amplitude_;
       Processor* pitch_wheel_;

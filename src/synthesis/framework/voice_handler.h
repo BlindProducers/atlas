@@ -19,11 +19,13 @@
 #include "circular_queue.h"
 #include "note_handler.h"
 #include "processor_router.h"
+#include "synth_constants.h"
 #include "synth_module.h"
 #include "tuning.h"
 
-#include <map>
+#include <array>
 #include <list>
+#include <map>
 
 namespace vital {
 
@@ -33,7 +35,7 @@ namespace vital {
   // and play only the slot the channel names.
   namespace voice_channels {
     constexpr int kFirstArp = 16;
-    constexpr int kNumArp = 8;
+    constexpr int kNumArp = kNumOscillators;
     constexpr int kMaxFretboardStrings = 8;
     constexpr int kFirstString = kFirstArp + kNumArp;
     constexpr int kNumString = kNumArp * kMaxFretboardStrings;
@@ -49,6 +51,8 @@ namespace vital {
     }
   } // namespace voice_channels
 
+  using SlotPitches = std::array<poly_float, kNumOscillators>;
+
   struct VoiceState {
     VoiceState() : event(kInvalid), midi_note(0), tuned_note(0.0f), last_note(0.0f), velocity(0.0f),
                    lift(0.0f), local_pitch_bend(0.0f), note_pressed(0), note_count(0),
@@ -58,6 +62,8 @@ namespace vital {
     int midi_note;
     mono_float tuned_note;
     poly_float last_note;
+    SlotPitches last_slot_notes {};
+    bool has_slot_notes = false;
     mono_float velocity;
     mono_float lift;
     mono_float local_pitch_bend;
@@ -174,6 +180,12 @@ namespace vital {
 
       force_inline void setSostenuto(bool sostenuto) {
         state_.sostenuto_pressed = sostenuto;
+      }
+
+      void setSlotGlideSources(const SlotPitches* notes) {
+        state_.has_slot_notes = notes != nullptr;
+        if (notes)
+          state_.last_slot_notes = *notes;
       }
 
       force_inline void setLocalPitchBend(mono_float bend) {
@@ -482,6 +494,11 @@ namespace vital {
       ProcessorRouter* processingVoiceRouter() const { return processing_voice_router_; }
 
     protected:
+      // Like last_note_, these are the pitches at the start of the new note.
+      cr::Output slot_glide_sources_[kNumOscillators];
+      SlotPitches last_slot_notes_ {};
+      bool have_slot_notes_ = false;
+
       virtual bool shouldAccumulate(Output* output);
       // A key played again while its note still rings takes over that note's
       // voice rather than sounding beside it (a String slot's Restrike).

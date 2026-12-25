@@ -2990,7 +2990,91 @@ namespace {
 #include "maim_tests.h"
 #include "dc_offset_tests.h"
 
+namespace {
+  int testIndependentPortamento() {
+    juce::ScopedJuceInitialiser_GUI gui;
+    SynthPlugin plugin;
+    plugin.setPlayConfigDetails(0, 2, 48000, 128);
+    plugin.prepareToPlay(48000, 128);
+    auto& engine = *plugin.getEngine();
+    const auto controls = plugin.getControls();
+    controls.at("polyphony")->set(1);
+    controls.at("legato")->set(1);
+    controls.at("osc_2_on")->set(1);
+    controls.at("osc_8_on")->set(1);
+    controls.at("osc_1_portamento_time")->set(-1);
+    controls.at("osc_2_portamento_time")->set(-1);
+    controls.at("osc_2_portamento_scale")->set(1);
+    controls.at("osc_8_portamento_time")->set(-2);
+
+    SynthEditor editor(plugin);
+    editor.setVisible(false);
+    editor.addToDesktop(ComponentPeer::windowIsTemporary);
+    auto checkRows = [&](bool visible) {
+      const auto& order = editor.getKeyboardFocusOrder();
+      for (int i = 1; i <= vital::kNumOscillators; ++i) {
+        for (const char* name : { " Portamento Time", " Portamento Scale" }) {
+          const String title = String(i) + name;
+          auto* row = sample_navigation::find(editor, title);
+          expect((row != nullptr) == visible, "Visibility of " + title.toStdString());
+          if (!row)
+            continue;
+          expect(std::find(order.begin(), order.end(), row) != order.end(), "Tab reaches " + title.toStdString());
+          auto* handler = row->getAccessibilityHandler();
+          expect(handler && handler->getTitle() == title, "Accessible name of " + title.toStdString());
+        }
+      }
+    };
+    auto* section = sample_navigation::find(editor, "Voice and performance", true);
+    auto* toggle = section ? sample_navigation::find(*section, "Independent Portamento") : nullptr;
+    expect(dynamic_cast<ToggleButton*>(toggle) != nullptr, "Voice and performance has the Independent Portamento toggle");
+    checkRows(false);
+    plugin.parameterChanged("portamento_independent", 1);
+    analog_oscillator_tests::pumpEditor();
+    checkRows(true);
+
+    auto pitch = [&](int slot) {
+      return vital::utils::maxFloat(engine.getSourceSlot(slot - 1)->input(vital::SourceSlotModule::kMidi)->at(0));
+    };
+    engine.process(128);
+    engine.noteOn(60, 1, 0, 0);
+    processEngineSamples(engine, 6000);
+    engine.noteOn(66, 1, 0, 0);
+    processEngineSamples(engine, 6000);
+    expectClose(pitch(1), 61.5f, 0.02f, "Half-second glide after 125 ms");
+    expectClose(pitch(2), 63.0f, 0.02f, "Scale halves the duration over six semitones");
+    expectClose(pitch(8), 63.0f, 0.02f, "Slot eight uses its own quarter-second glide");
+    engine.noteOn(72, 1, 0, 0);
+    processEngineSamples(engine, 6000);
+    expectClose(pitch(1), 64.125f, 0.02f, "A new note continues the first glide from its own pitch");
+    expectClose(pitch(2), 66.0f, 0.02f, "A scaled glide continues at the same rate");
+    controls.at("portamento_glide_zones")->set(1);
+    controls.at("osc_1_key_zone_end")->set(65);
+    processEngineSamples(engine, 6000);
+    expectClose(pitch(1), 65, 0.02f, "Zone crossing clamps the individual glide");
+    expectClose(pitch(2), 69, 0.02f, "Another oscillator continues past that zone");
+
+    MemoryBlock state;
+    plugin.getStateInformation(state);
+    plugin.parameterChanged("portamento_independent", 0);
+    analog_oscillator_tests::pumpEditor();
+    checkRows(false);
+    controls.at("portamento_glide_zones")->set(0);
+    engine.process(128);
+    expectClose(pitch(1), 72, 0.02f, "Turning independent glide off restores the shared pitch");
+    expectClose(controls.at("osc_1_portamento_time")->value(), -1, 0, "Hidden controls keep their values");
+    SynthPlugin restored;
+    restored.setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    const auto& saved = restored.getControls();
+    expect(saved.at("portamento_independent")->value() == 1 && saved.at("osc_2_portamento_scale")->value() == 1 &&
+           saved.at("osc_8_portamento_time")->value() == -2, "State recall restores the switch and slot settings");
+    return failures ? 1 : 0;
+  }
+}
+
 int main(int argc, char** argv) {
+  if (argc > 1 && std::string(argv[1]) == "--independent-portamento")
+    return testIndependentPortamento();
   if (argc > 1 && std::string(argv[1]) == "--distortion-filter")
     return distortion_filter_tests::run();
   if (argc > 1 && std::string(argv[1]) == "--band-reject-filter")

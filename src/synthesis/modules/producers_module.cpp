@@ -105,7 +105,7 @@ namespace vital {
       slot_velocity_zone_start_[i] = createBaseControl(prefix + "velocity_zone_start");
       slot_velocity_zone_end_[i] = createBaseControl(prefix + "velocity_zone_end");
 
-      plugPitchClamp(slot_pitch_clamp_[i], slot_key_zone_start_[i], slot_key_zone_end_[i]);
+      plugPitchClamp(i);
 
       slots_[i]->useInput(input(kReset), SourceSlotModule::kReset);
       slots_[i]->useInput(input(kRetrigger), SourceSlotModule::kRetrigger);
@@ -146,11 +146,14 @@ namespace vital {
     return changed;
   }
 
-  void ProducersModule::plugPitchClamp(cr::ZonePitchClamp* clamp, Value* key_start, Value* key_end) {
+  void ProducersModule::plugPitchClamp(int slot) {
+    auto* clamp = slot_pitch_clamp_[slot];
+    clamp->useInput(input(kIndependentPortamento), cr::ZonePitchClamp::kIndependent);
+    clamp->useInput(input(kSlotGlideMidi + slot), cr::ZonePitchClamp::kSlotGlide);
     clamp->useInput(input(kMidi), cr::ZonePitchClamp::kMidi);
     clamp->useInput(input(kZoneGlideMidi), cr::ZonePitchClamp::kGlideMidi);
-    clamp->plug(key_start, cr::ZonePitchClamp::kZoneStart);
-    clamp->plug(key_end, cr::ZonePitchClamp::kZoneEnd);
+    clamp->plug(slot_key_zone_start_[slot], cr::ZonePitchClamp::kZoneStart);
+    clamp->plug(slot_key_zone_end_[slot], cr::ZonePitchClamp::kZoneEnd);
     clamp->plug(portamento_glide_zones_, cr::ZonePitchClamp::kEnable);
   }
 
@@ -244,10 +247,13 @@ namespace vital {
     return needed & kAllSlots;
   }
 
-  poly_float ProducersModule::getZoneMask(Value* key_start, Value* key_end,
-                                          Value* velocity_start, Value* velocity_end) {
-    poly_float note = (portamento_glide_zones_->value() != 0.0f) ? input(kZoneGlideMidi)->at(0)
-                                                                  : input(kZoneMidi)->at(0);
+  poly_float ProducersModule::getZoneMask(int slot) const {
+    const auto* key_start = slot_key_zone_start_[slot];
+    const auto* key_end = slot_key_zone_end_[slot];
+    const auto* velocity_start = slot_velocity_zone_start_[slot];
+    const auto* velocity_end = slot_velocity_zone_end_[slot];
+    const int glide = input(kIndependentPortamento)->at(0)[0] >= 0.5f ? kSlotGlideMidi + slot : kZoneGlideMidi;
+    const poly_float note = input(portamento_glide_zones_->value() != 0.0f ? glide : kZoneMidi)->at(0);
     poly_float velocity = input(kVelocity)->at(0);
     poly_float key_min = std::min(key_start->value(), key_end->value());
     poly_float key_max = std::max(key_start->value(), key_end->value());
@@ -360,9 +366,7 @@ namespace vital {
       audible[i] = !(any_source_solo && slot_solo_[i]->value() < 0.5f);
       if (!audible[i])
         continue;
-      source_masks[i] = getSourcePlaybackMask(i,
-          getZoneMask(slot_key_zone_start_[i], slot_key_zone_end_[i],
-                      slot_velocity_zone_start_[i], slot_velocity_zone_end_[i]));
+      source_masks[i] = getSourcePlaybackMask(i, getZoneMask(i));
       zone_gains[i] = advanceZoneGain(slot_zone_gain_[i], source_masks[i],
                                       zone_reset_mask, crossfade_on, zone_max_move);
     }

@@ -120,11 +120,9 @@ namespace vital {
     inline constexpr bool supportsFm(int type) { return describe(type).uses_wavetable || describe(type).slot_fm; }
     inline constexpr bool supportsRm(int type) { return describe(type).uses_wavetable || describe(type).slot_rm; }
 
-    // Slot parameters every type reads: level and pan, and the distortion mode
-    // and amount pairs that choose FM/RM between slots. They live in the
-    // wavetable group but keep their modulation routes across type changes.
+    // These controls keep their modulation routes across oscillator type changes.
     inline bool isSharedSlotParameter(const std::string& suffix) {
-      return suffix == "level" || suffix == "pan" ||
+      return suffix == "level" || suffix == "pan" || suffix == "portamento_time" || suffix == "portamento_scale" ||
              suffix == "distortion_type" || suffix == "distortion_amount" ||
              suffix == "secondary_distortion_type" || suffix == "secondary_distortion_amount";
     }

@@ -228,6 +228,9 @@ namespace vital {
     producers_->plug(bent_midi_, ProducersModule::kMidi);
     producers_->plug(note(), ProducersModule::kZoneMidi);
     producers_->plug(current_midi_note_->output(), ProducersModule::kZoneGlideMidi);
+    producers_->plug(independent_portamento_, ProducersModule::kIndependentPortamento);
+    for (int i = 0; i < kNumOscillators; ++i)
+      producers_->plug(current_midi_note_->output(PortamentoSlope::kSlot + i), ProducersModule::kSlotGlideMidi + i);
     producers_->plug(velocity(), ProducersModule::kVelocity);
     producers_->plug(note_count(), ProducersModule::kNoteCount);
     producers_->plug(note_pressed(), ProducersModule::kNotePressed);
@@ -360,6 +363,14 @@ namespace vital {
     current_midi_note_->plug(portamento_slope, PortamentoSlope::kSlopePower);
     current_midi_note_->plug(voice_event(), PortamentoSlope::kReset);
     current_midi_note_->plug(note_pressed(), PortamentoSlope::kNumNotesPressed);
+    independent_portamento_ = createBaseControl("portamento_independent");
+    current_midi_note_->plug(independent_portamento_, PortamentoSlope::kIndependent);
+    for (int i = 0; i < kNumOscillators; ++i) {
+      const std::string prefix = source_types::slotPrefix(i);
+      current_midi_note_->plug(createBasePolyModControl(prefix + "portamento_time"), PortamentoSlope::kSlotTime + i);
+      current_midi_note_->plug(createBaseControl(prefix + "portamento_scale"), PortamentoSlope::kSlotScale + i);
+      current_midi_note_->plug(&slot_glide_sources_[i], PortamentoSlope::kSlotSource + i);
+    }
     setVoiceMidi(current_midi_note_->output());
     addProcessor(current_midi_note_);
 
@@ -489,6 +500,17 @@ namespace vital {
     const bool voices_rendered = getNumActiveVoices() > 0;
     prepareSpeechHolds(num_samples);
     VoiceHandler::process(num_samples);
+    // The last voice rendered supplies the next note's starting pitch, just
+    // as it does for the shared glide in VoiceHandler.
+    if (voices_rendered) {
+      have_slot_notes_ = independent_portamento_->value() >= 0.5f;
+      if (have_slot_notes_) {
+        for (int i = 0; i < kNumOscillators; ++i) {
+          const poly_float pitch = current_midi_note_->output(PortamentoSlope::kSlot + i)->buffer[0] & rendered_voice_mask;
+          last_slot_notes_[i] = pitch + utils::swapVoices(pitch);
+        }
+      }
+    }
     mixMultiSampleTails(num_samples, voices_rendered);
     // Speech slots time note-ons to group a chord on one syllable.
     for (int i = 0; i < kNumOscillators; ++i)

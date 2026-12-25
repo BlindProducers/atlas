@@ -192,9 +192,8 @@ namespace vital {
     return control_rate_total;
   }
 
-  Output* SynthModule::createPolyModControl(std::string name, bool audio_rate,
-                                            bool smooth_value, Output* internal_modulation, Input* reset) {
-    ValueDetails details = Parameters::getDetails(name);
+  Output* SynthModule::createBasePolyModControl(const std::string& name, bool audio_rate, bool smooth_value,
+                                                Output* internal_modulation, Input* reset) {
     Output* base_control = createBaseModControl(name, audio_rate, smooth_value);
 
     Processor* poly_total;
@@ -236,10 +235,16 @@ namespace vital {
     addIdleProcessor(control_switch);
     data_->poly_modulation_switches[name] = control_switch;
 
-    Output* control_rate_total = control_switch->output(ValueSwitch::kSwitch);
+    return control_switch->output(ValueSwitch::kSwitch);
+  }
+
+  Output* SynthModule::createPolyModControl(std::string name, bool audio_rate,
+                                            bool smooth_value, Output* internal_modulation, Input* reset) {
+    Output* control_rate_total = createBasePolyModControl(name, audio_rate, smooth_value, internal_modulation, reset);
     if (audio_rate)
       return control_rate_total;
 
+    const auto& details = Parameters::getDetails(name);
     if (details.value_scale == ValueDetails::kQuadratic) {
       Processor* scale = nullptr;
       if (details.post_offset)
