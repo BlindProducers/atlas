@@ -68,7 +68,7 @@ concurrency:
 jobs:
   macos:
     name: macOS arm64
-    if: ${{ !inputs.announce }}
+    if: ${{ !inputs.announce && !inputs.build_only }}
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -140,7 +140,7 @@ jobs:
         run: git submodule update --init --jobs 4
 
       - name: Configure
-        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DATLAS_MSVC_COMPILE_JOBS=3 -DATLAS_OFFICIAL_RELEASE=${{ env.ATLAS_OFFICIAL }}
+        run: cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DATLAS_MSVC_COMPILE_JOBS=3 -DATLAS_BUILD_TIMING_TESTS=ON -DATLAS_OFFICIAL_RELEASE=${{ env.ATLAS_OFFICIAL }}
 
       # The runner has 4 cores and 16 GB of RAM, and each compiler on a unity
       # file can use several GB (see CLAUDE.md): one project at a time, with
@@ -178,10 +178,17 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: ${{ inputs.build_only }}
         with:
-          path: dist/*.exe
+          path: dist/*-VST3.zip
           archive: false
           if-no-files-found: error
           retention-days: 30
+
+      - name: Test editor speech and LFO point navigation
+        if: ${{ inputs.build_only }}
+        run: |
+          cmake --build build --config Release --parallel 1 --target AtlasMacroTests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ctest --test-dir build -C Release -R "^atlas_editor_speech$" --no-tests=error --output-on-failure --verbose
 
   publish:
     name: Publish the release
