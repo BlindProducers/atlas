@@ -1296,10 +1296,6 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
                              int& y, int x, int width, int& focusOrder);
     // Re-reads the active LFO's mode, cycle length and points before an edit.
     void syncLfoEditorState();
-    void rebuildLfoEditorItems();
-    void selectLfoEditorItemAtPhase(float phase, bool notify);
-    void setLfoEditorItem(int index, bool notify);
-    void lfoEditorItemChosen();
     bool handleLfoMsegShortcut(const KeyPress& key);
     String lfoMsegStatusText() const;
     void applyLfoMode(int mode);
@@ -1340,12 +1336,16 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     std::string lfoUndoBlock(const LineGenerator* generator) const;
     std::string wavetableUndoBlock(int oscillator) const;
     std::string wavetableUndoBlock(const WavetableCreator* creator) const;
-    int selectedLfoPointIndex() const;
-    int lfoPointIndexAtPhase(float phase) const;
+    // A vertical edge has more than one point at the same phase.
+    struct LfoPointPosition {
+      float phase = 0.0f;
+      int occurrence = 0;
+    };
+    LfoPointPosition lfoPointPosition(int index) const;
+    int lfoPointIndex(LfoPointPosition position, float tolerance = 0.0f) const;
     int currentLfoPointIndex() const;
+    void setLfoCursorPhase(float phase);
     std::vector<int> selectedLfoPointIndices() const;
-    bool isLfoPointSelected(float phase) const;
-    void pruneSelectedLfoPointPhases();
     float lfoCycleQuarterNotes() const;
     float lfoGridQuarterNotes() const;
     float lfoGridAmount() const;
@@ -1608,10 +1608,7 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     CopiedEffectSlot copied_effect_slot_;
     std::vector<std::pair<String, Component::SafePointer<Button>>> fx_bus_toggles_;
     std::vector<CopiedLfoPoint> copied_lfo_points_;
-    std::vector<float> selected_lfo_point_phases_;
-    // The keyboard editor's items (points, performer shapes or steps) and the chosen one.
-    std::vector<float> lfo_editor_item_phases_;
-    int lfo_editor_item_index_ = -1;
+    std::vector<LfoPointPosition> selected_lfo_points_;
     // The shape that Shift A applies and G and H step through, as an index into the preset names.
     int lfo_shape_preset_index_ = 0;
     struct WavetableKeyboardState {
@@ -1727,7 +1724,7 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     int last_envelope_analog_ = -1;
     int lfo_cycle_index_ = 3;
     int lfo_grid_index_ = 14;
-    float lfo_cursor_phase_ = 0.0f;
+    LfoPointPosition lfo_cursor_;
     bool preset_list_loaded_ = false;
     bool preset_list_loading_ = false;
     String preset_index_progress_;       // spoken in the summary while a scan indexes files

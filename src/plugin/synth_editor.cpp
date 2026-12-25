@@ -10975,7 +10975,11 @@ void SynthEditor::showAllSections(bool announce) {
           keyboard_ptr->setTitle(section_name + " accessible editor");
           keyboard_ptr->setDescription("Keyboard editor for " + section_name + " points, values, and curves");
           keyboard_ptr->onKeyPressed = [this, lfo](const KeyPress& key) {
-            active_lfo_index_ = lfo;
+            if (active_lfo_index_ != lfo) {
+              active_lfo_index_ = lfo;
+              lfo_cursor_.occurrence = 0;
+              selected_lfo_points_.clear();
+            }
             syncLfoEditorState();
             return handleLfoMsegShortcut(key);
           };
@@ -16759,62 +16763,57 @@ std::string SynthEditor::wavetableUndoBlock(const WavetableCreator* creator) con
   return creator != nullptr ? "settings/filter_tables" : std::string();
 }
 
-int SynthEditor::selectedLfoPointIndex() const {
-  if (!isPositiveAndBelow(lfo_editor_item_index_, static_cast<int>(lfo_editor_item_phases_.size())))
-    return -1;
-  return lfoPointIndexAtPhase(lfo_editor_item_phases_[static_cast<size_t>(lfo_editor_item_index_)]);
+SynthEditor::LfoPointPosition SynthEditor::lfoPointPosition(int index) const {
+  auto* generator = activeLfoGenerator();
+  const float phase = generator->getPoint(index).first;
+  int first = index;
+  while (first > 0 && generator->getPoint(first - 1).first == phase)
+    --first;
+  return { phase, index - first };
 }
 
-int SynthEditor::lfoPointIndexAtPhase(float phase) const {
+int SynthEditor::lfoPointIndex(LfoPointPosition position, float tolerance) const {
   auto* generator = activeLfoGenerator();
   if (generator == nullptr)
     return -1;
 
+  // Prefer an exact match, but allow for rounding when the cursor moves by grid steps.
+  int first = -1;
   for (int i = 0; i < generator->getNumPoints(); ++i) {
-    if (std::abs(generator->getPoint(i).first - phase) <= 0.0005f)
-      return i;
+    const float phase = generator->getPoint(i).first;
+    if (phase == position.phase) {
+      first = i;
+      break;
+    }
+    if (tolerance > 0.0f && first < 0 && std::abs(phase - position.phase) <= tolerance)
+      first = i;
   }
+  if (first < 0 || position.occurrence == 0)
+    return first;
+  const int index = first + position.occurrence;
+  if (index < generator->getNumPoints() && generator->getPoint(index).first == generator->getPoint(first).first)
+    return index;
   return -1;
 }
 
 int SynthEditor::currentLfoPointIndex() const {
-  auto* generator = activeLfoGenerator();
-  if (generator == nullptr)
-    return -1;
-
-  const int selected = selectedLfoPointIndex();
-  if (isPositiveAndBelow(selected, generator->getNumPoints()) &&
-      std::abs(generator->getPoint(selected).first - lfo_cursor_phase_) <= 0.0005f)
-    return selected;
-
-  return lfoPointIndexAtPhase(lfo_cursor_phase_);
+  return lfoPointIndex(lfo_cursor_, 0.0005f);
 }
 
-bool SynthEditor::isLfoPointSelected(float phase) const {
-  return std::any_of(selected_lfo_point_phases_.begin(), selected_lfo_point_phases_.end(),
-                     [phase](float selected) { return std::abs(selected - phase) <= 0.0005f; });
+void SynthEditor::setLfoCursorPhase(float phase) {
+  if (phase != lfo_cursor_.phase)
+    lfo_cursor_ = { phase };
 }
 
 std::vector<int> SynthEditor::selectedLfoPointIndices() const {
   std::vector<int> indices;
-  auto* generator = activeLfoGenerator();
-  if (generator == nullptr)
-    return indices;
-
-  for (int i = 0; i < generator->getNumPoints(); ++i) {
-    if (isLfoPointSelected(generator->getPoint(i).first))
-      indices.push_back(i);
+  for (const auto& position : selected_lfo_points_) {
+    const int index = lfoPointIndex(position);
+    if (index >= 0)
+      indices.push_back(index);
   }
+  std::sort(indices.begin(), indices.end());
   return indices;
-}
-
-void SynthEditor::pruneSelectedLfoPointPhases() {
-  selected_lfo_point_phases_.erase(std::remove_if(selected_lfo_point_phases_.begin(),
-                                                  selected_lfo_point_phases_.end(),
-                                                  [this](float phase) {
-                                                    return lfoPointIndexAtPhase(phase) < 0;
-                                                  }),
-                                   selected_lfo_point_phases_.end());
 }
 
 float SynthEditor::lfoCycleQuarterNotes() const {
@@ -16953,7 +16952,7 @@ void SynthEditor::replaceLfoEditorBlock(const std::vector<CopiedLfoPoint>& repla
   if (generator == nullptr)
     return;
 
-  const float start = lfoEditorBlockStart(lfo_cursor_phase_);
+  const float start = lfoEditorBlockStart(lfo_cursor_.phase);
   const float end = lfoEditorBlockEnd(start);
   const float tolerance = jmin(0.0005f, jmax(0.000001f, end - start) * 0.01f);
   std::vector<CopiedLfoPoint> points;
@@ -17034,14 +17033,14 @@ String SynthEditor::lfoMsegStatusTextFor(int lfoIndex) const {
     return "LFO editor unavailable";
 
   if (lfoIndex == active_lfo_index_ && generator->getShapeMode() == LineGenerator::kModeStepSequencer) {
-    const float start = lfoEditorBlockStart(lfo_cursor_phase_);
+    const float start = lfoEditorBlockStart(lfo_cursor_.phase);
     const float value = generator->valueAtPhase(lfoEditorBlockSamplePhase(start));
     return "Step at " + lfoTimeDescriptionFor(lfoIndex, start) + ", value " + percentString(value) +
            ", grid " + String(msegTimeDivisions()[lfo_grid_index_].name) + ", curves fixed to Hold";
   }
 
   if (lfoIndex == active_lfo_index_ && generator->getShapeMode() == LineGenerator::kModePerformer) {
-    const float start = lfoEditorBlockStart(lfo_cursor_phase_);
+    const float start = lfoEditorBlockStart(lfo_cursor_.phase);
     if (!lfoPerformerBlockHasShape(generator, start))
       return "No performer shape at " + lfoTimeDescriptionFor(lfoIndex, start) + ", grid " +
              String(msegTimeDivisions()[lfo_grid_index_].name);
@@ -17062,8 +17061,8 @@ String SynthEditor::lfoMsegStatusTextFor(int lfoIndex) const {
   if (isPositiveAndBelow(selected, generator->getNumPoints()))
     return "Point " + String(selected + 1) + " of " + String(generator->getNumPoints()) + ", " +
            lfoPointDescriptionFor(lfoIndex, selected) + ", " + String(msegTimeDivisions()[lfo_grid_index_].name);
-  return lfoTimeDescriptionFor(lfoIndex, lfo_cursor_phase_) + ", value " +
-         percentString(generator->valueAtPhase(lfo_cursor_phase_)) + ", no point, grid " +
+  return lfoTimeDescriptionFor(lfoIndex, lfo_cursor_.phase) + ", value " +
+         percentString(generator->valueAtPhase(lfo_cursor_.phase)) + ", no point, grid " +
          String(msegTimeDivisions()[lfo_grid_index_].name);
 }
 
@@ -17128,7 +17127,7 @@ void SynthEditor::applyLfoCycleLength() {
   const String prefix = "lfo_" + String(active_lfo_index_ + 1) + "_";
   setParameterEngineValue(prefix + "sync", static_cast<float>(sync_mode));
   setParameterEngineValue(prefix + "tempo", static_cast<float>(tempo_index));
-  lfo_cursor_phase_ = snapLfoPhaseToGrid(lfo_cursor_phase_);
+  setLfoCursorPhase(snapLfoPhaseToGrid(lfo_cursor_.phase));
   postLfoAnnouncement("Cycle length " + String(divisions[index].name));
 }
 
@@ -17183,92 +17182,15 @@ bool SynthEditor::syncLfoCycleLengthFromParameters() {
 void SynthEditor::syncLfoEditorState() {
   active_lfo_index_ = jlimit(0, vital::kNumLfos - 1, active_lfo_index_);
   syncLfoCycleLengthFromParameters();
-  if (activeLfoGenerator() != nullptr) {
-    pruneSelectedLfoPointPhases();
-    rebuildLfoEditorItems();
-  }
-}
-
-void SynthEditor::rebuildLfoEditorItems() {
-  auto* generator = activeLfoGenerator();
-  lfo_editor_item_phases_.clear();
-  lfo_editor_item_index_ = -1;
-  if (generator == nullptr)
-    return;
-
-  // Normal mode lists every point. Performer mode lists each grid block that
-  // holds a shape, and Step Sequencer mode lists every grid block.
-  const int mode = generator->getShapeMode();
-  if (mode == LineGenerator::kModeLfo) {
-    for (int i = 0; i < generator->getNumPoints(); ++i)
-      lfo_editor_item_phases_.push_back(generator->getPoint(i).first);
-  }
-  else {
-    const float block = lfoGridAmount();
-    const int block_count = jmax(1, static_cast<int>(std::ceil(1.0f / block - 0.0005f)));
-    for (int block_index = 0; block_index < block_count; ++block_index) {
-      const float start = block_index * block;
-      if (mode == LineGenerator::kModePerformer && !lfoPerformerBlockHasShape(generator, start))
-        continue;
-      lfo_editor_item_phases_.push_back(start);
-    }
-  }
-
-  selectLfoEditorItemAtPhase(lfo_cursor_phase_, false);
-}
-
-void SynthEditor::selectLfoEditorItemAtPhase(float phase, bool notify) {
-  if (lfo_editor_item_phases_.empty())
-    return;
-
-  auto* generator = activeLfoGenerator();
-  const float target = generator != nullptr && generator->getShapeMode() != LineGenerator::kModeLfo
-      ? lfoEditorBlockStart(phase) : phase;
-  int closest = 0;
-  float closest_distance = std::numeric_limits<float>::max();
-  for (int i = 0; i < static_cast<int>(lfo_editor_item_phases_.size()); ++i) {
-    const float distance = std::abs(lfo_editor_item_phases_[static_cast<size_t>(i)] - target);
-    if (distance < closest_distance) {
-      closest_distance = distance;
-      closest = i;
-    }
-  }
-  setLfoEditorItem(closest, notify);
-}
-
-void SynthEditor::setLfoEditorItem(int index, bool notify) {
-  if (!isPositiveAndBelow(index, static_cast<int>(lfo_editor_item_phases_.size())))
-    index = -1;
-  const bool changed = index != lfo_editor_item_index_;
-  lfo_editor_item_index_ = index;
-  // As with a combo box, choosing the item that is already chosen does nothing.
-  if (changed && notify)
-    lfoEditorItemChosen();
-}
-
-void SynthEditor::lfoEditorItemChosen() {
-  auto* generator = activeLfoGenerator();
-  if (generator == nullptr ||
-      !isPositiveAndBelow(lfo_editor_item_index_, static_cast<int>(lfo_editor_item_phases_.size())))
-    return;
-
-  lfo_cursor_phase_ = lfo_editor_item_phases_[static_cast<size_t>(lfo_editor_item_index_)];
-  if (!lfo_multi_selection_mode_) {
-    selected_lfo_point_phases_.clear();
-    if (generator->getShapeMode() == LineGenerator::kModePerformer) {
-      for (int index : lfoEditorBlockPointIndices(generator, lfo_cursor_phase_))
-        selected_lfo_point_phases_.push_back(generator->getPoint(index).first);
-    }
-    else
-      selected_lfo_point_phases_.push_back(lfo_cursor_phase_);
-  }
+  if (lfo_cursor_.occurrence != 0 && currentLfoPointIndex() < 0)
+    lfo_cursor_.occurrence = 0;
+  selected_lfo_points_.erase(std::remove_if(selected_lfo_points_.begin(), selected_lfo_points_.end(),
+                                             [this](LfoPointPosition point) { return lfoPointIndex(point) < 0; }),
+                              selected_lfo_points_.end());
 }
 
 void SynthEditor::moveLfoCursor(float delta) {
-  lfo_cursor_phase_ = snapLfoPhaseToGrid(jlimit(0.0f, 1.0f, lfo_cursor_phase_ + delta));
-  auto* generator = activeLfoGenerator();
-  if (generator)
-    selectLfoEditorItemAtPhase(lfo_cursor_phase_, false);
+  setLfoCursorPhase(snapLfoPhaseToGrid(jlimit(0.0f, 1.0f, lfo_cursor_.phase + delta)));
   postLfoAnnouncement(lfoMsegStatusText());
 }
 
@@ -17288,7 +17210,7 @@ void SynthEditor::moveToLfoPoint(int direction) {
   }
   else if (direction > 0) {
     for (int i = 0; i < generator->getNumPoints(); ++i) {
-      if (generator->getPoint(i).first > lfo_cursor_phase_ + tolerance) {
+      if (generator->getPoint(i).first > lfo_cursor_.phase + tolerance) {
         next = i;
         break;
       }
@@ -17298,7 +17220,7 @@ void SynthEditor::moveToLfoPoint(int direction) {
   }
   else {
     for (int i = generator->getNumPoints() - 1; i >= 0; --i) {
-      if (generator->getPoint(i).first < lfo_cursor_phase_ - tolerance) {
+      if (generator->getPoint(i).first < lfo_cursor_.phase - tolerance) {
         next = i;
         break;
       }
@@ -17307,12 +17229,9 @@ void SynthEditor::moveToLfoPoint(int direction) {
       next = 0;
   }
 
-  lfo_cursor_phase_ = generator->getPoint(next).first;
-  if (!lfo_multi_selection_mode_) {
-    selected_lfo_point_phases_.clear();
-    selected_lfo_point_phases_.push_back(lfo_cursor_phase_);
-  }
-  setLfoEditorItem(next, true);
+  lfo_cursor_ = lfoPointPosition(next);
+  if (!lfo_multi_selection_mode_)
+    selected_lfo_points_ = { lfo_cursor_ };
   postLfoAnnouncement(lfoMsegStatusText());
 }
 
@@ -17341,7 +17260,7 @@ void SynthEditor::moveToLfoPerformerBlock(int direction) {
   }
 
   int current = -1;
-  const float current_block = lfoEditorBlockStart(lfo_cursor_phase_);
+  const float current_block = lfoEditorBlockStart(lfo_cursor_.phase);
   for (int i = 0; i < static_cast<int>(blocks.size()); ++i) {
     if (std::abs(blocks[static_cast<size_t>(i)] - current_block) <= tolerance) {
       current = i;
@@ -17355,7 +17274,7 @@ void SynthEditor::moveToLfoPerformerBlock(int direction) {
   else if (direction > 0) {
     next = static_cast<int>(blocks.size()) - 1;
     for (int i = 0; i < static_cast<int>(blocks.size()); ++i) {
-      if (blocks[static_cast<size_t>(i)] > lfo_cursor_phase_ + tolerance) {
+      if (blocks[static_cast<size_t>(i)] > lfo_cursor_.phase + tolerance) {
         next = i;
         break;
       }
@@ -17364,21 +17283,19 @@ void SynthEditor::moveToLfoPerformerBlock(int direction) {
   else {
     next = 0;
     for (int i = static_cast<int>(blocks.size()) - 1; i >= 0; --i) {
-      if (blocks[static_cast<size_t>(i)] < lfo_cursor_phase_ - tolerance) {
+      if (blocks[static_cast<size_t>(i)] < lfo_cursor_.phase - tolerance) {
         next = i;
         break;
       }
     }
   }
 
-  lfo_cursor_phase_ = blocks[static_cast<size_t>(next)];
-  selected_lfo_point_phases_.clear();
-  for (int i : lfoEditorBlockPointIndices(generator, lfo_cursor_phase_)) {
-    selected_lfo_point_phases_.push_back(generator->getPoint(i).first);
-  }
+  lfo_cursor_ = { blocks[static_cast<size_t>(next)] };
+  selected_lfo_points_.clear();
+  for (int i : lfoEditorBlockPointIndices(generator, lfo_cursor_.phase))
+    selected_lfo_points_.push_back(lfoPointPosition(i));
 
-  selectLfoEditorItemAtPhase(lfo_cursor_phase_, false);
-  postLfoAnnouncement("Shape " + String(next + 1) + ", " + lfoTimeDescription(lfo_cursor_phase_) +
+  postLfoAnnouncement("Shape " + String(next + 1) + ", " + lfoTimeDescription(lfo_cursor_.phase) +
                       ", " + String(msegTimeDivisions()[lfo_grid_index_].name));
 }
 
@@ -17391,7 +17308,7 @@ std::vector<int> SynthEditor::lfoCurvePointIndices(LineGenerator& generator) {
 
   std::vector<int> indices;
   if (mode == LineGenerator::kModePerformer) {
-    const float start = lfoEditorBlockStart(lfo_cursor_phase_);
+    const float start = lfoEditorBlockStart(lfo_cursor_.phase);
     if (!lfoPerformerBlockHasShape(&generator, start)) {
       postLfoAnnouncement("No performer shape at " + lfoTimeDescription(start));
       return {};
@@ -17401,11 +17318,11 @@ std::vector<int> SynthEditor::lfoCurvePointIndices(LineGenerator& generator) {
   else if (lfo_multi_selection_mode_)
     indices = selectedLfoPointIndices();
 
-  const int cursor_index = lfoPointIndexAtPhase(lfo_cursor_phase_);
+  const int cursor_index = currentLfoPointIndex();
   if (indices.empty() && cursor_index >= 0)
     indices.push_back(cursor_index);
   if (indices.empty())
-    postLfoAnnouncement("No point selected. Press A to add a point at " + lfoTimeDescription(lfo_cursor_phase_));
+    postLfoAnnouncement("No point selected. Press A to add a point at " + lfoTimeDescription(lfo_cursor_.phase));
   return indices;
 }
 
@@ -17435,7 +17352,7 @@ void SynthEditor::adjustLfoPointCurve(int deltaPercent) {
     curve = "Curve " + curve;
   if (generator->getShapeMode() == LineGenerator::kModePerformer)
     postLfoAnnouncement("Performer shape " + curve.substring(0, 1).toLowerCase() + curve.substring(1) + ", " +
-                        lfoTimeDescription(lfoEditorBlockStart(lfo_cursor_phase_)));
+                        lfoTimeDescription(lfoEditorBlockStart(lfo_cursor_.phase)));
   else if (indices.size() == 1)
     postLfoAnnouncement(curve + ", " + lfoPointDescription(indices.front()));
   else
@@ -17485,7 +17402,7 @@ void SynthEditor::stepLfoCurve(int direction) {
 
   if (mode == LineGenerator::kModePerformer)
     postLfoAnnouncement("Performer shape curve " + curveNameForIndex(next_curve) + ", " +
-                        lfoTimeDescription(lfoEditorBlockStart(lfo_cursor_phase_)));
+                        lfoTimeDescription(lfoEditorBlockStart(lfo_cursor_.phase)));
   else if (indices.size() == 1)
     postLfoAnnouncement("Curve " + curveNameForIndex(next_curve) + ", " + lfoPointDescription(indices.front()));
   else
@@ -17539,8 +17456,8 @@ void SynthEditor::clearLfoShape() {
   generator->setSmooth(false);
   generator->render();
   synth_.markStateChanged(lfoUndoBlock(generator));
-  lfo_cursor_phase_ = 0.0f;
-  selected_lfo_point_phases_.clear();
+  lfo_cursor_ = {};
+  selected_lfo_points_.clear();
   syncLfoEditorState();
   postLfoAnnouncement("Cleared LFO " + String(active_lfo_index_ + 1));
 }
@@ -17597,13 +17514,23 @@ void SynthEditor::flipLfoShape(bool horizontal) {
   // mirrored time: a point's own, or in Performer and Step Sequencer the
   // mirrored grid block.
   const bool blocks = generator->getShapeMode() != LineGenerator::kModeLfo;
-  const auto mirrored = [this, blocks](float phase) {
-    return blocks ? lfoEditorBlockStart(1.0f - lfoEditorBlockSamplePhase(lfoEditorBlockStart(phase)))
-                  : jlimit(0.0f, 1.0f, 1.0f - phase);
+  const auto mirror = [this, blocks, generator](LfoPointPosition& point) {
+    if (blocks) {
+      point = { lfoEditorBlockStart(1.0f - lfoEditorBlockSamplePhase(lfoEditorBlockStart(point.phase))) };
+      return;
+    }
+    point.phase = jlimit(0.0f, 1.0f, 1.0f - point.phase);
+    const int first = lfoPointIndex({ point.phase });
+    if (first < 0)
+      return;
+    int last = first;
+    while (last + 1 < generator->getNumPoints() && generator->getPoint(last + 1).first == point.phase)
+      ++last;
+    point.occurrence = jmax(0, last - first - point.occurrence);
   };
-  lfo_cursor_phase_ = mirrored(lfo_cursor_phase_);
-  for (float& phase : selected_lfo_point_phases_)
-    phase = mirrored(phase);
+  mirror(lfo_cursor_);
+  for (auto& point : selected_lfo_points_)
+    mirror(point);
   syncLfoEditorState();
   postLfoAnnouncement("Flipped horizontally");
 }
@@ -17744,24 +17671,22 @@ bool SynthEditor::handleLfoMsegShortcut(const KeyPress& key) {
 }
 
 void SynthEditor::toggleLfoPointSelection() {
-  auto* generator = activeLfoGenerator();
-  const int index = lfoPointIndexAtPhase(lfo_cursor_phase_);
-  if (generator == nullptr || index < 0) {
-    postLfoAnnouncement("No point at " + lfoTimeDescription(lfo_cursor_phase_));
+  const int index = currentLfoPointIndex();
+  if (index < 0) {
+    postLfoAnnouncement("No point at " + lfoTimeDescription(lfo_cursor_.phase));
     return;
   }
 
-  const float phase = generator->getPoint(index).first;
-  const auto existing = std::find_if(selected_lfo_point_phases_.begin(), selected_lfo_point_phases_.end(),
-                                     [phase](float selected) { return std::abs(selected - phase) <= 0.0005f; });
-  if (existing != selected_lfo_point_phases_.end()) {
-    selected_lfo_point_phases_.erase(existing);
+  const auto existing = std::find_if(selected_lfo_points_.begin(), selected_lfo_points_.end(),
+                                     [this, index](LfoPointPosition point) { return lfoPointIndex(point) == index; });
+  if (existing != selected_lfo_points_.end()) {
+    selected_lfo_points_.erase(existing);
     postLfoAnnouncement("Removed point from selection, " + lfoPointDescription(index));
   }
   else {
     if (!lfo_multi_selection_mode_)
-      selected_lfo_point_phases_.clear();
-    selected_lfo_point_phases_.push_back(phase);
+      selected_lfo_points_.clear();
+    selected_lfo_points_.push_back(lfoPointPosition(index));
     postLfoAnnouncement("Added point to selection, " + lfoPointDescription(index));
   }
 }
@@ -17769,17 +17694,16 @@ void SynthEditor::toggleLfoPointSelection() {
 void SynthEditor::toggleLfoMultiSelectionMode() {
   lfo_multi_selection_mode_ = !lfo_multi_selection_mode_;
   if (!lfo_multi_selection_mode_) {
-    selected_lfo_point_phases_.clear();
-    const int index = lfoPointIndexAtPhase(lfo_cursor_phase_);
-    if (auto* generator = activeLfoGenerator())
-      if (isPositiveAndBelow(index, generator->getNumPoints()))
-        selected_lfo_point_phases_.push_back(generator->getPoint(index).first);
+    selected_lfo_points_.clear();
+    const int index = currentLfoPointIndex();
+    if (index >= 0)
+      selected_lfo_points_.push_back(lfoPointPosition(index));
   }
   postLfoAnnouncement(lfo_multi_selection_mode_ ? "Multi selection on" : "Multi selection off");
 }
 
 void SynthEditor::clearLfoPointSelection() {
-  selected_lfo_point_phases_.clear();
+  selected_lfo_points_.clear();
   postLfoAnnouncement("Point selection cleared");
 }
 
@@ -17789,7 +17713,7 @@ void SynthEditor::copyLfoPoints() {
     return;
 
   auto indices = lfo_multi_selection_mode_ ? selectedLfoPointIndices() : std::vector<int>();
-  const int cursor_index = lfoPointIndexAtPhase(lfo_cursor_phase_);
+  const int cursor_index = currentLfoPointIndex();
   if (indices.empty() && cursor_index >= 0)
     indices.push_back(cursor_index);
   if (indices.empty()) {
@@ -17816,27 +17740,29 @@ void SynthEditor::pasteLfoPoints() {
   }
 
   std::vector<CopiedLfoPoint> source = copied_lfo_points_;
-  std::sort(source.begin(), source.end(), [](const auto& a, const auto& b) {
+  std::stable_sort(source.begin(), source.end(), [](const auto& a, const auto& b) {
     return a.point.first < b.point.first;
   });
 
   const float source_start = source.front().point.first;
   const float source_end = source.back().point.first;
   const float span = jmax(0.0f, source_end - source_start);
-  const float paste_start = span >= 1.0f ? 0.0f : jlimit(0.0f, 1.0f - span, lfo_cursor_phase_);
+  const float paste_start = span >= 1.0f ? 0.0f : jlimit(0.0f, 1.0f - span, lfo_cursor_.phase);
 
   std::vector<CopiedLfoPoint> points;
   points.reserve(generator->getNumPoints() + static_cast<int>(source.size()));
   for (int i = 0; i < generator->getNumPoints(); ++i)
     points.push_back({ generator->getPoint(i), generator->getPower(i) });
 
-  selected_lfo_point_phases_.clear();
+  selected_lfo_points_.clear();
   std::vector<CopiedLfoPoint> pasted;
   pasted.reserve(source.size());
   for (auto point : source) {
     point.point.first = jlimit(0.0f, 1.0f, paste_start + (point.point.first - source_start));
     pasted.push_back(point);
-    selected_lfo_point_phases_.push_back(point.point.first);
+    const int occurrence = !selected_lfo_points_.empty() && selected_lfo_points_.back().phase == point.point.first
+        ? selected_lfo_points_.back().occurrence + 1 : 0;
+    selected_lfo_points_.push_back({ point.point.first, occurrence });
   }
   // Existing points at a pasted phase give way; pasted points that share a
   // phase (the two points of a step) all stay, in their copied order.
@@ -17860,7 +17786,7 @@ void SynthEditor::pasteLfoPoints() {
   generator->render();
   synth_.markStateChanged(lfoUndoBlock(generator));
 
-  lfo_cursor_phase_ = paste_start;
+  lfo_cursor_ = { paste_start };
   syncLfoEditorState();
   postLfoAnnouncement("Pasted " + String(static_cast<int>(source.size())) + " point" +
                       (source.size() == 1 ? "" : "s") + " at " + lfoTimeDescription(paste_start));
@@ -18010,7 +17936,7 @@ void SynthEditor::applyLfoShapePreset() {
     };
 
     auto insertPoints = [this, generator](const std::vector<ShapePoint>& source) {
-      const float start = lfoEditorBlockStart(lfo_cursor_phase_);
+      const float start = lfoEditorBlockStart(lfo_cursor_.phase);
       const float end = lfoEditorBlockEnd(start);
       const float length = jmax(0.001f, end - start);
       constexpr float tolerance = 0.0005f;
@@ -18045,7 +17971,7 @@ void SynthEditor::applyLfoShapePreset() {
         replacement.push_back({ { end, 1.0f }, LineGenerator::kHoldPowerThreshold });
 
       replaceLfoEditorBlock(replacement, final_block || !next_has_shape);
-      lfo_cursor_phase_ = start;
+      lfo_cursor_ = { start };
     };
 
     const auto points = shape_points_for();
@@ -18055,7 +17981,8 @@ void SynthEditor::applyLfoShapePreset() {
       insertPoints(points);
   }
   generator->setShapeMode(mode);
-
+  lfo_cursor_.occurrence = 0;
+  selected_lfo_points_.clear();
   syncLfoEditorState();
   postLfoAnnouncement((mode == LineGenerator::kModeLfo ? "Applied shape " : "Inserted shape ") +
                       lfoShapePresetNames()[shape]);
@@ -18066,29 +17993,27 @@ void SynthEditor::addLfoPoint() {
   if (generator == nullptr || generator->getNumPoints() >= LineGenerator::kMaxPoints)
     return;
 
-  lfo_cursor_phase_ = snapLfoPhaseToGrid(lfo_cursor_phase_);
+  setLfoCursorPhase(snapLfoPhaseToGrid(lfo_cursor_.phase));
   int insert_index = generator->getNumPoints();
   for (int i = 0; i < generator->getNumPoints(); ++i) {
     const float point_time = generator->getPoint(i).first;
-    if (std::abs(point_time - lfo_cursor_phase_) <= 0.0005f) {
-      setLfoEditorItem(i, true);
+    if (std::abs(point_time - lfo_cursor_.phase) <= 0.0005f) {
       postLfoAnnouncement("Point already exists, " + lfoMsegStatusText());
       return;
     }
-    if (point_time > lfo_cursor_phase_) {
+    if (point_time > lfo_cursor_.phase) {
       insert_index = i;
       break;
     }
   }
 
-  const float output_value = generator->valueAtPhase(lfo_cursor_phase_);
-  generator->addPoint(insert_index, { lfo_cursor_phase_, 1.0f - output_value });
+  const float output_value = generator->valueAtPhase(lfo_cursor_.phase);
+  generator->addPoint(insert_index, { lfo_cursor_.phase, 1.0f - output_value });
   generator->render();
   synth_.markStateChanged(lfoUndoBlock(generator));
   syncLfoEditorState();
-  setLfoEditorItem(insert_index, false);
-  selected_lfo_point_phases_.clear();
-  selected_lfo_point_phases_.push_back(lfo_cursor_phase_);
+  lfo_cursor_ = lfoPointPosition(insert_index);
+  selected_lfo_points_ = { lfo_cursor_ };
   postLfoAnnouncement("Added point, " + lfoPointDescription(insert_index));
 }
 
@@ -18100,15 +18025,15 @@ void SynthEditor::deleteLfoPoint() {
   }
 
   auto indices = lfo_multi_selection_mode_ ? selectedLfoPointIndices() : std::vector<int>();
-  const int cursor_index = lfoPointIndexAtPhase(lfo_cursor_phase_);
+  const int cursor_index = currentLfoPointIndex();
   if (indices.empty() && cursor_index >= 0)
     indices.push_back(cursor_index);
   if (generator == nullptr || indices.empty()) {
-    postLfoAnnouncement("No point at " + lfoTimeDescription(lfo_cursor_phase_));
+    postLfoAnnouncement("No point at " + lfoTimeDescription(lfo_cursor_.phase));
     return;
   }
   if (generator->getNumPoints() <= 1) {
-    postLfoAnnouncement("No point at " + lfoTimeDescription(lfo_cursor_phase_));
+    postLfoAnnouncement("No point at " + lfoTimeDescription(lfo_cursor_.phase));
     return;
   }
   {
@@ -18131,7 +18056,7 @@ void SynthEditor::deleteLfoPoint() {
   }
   generator->render();
   synth_.markStateChanged(lfoUndoBlock(generator));
-  selected_lfo_point_phases_.clear();
+  selected_lfo_points_.clear();
   syncLfoEditorState();
   if (indices.size() == 1)
     postLfoAnnouncement("Deleted point, " + deleted);
@@ -18146,7 +18071,7 @@ void SynthEditor::clearLfoPerformerBlock() {
 
   constexpr float tolerance = 0.0005f;
   const int mode = generator->getShapeMode();
-  const float start = lfoEditorBlockStart(lfo_cursor_phase_);
+  const float start = lfoEditorBlockStart(lfo_cursor_.phase);
   const float end = lfoEditorBlockEnd(start);
   if (mode == LineGenerator::kModePerformer && !lfoPerformerBlockHasShape(generator, start)) {
     postLfoAnnouncement("No performer shape at " + lfoTimeDescription(start));
@@ -18164,9 +18089,9 @@ void SynthEditor::clearLfoPerformerBlock() {
 
   replaceLfoEditorBlock(replacement, remove_end_point);
 
-  lfo_cursor_phase_ = start;
-  selected_lfo_point_phases_.clear();
-  selected_lfo_point_phases_.push_back(start);
+  lfo_cursor_ = { start };
+  selected_lfo_points_.clear();
+  selected_lfo_points_.push_back({ start });
   syncLfoEditorState();
   postLfoAnnouncement((mode == LineGenerator::kModeStepSequencer ? "Cleared step, " :
                        "Cleared shape, ") + lfoTimeDescription(start) + ", " +
@@ -18182,11 +18107,11 @@ void SynthEditor::moveLfoPointTime(float delta) {
     return;
   }
   auto indices = lfo_multi_selection_mode_ ? selectedLfoPointIndices() : std::vector<int>();
-  const int cursor_index = lfoPointIndexAtPhase(lfo_cursor_phase_);
+  const int cursor_index = currentLfoPointIndex();
   if (indices.empty() && cursor_index >= 0)
     indices.push_back(cursor_index);
   if (generator == nullptr || indices.empty()) {
-    postLfoAnnouncement("No point selected. Press A to add a point at " + lfoTimeDescription(lfo_cursor_phase_));
+    postLfoAnnouncement("No point selected. Press A to add a point at " + lfoTimeDescription(lfo_cursor_.phase));
     return;
   }
   // The first and last points pin the cycle's ends, as every other writer of
@@ -18200,28 +18125,39 @@ void SynthEditor::moveLfoPointTime(float delta) {
     return;
   }
 
-  std::vector<CopiedLfoPoint> points;
+  // Keep the order of coincident points, including the pinned ends. Carry
+  // the selection through the sort so a move can also cross other points.
+  struct Point {
+    std::pair<float, float> position;
+    float power;
+    bool moved;
+  };
+  std::vector<Point> points;
+  points.reserve(generator->getNumPoints());
   for (int i = 0; i < generator->getNumPoints(); ++i)
-    points.push_back({ generator->getPoint(i), generator->getPower(i) });
+    points.push_back({ generator->getPoint(i), generator->getPower(i), false });
 
-  selected_lfo_point_phases_.clear();
   for (int index : indices) {
-    points[static_cast<size_t>(index)].point.first =
-        snapLfoPhaseToGrid(jlimit(0.0f, 1.0f, points[static_cast<size_t>(index)].point.first + delta));
-    selected_lfo_point_phases_.push_back(points[static_cast<size_t>(index)].point.first);
+    auto& point = points[static_cast<size_t>(index)];
+    point.position.first = snapLfoPhaseToGrid(jlimit(0.0f, 1.0f, point.position.first + delta));
+    point.moved = true;
   }
-  std::sort(points.begin(), points.end(), [](const auto& a, const auto& b) {
-    return a.point.first < b.point.first;
+  std::stable_sort(points.begin(), points.end(), [](const auto& a, const auto& b) {
+    return a.position.first < b.position.first;
   });
+  selected_lfo_points_.clear();
   for (int i = 0; i < static_cast<int>(points.size()); ++i) {
-    generator->setPoint(i, points[static_cast<size_t>(i)].point);
-    generator->setPower(i, points[static_cast<size_t>(i)].power);
+    const auto& point = points[static_cast<size_t>(i)];
+    generator->setPoint(i, point.position);
+    generator->setPower(i, point.power);
+    if (point.moved)
+      selected_lfo_points_.push_back(lfoPointPosition(i));
   }
   generator->render();
   synth_.markStateChanged(lfoUndoBlock(generator));
-  lfo_cursor_phase_ = selected_lfo_point_phases_.empty() ? lfo_cursor_phase_ : selected_lfo_point_phases_.front();
+  lfo_cursor_ = selected_lfo_points_.front();
   syncLfoEditorState();
-  const int moved_index = lfoPointIndexAtPhase(lfo_cursor_phase_);
+  const int moved_index = currentLfoPointIndex();
   if (indices.size() == 1 && moved_index >= 0)
     postLfoAnnouncement("Moved point, " + lfoPointDescription(moved_index));
   else
@@ -18236,7 +18172,7 @@ void SynthEditor::moveLfoPointValue(float delta) {
   const int mode = generator->getShapeMode();
   if (mode == LineGenerator::kModeStepSequencer) {
     constexpr float tolerance = 0.0005f;
-    const float start = lfoEditorBlockStart(lfo_cursor_phase_);
+    const float start = lfoEditorBlockStart(lfo_cursor_.phase);
     const float end = lfoEditorBlockEnd(start);
     const float current = generator->valueAtPhase(lfoEditorBlockSamplePhase(start));
     const float output = jlimit(0.0f, 1.0f, current + delta);
@@ -18248,16 +18184,16 @@ void SynthEditor::moveLfoPointValue(float delta) {
       replacement.push_back({ { 1.0f, 1.0f - output }, LineGenerator::kHoldPowerThreshold });
 
     replaceLfoEditorBlock(replacement, final_block);
-    lfo_cursor_phase_ = start;
-    selected_lfo_point_phases_.clear();
-    selected_lfo_point_phases_.push_back(start);
+    lfo_cursor_ = { start };
+    selected_lfo_points_.clear();
+    selected_lfo_points_.push_back({ start });
     syncLfoEditorState();
     postLfoAnnouncement("Step value " + percentString(output) + ", " + lfoTimeDescription(start));
     return;
   }
 
   if (mode == LineGenerator::kModePerformer) {
-    const float start = lfoEditorBlockStart(lfo_cursor_phase_);
+    const float start = lfoEditorBlockStart(lfo_cursor_.phase);
     if (!lfoPerformerBlockHasShape(generator, start)) {
       postLfoAnnouncement("No performer shape at " + lfoTimeDescription(start));
       return;
@@ -18271,16 +18207,16 @@ void SynthEditor::moveLfoPointValue(float delta) {
       maximum = jmax(maximum, output);
     }
     const float applied_delta = jlimit(-minimum, 1.0f - maximum, delta);
-    selected_lfo_point_phases_.clear();
+    selected_lfo_points_.clear();
     for (int index : block_indices) {
       auto point = generator->getPoint(index);
       point.second = 1.0f - jlimit(0.0f, 1.0f, 1.0f - point.second + applied_delta);
       generator->setPoint(index, point);
-      selected_lfo_point_phases_.push_back(point.first);
+      selected_lfo_points_.push_back(lfoPointPosition(index));
     }
     generator->render();
     synth_.markStateChanged(lfoUndoBlock(generator));
-    lfo_cursor_phase_ = start;
+    lfo_cursor_ = { start };
     syncLfoEditorState();
     postLfoAnnouncement("Performer shape range " + percentString(minimum + applied_delta) + " to " +
                         percentString(maximum + applied_delta) + ", " + lfoTimeDescription(start));
@@ -18288,11 +18224,11 @@ void SynthEditor::moveLfoPointValue(float delta) {
   }
 
   auto indices = lfo_multi_selection_mode_ ? selectedLfoPointIndices() : std::vector<int>();
-  const int cursor_index = lfoPointIndexAtPhase(lfo_cursor_phase_);
+  const int cursor_index = currentLfoPointIndex();
   if (indices.empty() && cursor_index >= 0)
     indices.push_back(cursor_index);
   if (indices.empty()) {
-    postLfoAnnouncement("No point selected. Press A to add a point at " + lfoTimeDescription(lfo_cursor_phase_));
+    postLfoAnnouncement("No point selected. Press A to add a point at " + lfoTimeDescription(lfo_cursor_.phase));
     return;
   }
 
@@ -18324,13 +18260,13 @@ void SynthEditor::setLfoPointCurve(int curve_index) {
   }
 
   auto indices = mode == LineGenerator::kModePerformer
-      ? lfoEditorBlockPointIndices(generator, lfoEditorBlockStart(lfo_cursor_phase_))
+      ? lfoEditorBlockPointIndices(generator, lfoEditorBlockStart(lfo_cursor_.phase))
       : (lfo_multi_selection_mode_ ? selectedLfoPointIndices() : std::vector<int>());
-  const int point_index = lfoPointIndexAtPhase(lfo_cursor_phase_);
+  const int point_index = currentLfoPointIndex();
   if (indices.empty() && point_index >= 0)
     indices.push_back(point_index);
   if (indices.empty()) {
-    postLfoAnnouncement("No point selected. Press A to add a point at " + lfoTimeDescription(lfo_cursor_phase_));
+    postLfoAnnouncement("No point selected. Press A to add a point at " + lfoTimeDescription(lfo_cursor_.phase));
     return;
   }
   if (mode == LineGenerator::kModePerformer && smoothForCurveIndex(curve_index)) {
@@ -18346,7 +18282,7 @@ void SynthEditor::setLfoPointCurve(int curve_index) {
   synth_.markStateChanged(lfoUndoBlock(generator));
   if (mode == LineGenerator::kModePerformer)
     postLfoAnnouncement("Performer shape curve " + curveNameForIndex(curve_index) + ", " +
-                        lfoTimeDescription(lfoEditorBlockStart(lfo_cursor_phase_)));
+                        lfoTimeDescription(lfoEditorBlockStart(lfo_cursor_.phase)));
   else if (indices.size() == 1)
     postLfoAnnouncement("Curve " + curveNameForIndex(curve_index) + ", " + lfoPointDescription(indices.front()));
   else
@@ -18519,8 +18455,8 @@ void SynthEditor::showModulatorContextMenu(const String& sectionName, Component&
         setParameterEngineValue(prefix + parameter.suffix, parameter.engine_value);
       // The LFO keyboard editor starts again from the pasted shape's beginning.
       if (paste_shape && active_lfo_index_ == lfo) {
-        lfo_cursor_phase_ = 0.0f;
-        selected_lfo_point_phases_.clear();
+        lfo_cursor_ = {};
+        selected_lfo_points_.clear();
         syncLfoEditorState();
       }
       postClipboardAnnouncement("Pasted to " + sectionName);

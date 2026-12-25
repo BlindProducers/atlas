@@ -58,6 +58,19 @@ namespace {
       expectNavigationSpoken(*lfo, spoken, KeyPress(KeyPress::leftKey), "Bar 1 beat 1 0%", "LFO editor");
       expectNavigationSpoken(*lfo, spoken, characterKey('.'), "Point 2 of ", "LFO editor next point");
       expectNavigationSpoken(*lfo, spoken, characterKey(','), "Point 1 of ", "LFO editor previous point");
+      // Move a new point onto the first one, visit both, then move just the new point back.
+      expectNavigationSpoken(*lfo, spoken, KeyPress(KeyPress::rightKey), "no point", "LFO editor");
+      expectNavigationSpoken(*lfo, spoken, characterKey('a'), "Added point", "LFO editor");
+      expectNavigationSpoken(*lfo, spoken, KeyPress(KeyPress::leftKey, ModifierKeys::shiftModifier, 0),
+                             "Moved point, Bar 1 beat 1 0%, 25%", "LFO editor move onto start");
+      expectNavigationSpoken(*lfo, spoken, characterKey(','), "Point 1 of 4", "LFO editor start");
+      expectNavigationSpoken(*lfo, spoken, characterKey('.'), "Point 2 of 4", "LFO editor same time");
+      expectNavigationSpoken(*lfo, spoken, characterKey('.'), "Point 3 of 4", "LFO editor past both");
+      expectNavigationSpoken(*lfo, spoken, characterKey(','), "Point 2 of 4", "LFO editor return");
+      expectNavigationSpoken(*lfo, spoken, KeyPress(KeyPress::rightKey, ModifierKeys::shiftModifier, 0),
+                             "Moved point, Bar 1 beat 1 25%, 25%", "LFO editor move off start");
+      expectNavigationSpoken(*lfo, spoken, characterKey('e'), "Deleted point", "LFO editor");
+      expectNavigationSpoken(*lfo, spoken, characterKey(','), "Point 1 of 3", "LFO editor back to start");
       expectNavigationSpoken(*lfo, spoken, characterKey('='), "Grid ", "LFO editor finer grid");
       // KeyPress == ignores keys with a modifier held, so Shift's 5% step was never reached.
       expectNavigationSpoken(*lfo, spoken, KeyPress(KeyPress::upKey, ModifierKeys::shiftModifier, 0), "5%",
