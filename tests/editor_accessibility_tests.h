@@ -321,9 +321,11 @@ namespace {
         Component::SafePointer<Component> pressed(button);
         expect(button->getAccessibilityHandler()->getActions().invoke(AccessibilityActionType::press),
                "VoiceOver can activate " + action.title.toStdString());
-        // The rebuild is queued behind the editor's refresh tick, which can take over 100 ms
-        // in the all-sections view; wait for the new control to take focus rather than a fixed time.
-        pumpUntil([&] { return pressed == nullptr && Component::getCurrentlyFocusedComponent() != nullptr; });
+        // Clear rebuilds the chain. Bypass changes only the existing controls.
+        if (action.title == "Clear bus")
+          pumpUntil([&] { return pressed == nullptr && Component::getCurrentlyFocusedComponent() != nullptr; });
+        else
+          pumpEditorEvents();
         group = fxBusControls(editor, section);
         auto* restored = group ? titled(*group, action.title) : nullptr;
         auto* focused_now = Component::getCurrentlyFocusedComponent();
@@ -334,9 +336,11 @@ namespace {
                    ", restored found: " + (restored ? "yes" : "no") + ")");
         if (action.title == "Bus enabled") {
           auto* toggle = dynamic_cast<Button*>(restored);
-          expect(toggle && toggle->getToggleState() == (action.expected_enabled != 0),
-                 "Rebuilt bus toggle reflects the new bus state");
+          expect(toggle && pressed == toggle && toggle->getToggleState() == (action.expected_enabled != 0),
+                 "Bus toggle keeps its identity and reflects the new bus state");
         }
+        else
+          expect(group && !titled(*group, "Bus enabled"), "An empty chain has no bypass action");
         for (int slot : { 1, 20 }) {
           const auto slot_prefix = prefix + "fx_slot_" + std::to_string(slot) + "_";
           if (action.title == "Clear bus")
@@ -344,6 +348,11 @@ namespace {
           else
             close(synth.getControls().at(slot_prefix + "enabled")->value(), action.expected_enabled,
                   "Bus toggle updates every effect's enabled state");
+          if (action.title == "Bus enabled") {
+            auto* control = dynamic_cast<Button*>(editor.controlForParameter(slot_prefix + "enabled"));
+            expect(control && control->getToggleState() == (action.expected_enabled != 0),
+                   "The slot control follows the bus toggle");
+          }
         }
         for (int other = bus + 1; other <= vital::kNumBuses; ++other) {
           const auto other_prefix = "bus_" + std::to_string(other) + "_fx_slot_1_";

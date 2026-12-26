@@ -1,0 +1,60 @@
+diff --git a/modules/juce_gui_basics/native/juce_Windowing_windows.cpp b/modules/juce_gui_basics/native/juce_Windowing_windows.cpp
+--- a/modules/juce_gui_basics/native/juce_Windowing_windows.cpp
++++ b/modules/juce_gui_basics/native/juce_Windowing_windows.cpp
+@@ -1763,15 +1763,23 @@
+     //==============================================================================
+     static bool isKeyDown (const int key) noexcept  { return (GetAsyncKeyState (key) & 0x8000) != 0; }
+ 
+-    static void updateKeyModifiers() noexcept
+-    {
++    static void updateKeyModifiers (bool fromKeyMessage = false) noexcept
++    {
++        // Atlas: handle the chord that was down when this message was queued,
++        // even if the user has already released Shift or Ctrl. Keep realtime
++        // polling for the mouse and getCurrentModifiersRealtime().
++        const auto down = [fromKeyMessage] (int key)
++        {
++            return fromKeyMessage ? (GetKeyState (key) & 0x8000) != 0 : isKeyDown (key);
++        };
++
+         int keyMods = 0;
+-        if (isKeyDown (VK_SHIFT))   keyMods |= ModifierKeys::shiftModifier;
+-        if (isKeyDown (VK_CONTROL)) keyMods |= ModifierKeys::ctrlModifier;
+-        if (isKeyDown (VK_MENU))    keyMods |= ModifierKeys::altModifier;
++        if (down (VK_SHIFT))   keyMods |= ModifierKeys::shiftModifier;
++        if (down (VK_CONTROL)) keyMods |= ModifierKeys::ctrlModifier;
++        if (down (VK_MENU))    keyMods |= ModifierKeys::altModifier;
+ 
+         // workaround: Windows maps AltGr to left-Ctrl + right-Alt.
+-        if (isKeyDown (VK_RMENU) && !isKeyDown (VK_RCONTROL))
++        if (down (VK_RMENU) && !down (VK_RCONTROL))
+         {
+             keyMods = (keyMods & ~ModifierKeys::ctrlModifier) | ModifierKeys::altModifier;
+         }
+@@ -3048,7 +3056,7 @@
+ 
+     bool doKeyUp (const WPARAM key)
+     {
+-        updateKeyModifiers();
++        updateKeyModifiers (true);
+ 
+         switch (key)
+         {
+@@ -3076,7 +3084,7 @@
+ 
+     bool doKeyDown (const WPARAM key)
+     {
+-        updateKeyModifiers();
++        updateKeyModifiers (true);
+         bool used = false;
+ 
+         switch (key)
+@@ -3168,7 +3176,7 @@
+ 
+     bool doKeyChar (int key, const LPARAM flags)
+     {
+-        updateKeyModifiers();
++        updateKeyModifiers (true);
+ 
+         auto textChar = (juce_wchar) key;
+         const int virtualScanCode = (flags >> 16) & 0xff;

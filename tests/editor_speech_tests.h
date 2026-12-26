@@ -296,45 +296,123 @@ namespace {
     editor.removeFromDesktop();
   }
 
-  ToggleButton* findToggle(Component& parent, const std::function<bool(ToggleButton&)>& matches) {
-    if (auto* toggle = dynamic_cast<ToggleButton*>(&parent))
-      if (matches(*toggle))
-        return toggle;
-    for (auto* child : parent.getChildren())
-      if (auto* found = findToggle(*child, matches))
-        return found;
-    return nullptr;
-  }
-
-  // Flipping a toggle says its new state on Windows, where NVDA never speaks a
-  // check box's new value; VoiceOver reads the state itself, so macOS adds nothing.
-  void testTogglesSayTheirState() {
+  // Bypass, Tab away and come back. What the screen reader finds must
+  // agree with what Atlas just said and with the actual effect.
+  void testBusToggleSpeech() {
     SpokenMessages spoken;
     SynthPlugin synth;
-    synth.getControls().at("fx_slot_1_type")->set(vital::constants::kTranceGate + 1);
+    synth.parameterChanged("bus_1_fx_slot_2_type", vital::constants::kDelay + 1);
+    SynthEditor editor(synth);
+    editor.updateFullGui();
+    editor.addToDesktop(0);
+    editor.setVisible(true);
+    editor.toFront(true);
+    pumpEditorEvents();
+
+    auto* empty = fxBusControls(editor, "Bus 2 - Chain and routing");
+    expect(empty && !titled(*empty, "Bus enabled"), "An empty bus cannot announce a spurious bypass");
+    auto* group = fxBusControls(editor, "Bus 1 - Chain and routing");
+    Component::SafePointer<Component> toggle(group ? titled(*group, "Bus enabled") : nullptr);
+    expect(toggle != nullptr, "A populated bus has a bypass switch");
+    if (toggle != nullptr) {
+      editor.ensureComponentVisible(toggle);
+      toggle->grabKeyboardFocus();
+      spoken.messages.clear();
+      atlas::speech::settings().other = true;
+      auto* peer = editor.getPeer();
+      peer->handleKeyPress(KeyPress(KeyPress::returnKey));
+      pumpEditorEvents();
+#if JUCE_WINDOWS
+      expect(toggle && toggle->getAccessibilityHandler()->getValueInterface() == nullptr,
+             "Windows exposes the checkbox through Toggle without a read-only text value");
+      expect(spoken.messages.size() == 1 && spoken.messages[0] == "Bypassed",
+             "Windows speaks the bypass state once even with Other enabled");
+#else
+      expect(!spoken.messages.contains("Bypassed"), "VoiceOver reads the toggle state itself");
+#endif
+      peer->handleKeyPress(KeyPress(KeyPress::tabKey));
+      expect(toggle && !toggle->hasKeyboardFocus(false), "Tab leaves the switch");
+      peer->handleKeyPress(KeyPress(KeyPress::tabKey, ModifierKeys::shiftModifier, 0));
+      pumpEditorEvents();
+      expect(toggle && toggle->hasKeyboardFocus(false) && !toggle->getAccessibilityHandler()->getCurrentState().isChecked(),
+             "Shift Tab returns to the unchecked bus switch");
+      auto* enabled = synth.getControls().at("bus_1_fx_slot_2_enabled");
+      close(enabled->value(), 0, "The effect stays bypassed");
+      if (toggle) {
+        const auto& actions = toggle->getAccessibilityHandler()->getActions();
+        actions.invoke(AccessibilityActionType::toggle);
+        close(enabled->value(), 1, "The first accessibility action enables the effect");
+        actions.invoke(AccessibilityActionType::toggle);
+        pumpEditorEvents();
+        close(enabled->value(), 0, "A second immediate action bypasses it again");
+      }
+    }
+    editor.removeFromDesktop();
+  }
+
+  void testNavigationSpeechSetting() {
+    SpokenMessages spoken;
+    SynthPlugin synth;
     SynthEditor editor(synth);
     editor.updateFullGui();
     editor.addToDesktop(0);
     editor.setVisible(true);
     pumpEditorEvents();
-
-    Component::SafePointer<ToggleButton> slot_toggle(findToggle(editor, [](ToggleButton& toggle) {
-      return toggle.getProperties()["accessibleOnText"].toString() == "Enabled";
-    }));
-    expect(slot_toggle != nullptr, "the effect slot has its Enabled toggle");
-    if (slot_toggle != nullptr) {
-      const bool was_on = slot_toggle->getToggleState();
-      const String expected = was_on ? "Bypassed" : "Enabled";
+    for (bool navigation : { true, false }) {
+      atlas::speech::settings().navigation = navigation;
       spoken.messages.clear();
-      Component& focused_toggle = *slot_toggle;   // Button::keyPressed is protected
-      expect(focused_toggle.keyPressed(KeyPress(KeyPress::returnKey)), "Enter flips the effect slot toggle");
-      pumpUntil([&] { return spoken.messages.contains(expected); }, 1000);
-      std::cout << "  Effect slot toggle: " << spoken.messages.joinIntoString(" | ") << '\n';
-#if JUCE_WINDOWS
-      expect(spoken.messages.contains(expected), ("the toggle says " + expected).toStdString());
-#else
-      expect(!spoken.messages.contains(expected), "VoiceOver reads the toggle's state itself");
-#endif
+      editor.keyPressed(KeyPress('2', ModifierKeys::ctrlModifier, 0));
+      editor.keyPressed(characterKey('v'));
+      editor.keyPressed(characterKey('l'));
+      editor.keyPressed(characterKey('m'));
+      const StringArray headings { "Bus 2", "Voice and performance", "LFOs", "Modulation routing" };
+      expect(navigation ? spoken.messages == headings : spoken.messages.isEmpty(),
+             "Only Navigation controls shortcut announcements");
+    }
+    editor.removeFromDesktop();
+  }
+
+  void testSampleModeAndSliceMenu() {
+    SpokenMessages spoken;
+    SynthPlugin synth;
+    synth.parameterChanged("osc_1_type", float(vital::source_types::kSample));
+    auto* sample = synth.getSample(0);
+    std::vector<float> audio(48000);
+    sample->loadSample(audio.data(), int(audio.size()), 48000);
+    SynthEditor editor(synth);
+    editor.updateFullGui();
+    editor.addToDesktop(0);
+    editor.setVisible(true);
+    editor.toFront(true);
+    pumpEditorEvents();
+    auto* mode = editorSection(editor, "Oscillator 1 sample mode");
+    auto* classic = mode ? titled(*mode, "Classic") : nullptr;
+    auto* slicer = mode ? titled(*mode, "Slicer") : nullptr;
+    expect(classic && slicer, "Sample mode offers Classic and Slicer");
+    if (classic && slicer) {
+      classic->getAccessibilityHandler()->getActions().invoke(AccessibilityActionType::toggle);
+      expect(classic->getAccessibilityHandler()->getCurrentState().isChecked() &&
+                 !slicer->getAccessibilityHandler()->getCurrentState().isChecked(),
+             "Activating the selected radio button keeps Classic selected");
+      slicer->getAccessibilityHandler()->getActions().invoke(AccessibilityActionType::press);
+      pumpUntil([&] { return titled(editor, "Slices editor") != nullptr; });
+    }
+    auto* slices = titled(editor, "Slices editor");
+    expect(slices != nullptr, "Choosing Slicer exposes the Slices editor");
+    if (slices) {
+      editor.ensureComponentVisible(slices);
+      slices->grabKeyboardFocus();
+      auto* peer = editor.getPeer();
+      peer->handleKeyPress(KeyPress(KeyPress::downKey));
+      const auto before = sample->slices();
+      peer->handleKeyPress(KeyPress('M', ModifierKeys::shiftModifier, 'M'));
+      expect(Component::getCurrentlyModalComponent() != nullptr, "Shift M opens the slice menu");
+      spoken.messages.clear();
+      peer->handleKeyPress(KeyPress(KeyPress::leftKey));
+      expect(sample->slices() == before && spoken.messages.isEmpty(),
+             "Left in the menu neither moves the slice nor announces an edit");
+      PopupMenu::dismissAllActiveMenus();
+      pumpEditorEvents();
     }
     editor.removeFromDesktop();
   }
