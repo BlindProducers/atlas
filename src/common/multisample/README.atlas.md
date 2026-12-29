@@ -116,7 +116,7 @@ same way, from the preset's folder, ignoring case when the exact path is missing
 - **Release and one-shot samples:** these sound past note-off. In the default Instrument amplitude-envelope mode, a slot that still sounds holds its voice open at full level, and Env 1 has no effect on that slot's volume. In Envelope 1 mode, Env 1 shapes and ends the voice as for any oscillator.
 - **CC-triggered regions:** these have no voice. They play outside the voices, at full velocity from their key centre, to the slot's destination. Filter destinations go to the effects input unfiltered. Voice modulation doesn't reach them.
 - **Choke latency:** a choke between voices can arrive one processing block late.
-- **CC state:** all MIDI channels share it. All Controllers Off returns every CC to the instrument's `set_cc` default.
+- **CC state:** all MIDI channels share it. All Controllers Off returns every CC to the instrument's `set_cc` default. Each oscillator's **Receive MIDI CC** checkbox is on by default. Turn it off to use those defaults for note selection and modulation and skip CC-triggered samples. Turn it back on to follow current controller values without replaying missed triggers. This leaves MIDI learn, sustain handling and other oscillators unchanged.
 
 ## Presets, host state and the cache
 

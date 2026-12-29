@@ -1191,10 +1191,24 @@ namespace {
     auto after = render(plugin, kRate / 4, {});
     expect(rms(after, 0, kRate / 4) == 0.0, "the outputs are clean after the noise ends");
 
+    setControl(plugin, "osc_1_multisample_receive_cc", 0.0f);
+    auto pedal = [&] {
+      return render(plugin, kRate / 2, { { 0, juce::MidiMessage::controllerEvent(1, 64, 0) },
+                                         { kRate / 10, juce::MidiMessage::controllerEvent(1, 64, 127) } });
+    };
+    expect(rms(pedal(), 0, kRate / 2) == 0.0, "disabled CC reception blocks pedal noises");
+    plugin.parameterChanged("osc_2_type", static_cast<float>(vital::source_types::kMultiSample));
+    setInstrument(plugin, 1, instrument);
+    setControl(plugin, "osc_2_on", 1.0f);
+    setControl(plugin, "osc_2_destination", static_cast<float>(vital::constants::kEffects));
+    expect(rms(pedal(), kRate / 10, kRate / 4) > 0.01, "the second slot still receives pedal events");
+    setControl(plugin, "osc_2_on", 0.0f);
+    setControl(plugin, "osc_1_multisample_receive_cc", 1.0f);
+    expect(rms(render(plugin, kRate / 4, {}), 0, kRate / 4) == 0.0, "enabling does not replay pedal events");
+
     // Routed to direct out, the noise still reaches the output.
     setControl(plugin, "osc_1_destination", static_cast<float>(vital::constants::kDirectOut));
-    auto direct = render(plugin, kRate / 2, { { 0, juce::MidiMessage::controllerEvent(1, 64, 0) },
-                                              { kRate / 10, juce::MidiMessage::controllerEvent(1, 64, 127) } });
+    auto direct = pedal();
     expect(rms(direct, kRate / 10, kRate / 4) > 0.01, "direct-out destination");
 
     // Mic-mix CC: amplitude_cc scales the level linearly.
@@ -1211,6 +1225,12 @@ namespace {
       const double before = rms(full, kRate / 10, kRate / 4);
       const double later = rms(full, kRate / 4 + kRate / 20, kRate / 2);
       close(later / before, 64.0 / 127.0, "amplitude_cc follows the controller", 0.02);
+      setControl(mic_plugin, "osc_1_multisample_receive_cc", 0.0f);
+      auto off = render(mic_plugin, kRate / 4, { { 0, juce::MidiMessage::controllerEvent(1, 70, 32) } });
+      close(rms(off, kRate / 20, kRate / 5) / before, 1.0, "a held note uses set_cc when disabled", 0.02);
+      setControl(mic_plugin, "osc_1_multisample_receive_cc", 1.0f);
+      auto on = render(mic_plugin, kRate / 4, {});
+      close(rms(on, kRate / 20, kRate / 5) / before, 32.0 / 127.0, "reconnecting follows current CC", 0.02);
     }
     return finish("cc trigger");
   }
@@ -2289,6 +2309,7 @@ namespace {
       expect(rms(reference, 0, kRate / 4) > 0.01, "the instrument plays");
 
       plugin.setAuthor("Tester");
+      setControl(plugin, "osc_1_multisample_receive_cc", 0.0f);
       expect(plugin.saveToFile(preset), "preset saves");
       expect(container::isContainer(preset), "a multi-sample preset is a container");
 
@@ -2332,6 +2353,8 @@ namespace {
       settle(plugin);
       const auto status = manager(plugin).status(0);
       expect(status.state == vital::multisample::SlotStatus::kLoaded, "instrument from the container: " + status.error);
+      expect(plugin.getControls().at("osc_1_multisample_receive_cc")->value() == 0.0f,
+             "the preset restores CC reception");
       expect(container::isCached(hash), "the container was unpacked into the cache");
       plugin.checkOversampling();
       const auto audio = renderPhrase(plugin);
@@ -2625,6 +2648,7 @@ namespace {
         juce::Thread::sleep(10);
       hash = manager(plugin).spec(0).hash;
       expect(container::isCached(hash), "a direct load is cached for later");
+      setControl(plugin, "osc_1_multisample_receive_cc", 0.0f);
       reference = renderPhrase(plugin);
       plugin.getStateInformation(state);
       juce::MemoryBlock without;
@@ -2649,6 +2673,8 @@ namespace {
       const auto status = manager(plugin).status(0);
       expect(status.state == vital::multisample::SlotStatus::kLoaded, message + ": " + status.error);
       plugin.checkOversampling();
+      expect(plugin.getControls().at("osc_1_multisample_receive_cc")->value() == 0.0f,
+             "host state restores CC reception");
       return std::make_pair(renderPhrase(plugin), status);
     };
 
@@ -2893,6 +2919,15 @@ namespace {
            "a Multi-sample slot shows no FM or RM rows");
     expect(findTitled(*section(), [](const String& t) { return t.startsWith("1 Multi-sample Amplitude Envelope"); }) != nullptr,
            "the amplitude envelope row is in the Instrument group");
+    auto* receive = dynamic_cast<juce::ToggleButton*>(titledExactly(*section(), "1 Multi-sample Receive MIDI CC"));
+    expectAccessibleButton(receive, "Receive MIDI CC");
+    if (receive) {
+      expect(receive->getToggleState(), "CC reception defaults to on");
+      receive->triggerClick();
+      pumpUntil([&] { return synth.getControls().at("osc_1_multisample_receive_cc")->value() == 0.0f; });
+      expect(!receive->getToggleState() && synth.getControls().at("osc_1_multisample_receive_cc")->value() == 0.0f,
+             "the checkbox disables CC reception");
+    }
     expect(findTitled(*section(), [](const String& t) { return t.startsWith("Oscillator 1") &&
                                                                t.contains("multi-sample"); }) != nullptr,
            "the section title names the type");
@@ -2914,6 +2949,7 @@ namespace {
              combo->getItemText(1) == "Hats, bank 128 program 0", "presets read name, bank and program");
       expect(combo->getWantsKeyboardFocus() && combo->getDescription().isNotEmpty(), "the preset menu is accessible");
       combo->setSelectedId(2, juce::sendNotificationSync);
+      settle(synth);  // The SoundFont preset builds on the loader thread.
       auto result = synth.getMultiSampleManager()->result(0);
       expect(result && result->instrument && result->instrument->preset_index == 1, "choosing a preset switches it");
     }

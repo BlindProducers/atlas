@@ -13,6 +13,7 @@ namespace vital {
   }
 
   void MultiSampleModule::init() {
+    createBaseControl(prefix_ + "receive_cc");
     Value* amp_env = createBaseControl(prefix_ + "amp_env");
     Output* transpose = createPolyModControl(prefix_ + "transpose");
     Output* tune = createPolyModControl(prefix_ + "tune");

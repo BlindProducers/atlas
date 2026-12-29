@@ -180,6 +180,7 @@ namespace vital {
 
       std::shared_ptr<ConvolutionIrWorker> convolution_worker_;
       std::unique_ptr<MultiSampleMidiState> multisample_midi_state_;
+      const Value* multisample_receive_cc_[kNumOscillators] = {};
       std::shared_ptr<EffectPreparationWorker> preparation_worker_;
       SynthVoiceHandler* voice_handler_;
       ReorderableEffectChain* effect_chain_;

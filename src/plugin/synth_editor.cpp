@@ -4162,6 +4162,10 @@ namespace {
       if (suffix == "tune") return "Fine tune the organ in cents.";
     }
 
+    if (legacy_id == "multisample_receive_cc")
+      return "Let MIDI controllers change this instrument and trigger samples. Off uses the instrument's "
+             "default controller values. MIDI learn and other oscillators still work.";
+
     if (legacy_id.startsWith("speech_")) {
       const String suffix = legacy_id.fromFirstOccurrenceOf("speech_", false, false);
       if (suffix == "language")

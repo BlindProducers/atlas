@@ -317,15 +317,15 @@ namespace vital {
     SynthModule::init();
     // Controls hold their defaults now; build each oscillator slot's default type.
     voice_handler_->prepareSelectedSources();
-    for (int i = 0; i < kNumOscillators; ++i)
-      getMultiSample(i)->setMidiState(multisample_midi_state_.get());
     // Resonator's MIDI pitch follows the voices' bend range, transpose and tune.
     static_assert(NoteMonitor::kLocalBendRange == VoiceHandler::kLocalPitchBendRange);
     const control_map voice_controls = voice_handler_->getControls();
-    const auto control = [&voice_controls](const char* name) -> const Value* {
+    const auto control = [&voice_controls](const std::string& name) -> const Value* {
       const auto found = voice_controls.find(name);
       return found != voice_controls.end() ? found->second : nullptr;
     };
+    for (int i = 0; i < kNumOscillators; ++i)
+      multisample_receive_cc_[i] = control(source_types::slotPrefix(i) + "multisample_receive_cc");
     note_monitor_.setPitchControls(control("pitch_bend_range"), control("voice_transpose"), control("voice_tune"));
     disableUnnecessaryModSources();
     setOversamplingAmount(kDefaultOversamplingAmount, kDefaultSampleRate);
@@ -555,6 +555,12 @@ namespace vital {
     updateEffectLatency();
     trance_gate_clock_.prepare(num_samples, getSampleRate(), bps_->value());
     voice_handler_->setLegato(legato_->value());
+    // A disconnected slot uses instrument defaults and skips CC-triggered regions.
+    // Keep tracking controllers for other slots and for when reception resumes.
+    for (int i = 0; i < kNumOscillators; ++i) {
+      const Value* receive = multisample_receive_cc_[i];
+      getMultiSample(i)->setMidiState(receive && receive->value() < 0.5f ? nullptr : multisample_midi_state_.get());
+    }
     ProcessorRouter::process(num_samples);
     multisample_midi_state_->endBlock();
 
