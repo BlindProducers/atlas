@@ -78,6 +78,8 @@ In addition to Vital's models (Analog, Dirty, Ladder, Digital, Diode, Formant, C
 
 Atlas contains over 35 effects covering everything from EQ and compression to advanced probabilistic delays and convolution reverb. Effects are loaded across four independent chains: a **Main chain** and **three auxiliary buses (Bus 1 through 3)**. Each chain can hold up to 20 re-orderable effect slots.
 
+Press P for the main chain or Ctrl+1 through Ctrl+3 for a bus. Then press 1 through 8 to jump to an effect in chain order. Bypassed effects keep their place.
+
 - **Routing matrix**: Oscillators and filters can route to the Main chain, Bus 1–3, or bypass the effects and go straight to the master output.
 - **Bus nesting**: Auxiliary buses can route into other buses, into the Main chain, or straight to the master output.
 - **Latency compensation (PDC)**: Lookahead effects and heavy spectral processing stay phase-aligned with parallel dry signals.
@@ -103,7 +105,7 @@ Atlas contains over 35 effects covering everything from EQ and compression to ad
 - **4 Random Generators**: Perlin Noise, Sample & Hold, Sine Interpolate, and Lorenz Attractor—available in mono or stereo, free or tempo-synced.
 - **16 Macros & MIDI Sources**: Map velocity, channel aftertouch, mod wheel, pitch bend, key tracking, and 16 user macros.
 - **Audio-Rate Modulation**: Oscillators can be chosen as modulation sources to drive parameters like pitch, phase, shape, and filter cutoffs at audio rate (per-sample) directly through the matrix.
-- **Modulation Matrix**: Modulate nearly any parameter with bipolar/unipolar modes, remap curves, and stereo offsets. Parameter values can be typed directly in their native units (semitones, Hz, dB, etc.).
+- **Modulation Matrix**: Modulate nearly any parameter with bipolar/unipolar modes, remap curves, and stereo offsets. When assigning modulation, enter the target value in the destination’s units. Press M, then 1 through 8 to jump to a slot. Its Amount field takes percentages with or without the percent sign, so 1 means 1% and 0.5 means 0.5%.
 - **Dual Arpeggiators**: Two independent arpeggiators with customizable pattern styles, step counts, octave ranges, gate, repeats, and swing, assignable to specific oscillators. An LFO, envelope, mod wheel, or other source can modulate the rate and time mode.
 
 ---

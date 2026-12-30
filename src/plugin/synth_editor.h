@@ -682,7 +682,7 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     bool moveThroughEffectSlots(int direction);
     // Focuses the header of the effect at `position` (0 for Slot 1) in the
     // chain `sectionName`; false when there is none.
-    bool focusEffectSlotHeader(const String& sectionName, int position);
+    bool focusEffectSlotHeader(const String& sectionName, int position, bool announce = false);
     // Where comma and period stop in the chain `sectionName`, in order: each
     // occupied slot's header and, on Windows, the grouping headings inside it
     // (kSectionKeysStepThroughEffectGroups).
@@ -1364,6 +1364,7 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     String lfoTimeDescriptionFor(int lfoIndex, float phase) const;
     String lfoTimeDescription(float phase) const;
     String lfoMsegStatusTextFor(int lfoIndex) const;
+    AccessibleSectionHeader* modulationSlotHeader(int slot) const;
     String modulationSlotHeaderTitle(int slot) const;
     String modulationSlotTitle(int slot) const;
     String modulationControlTitle(const String& parameterId) const;

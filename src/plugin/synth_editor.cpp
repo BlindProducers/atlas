@@ -146,7 +146,7 @@ namespace {
 #else
   constexpr bool kRemovedSlotFocusesItsNeighbour = false;
 #endif
-  // Whether a step to a bus's effects chain (comma, period, a number key)
+  // Whether a step to a bus's effects chain (comma or period)
   // lands on its Bus heading, as Ctrl 1 to 3 do, and says the bus ("Bus 2").
   // Otherwise it lands on the chain's Bus controls and says "Chain and
   // routing", the name of every bus's chain (SynthEditor::selectSectionByName).
@@ -12380,7 +12380,8 @@ String SynthEditor::keyboardHelpText() {
       "  Backslash ( \\ ) - Macros\n"
       "  Shift+A - Arpeggiators\n"
       "  Ctrl+1 / Ctrl+2 / Ctrl+3 - Jump to Bus 1 / 2 / 3\n"
-      "  1 to 9 - Jump to subsection within the current group\n"
+      "  1 to 8 - Jump to a slot in Modulation, Effects or the current bus\n"
+      "  1 to 9 - Jump to a subsection in other groups\n"
       "  Comma ( , ) - Previous section\n"
       "  Period ( . ) - Next section\n"
       "{EffectSlotSteps}"
@@ -12835,7 +12836,8 @@ void SynthEditor::ensureComponentVisible(Component* component) {
   const int current_y = viewport_.getViewPositionY();
   const int visible_height = viewport_.getViewHeight();
   int target_y = current_y;
-  if (area.getY() < current_y)
+  // A group's bounds include its controls. Keep the heading visible if the group can't fit.
+  if (area.getY() < current_y || area.getHeight() > visible_height)
     target_y = area.getY();
   else if (area.getBottom() > current_y + visible_height)
     target_y = area.getBottom() - visible_height;
@@ -12922,19 +12924,19 @@ void SynthEditor::clearModulationSlot(int slot) {
     if (safe_this == nullptr)
       return;
     safe_this->showAllSections(false);
-    // Find the heading by its slot: its title is the whole route summary, and
-    // the timer may have refreshed it since this was queued.
-    Component* heading = nullptr;
-    for (auto& header : safe_this->section_headers_) {
-      if (header != nullptr && header->getProperties().contains("ModulationSlot") &&
-          static_cast<int>(header->getProperties()["ModulationSlot"]) == slot) {
-        heading = header.get();
-        break;
-      }
-    }
-    safe_this->restoreFocusAfterRebuild({}, heading, safe_this->modulationSlotTitle(slot));
+    safe_this->restoreFocusAfterRebuild({}, safe_this->modulationSlotHeader(slot), safe_this->modulationSlotTitle(slot));
     postPluginAnnouncement(announcement, AccessibilityHandler::AnnouncementPriority::high);
   });
+}
+
+AccessibleSectionHeader* SynthEditor::modulationSlotHeader(int slot) const {
+  // The slot number stays the same when the route summary changes.
+  for (const auto& header : section_headers_) {
+    if (header != nullptr && header->getProperties().contains("ModulationSlot") &&
+        static_cast<int>(header->getProperties()["ModulationSlot"]) == slot)
+      return dynamic_cast<AccessibleSectionHeader*>(header.get());
+  }
+  return nullptr;
 }
 
 String SynthEditor::modulationSlotTitle(int slot) const {
@@ -26570,7 +26572,7 @@ void SynthEditor::focusEffectChainStop(Component& stop) {
   stop.grabKeyboardFocus();
 }
 
-bool SynthEditor::focusEffectSlotHeader(const String& sectionName, int position) {
+bool SynthEditor::focusEffectSlotHeader(const String& sectionName, int position, bool announce) {
   const auto slots = activeEffectSlots(sectionName);
   if (!isPositiveAndBelow(position, static_cast<int>(slots.size())))
     return false;
@@ -26582,8 +26584,10 @@ bool SynthEditor::focusEffectSlotHeader(const String& sectionName, int position)
     const auto& properties = component->getProperties();
     if (properties.contains("FxSlot") && static_cast<int>(properties["FxSlot"]) == slot &&
         properties["SectionName"].toString() == sectionName) {
-      ensureComponentVisible(component);
-      component->grabKeyboardFocus();
+      last_section_name_ = sectionName;
+      focusEffectChainStop(*component);
+      if (announce)
+        postNavigationAnnouncement(component->getTitle());
       return true;
     }
   }
@@ -26673,8 +26677,33 @@ bool SynthEditor::focusShortcutTarget(const KeyPress& key) {
     // The group the focus is in, however it got there; outside the rows, the
     // group a letter last chose.
     const String focused_group = focusedGroup();
-    const auto found = group_sections_.find(focused_group.isNotEmpty() ? focused_group : current_group_);
-    if (found != group_sections_.end() && isPositiveAndBelow(index, found->second.size())) {
+    const String& group = focused_group.isNotEmpty() ? focused_group : current_group_;
+    const auto found = group_sections_.find(group);
+    if (found == group_sections_.end())
+      return false;
+
+    // These groups each have one section. The numbers select slots within it.
+    if (key.getKeyCode() <= '8' && found->second.size() == 1) {
+      const auto& section = found->second[0];
+      if (isEffectChainSection(section)) {
+        if (!focusEffectSlotHeader(section, index, true))
+          postNavigationAnnouncement("Slot " + String(index + 1) + " empty");
+        return true;
+      }
+      if (section == "Modulation routing") {
+        const int slot = index + 1;
+        auto* header = modulationSlotHeader(slot);
+        if (header == nullptr)
+          return false;
+        header->setHeaderTitle(modulationSlotTitle(slot));
+        ensureComponentVisible(header);
+        header->grabKeyboardFocus();
+        postNavigationAnnouncement(header->getTitle());
+        return true;
+      }
+    }
+
+    if (isPositiveAndBelow(index, found->second.size())) {
       selectSectionByName(found->second[index], true);
       return true;
     }

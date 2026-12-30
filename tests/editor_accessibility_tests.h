@@ -586,6 +586,14 @@ namespace {
            "a single route from a source has no position, and bypass is announced: " + slotTitle(3).toStdString());
     expect(slotTitle(4) == "Modulation four, empty", "unused slots read as empty: " + slotTitle(4).toStdString());
 
+    editor.keyPressed(KeyPress('M', ModifierKeys(), 'm'));
+    for (int slot = 1; slot <= 8; ++slot) {
+      editor.getPeer()->handleKeyPress(KeyPress('0' + slot, ModifierKeys(), '0' + slot));
+      auto* header = slotHeader(slot);
+      expect(header && header->hasKeyboardFocus(false),
+             "Number key focuses modulation slot " + std::to_string(slot));
+    }
+
     // The slot's Amount row reads -100% to 100%.
     auto* amount = slotHeader(2) ? dynamic_cast<Slider*>(titled(*slotHeader(2), "Amount")) : nullptr;
     expect(amount != nullptr && amount->getTextFromValue(amount->getValue()) == "-25%",
@@ -1813,6 +1821,22 @@ namespace {
     };
 
     const String chain = "Chain and routing", bus_1 = "Bus 1 - Chain and routing";
+    editor.keyPressed(KeyPress('p', ModifierKeys(), 'p'));
+    spoken.clear();
+    press(KeyPress('2', ModifierKeys(), '2'));
+    expect(on_slot(chain, "Slot 2 (Utility)"), "P then 2 skips the gap before Utility");
+    heard("Slot 2 (Utility)", "the second effect");
+    press(KeyPress('1', ModifierKeys(), '1'));
+    expect(on_slot(chain, "Slot 1 (Delay)"), "1 from another effect returns to Delay");
+    press(KeyPress('1', ModifierKeys::ctrlModifier, 0));
+    press(KeyPress('1', ModifierKeys(), '1'));
+    expect(on_slot(bus_1, "Slot 1 (Reverb)"), "Ctrl 1 then 1 reaches the first effect on Bus 1");
+    press(KeyPress('8', ModifierKeys(), '8'));
+    expect(on_slot(bus_1, "Slot 1 (Reverb)"), "A missing slot leaves focus on the current effect");
+    press(KeyPress('2', ModifierKeys::ctrlModifier, 0));
+    press(KeyPress('1', ModifierKeys(), '1'));
+    expect(focused_title() == "Bus 2", "An empty bus keeps focus on its heading");
+
     expect(start_on_filter("Filter 2"), "the walk starts on Filter 2");
     spoken.clear();
     press(period);
@@ -3731,7 +3755,10 @@ namespace {
     close(typed("osc_1_level", "50%"), 0.5f, "typing 50% sets half the level");
     close(typed("osc_1_level", "25"), 0.25f, "a number beyond 1 is a percentage");
     close(typed("modulation_1_amount", "-25%"), -0.25f, "typing -25% sets a negative amount");
-    close(typed("modulation_1_amount", "0.5"), 0.5f, "a fraction up to 1 keeps its old meaning");
+    close(typed("modulation_1_amount", "1"), 0.01f, "typing 1 sets a modulation amount of 1%");
+    close(typed("modulation_8_amount", "-1"), -0.01f, "typing -1 sets a modulation amount of -1%");
+    close(typed("modulation_1_amount", "0.5"), 0.005f, "typing 0.5 sets half a percent");
+    close(typed("modulation_1_amount", "100"), 1.0f, "typing 100 sets full modulation depth");
     close(typed("modulation_1_amount", "250%"), 1.0f, "typed amounts stop at 100%");
 
     // Keys move these rows one percent at a time, on both ranges.

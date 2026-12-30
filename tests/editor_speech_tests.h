@@ -378,7 +378,9 @@ namespace {
       editor.keyPressed(characterKey('v'));
       editor.keyPressed(characterKey('l'));
       editor.keyPressed(characterKey('m'));
-      const StringArray headings { "Bus 2", "Voice and performance", "LFOs", "Modulation routing" };
+      editor.keyPressed(characterKey('8'));
+      const StringArray headings { "Bus 2", "Voice and performance", "LFOs", "Modulation routing",
+                                   "Modulation eight, empty" };
       expect(navigation ? spoken.messages == headings : spoken.messages.isEmpty(),
              "Only Navigation controls shortcut announcements");
     }

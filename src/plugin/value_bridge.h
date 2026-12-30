@@ -261,10 +261,13 @@ class ValueBridge : public AudioProcessorParameterWithID {
       return compactFloat(std::abs(percent) < 0.05f ? 0.0f : percent, 1) + "%";
     }
 
-    // As for the mix controls: a % sign, or a number beyond 1, is a percentage.
+    // Slot amounts always use the displayed percentage, even for 1 and 0.5.
+    // Other controls still accept fractions without a percent sign.
     static float rangePercentEngineValue(const vital::ValueDetails& details, const String& text) {
       float amount = text.trim().getFloatValue();
-      if (text.contains("%") || std::abs(amount) > 1.0f)
+      const String name(details.name);
+      if ((name.startsWith("modulation_") && name.endsWith("_amount")) ||
+          text.contains("%") || std::abs(amount) > 1.0f)
         amount /= 100.0f;
       return std::clamp(amount, details.min, details.max);
     }
