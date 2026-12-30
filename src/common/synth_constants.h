@@ -31,6 +31,12 @@ namespace vital {
   constexpr int kNumMacros = 16;
   constexpr int kNumFilters = 2;
   constexpr int kNumBuses = 3;
+#ifdef ATLAS_FX_PLUGIN
+  constexpr bool kEffectsOnly = true;
+#else
+  constexpr bool kEffectsOnly = false;
+#endif
+  constexpr int kNumEffectBuses = kEffectsOnly ? 1 : kNumBuses;
   constexpr int kNumFormants = 4;
   constexpr int kNumChannels = 2;
   constexpr int kMaxPolyphony = 65;
@@ -194,8 +200,21 @@ namespace vital {
       kNumEffects
     };
 
+    // Splitters route existing slots. They have no fixed-order module or voice destination.
+    constexpr int kTwoBandSplitter = kNumEffects;
+    constexpr int kThreeBandSplitter = kNumEffects + 1;
+    constexpr int kMidSideSplitter = kNumEffects + 2;
+    constexpr int kNumSlotEffects = kNumEffects + (kEffectsOnly ? 3 : 0);
+    constexpr int kMaxSplitterEffects = 5;
+    constexpr int splitterBranches(int effect) {
+      if (!kEffectsOnly) return 0;
+      if (effect == kThreeBandSplitter) return 3;
+      return effect == kTwoBandSplitter || effect == kMidSideSplitter ? 2 : 0;
+    }
+
     constexpr int kNumReorderableEffects = kUtility;
     constexpr int kMaxEffectSlots = 20;
+    constexpr int kEffectSlotCapacity = kMaxEffectSlots * (kEffectsOnly ? 1 + kMaxSplitterEffects : 1);
     constexpr int kNumDestinations = kNumSourceDestinations + kNumEffects;
 
     enum BusDestination {

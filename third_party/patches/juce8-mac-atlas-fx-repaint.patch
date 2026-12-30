@@ -1,0 +1,64 @@
+diff --git a/modules/juce_gui_basics/native/juce_NSViewComponentPeer_mac.mm b/modules/juce_gui_basics/native/juce_NSViewComponentPeer_mac.mm
+--- a/modules/juce_gui_basics/native/juce_NSViewComponentPeer_mac.mm
++++ b/modules/juce_gui_basics/native/juce_NSViewComponentPeer_mac.mm
+@@ -1082,4 +1082,8 @@
+     void repaint (const Rectangle<int>& area) override
+     {
++       #if defined (ATLAS_FX_PLUGIN)
++        frameTimer.request();
++       #endif
++
+         // In 10.11 changes were made to the way the OS handles repaint regions, and it seems that it can
+         // no longer be trusted to coalesce all the regions, or to even remember them all without losing
+@@ -1794,4 +1798,32 @@
+     JUCE_DECLARE_WEAK_REFERENCEABLE (NSViewComponentPeer)
+ 
++   #if defined (ATLAS_FX_PLUGIN)
++    // The effects editor has no continuous animation. Coalesce drawing on
++    // the message thread without running a display link for each screen.
++    struct FrameTimer final : private Timer
++    {
++        explicit FrameTimer (NSViewComponentPeer& p) : peer (p) {}
++
++        void request()
++        {
++            if (! isTimerRunning())
++                startTimerHz (60);
++        }
++
++        void timerCallback() override
++        {
++            stopTimer();
++            WeakReference<NSViewComponentPeer> safePeer (&peer);
++            peer.onVBlank (Time::getMillisecondCounterHiRes() * 0.001);
++
++            if (safePeer != nullptr && peer.vBlankWanted.load (std::memory_order_relaxed))
++                request();
++        }
++
++        NSViewComponentPeer& peer;
++    };
++
++    FrameTimer frameTimer { *this };
++   #else
+     // Note: the OpenGLContext also has a SharedResourcePointer<PerScreenDisplayLinks> to
+     // avoid unnecessarily duplicating display-link threads.
+@@ -1869,4 +1901,6 @@
+         })
+     };
++
++   #endif
+ 
+     static NSView* createViewInstance();
+diff --git a/modules/juce_gui_basics/windows/juce_VBlankAttachment.cpp b/modules/juce_gui_basics/windows/juce_VBlankAttachment.cpp
+--- a/modules/juce_gui_basics/windows/juce_VBlankAttachment.cpp
++++ b/modules/juce_gui_basics/windows/juce_VBlankAttachment.cpp
+@@ -110,4 +110,8 @@
+         {
+             peer->addVBlankListener (this);
++           #if JUCE_MAC && defined (ATLAS_FX_PLUGIN)
++            // Start the frame timer even if no component has requested paint yet.
++            peer->repaint ({});
++           #endif
+ 
+             if (lastPeer != peer && ComponentPeer::isValidPeer (lastPeer))

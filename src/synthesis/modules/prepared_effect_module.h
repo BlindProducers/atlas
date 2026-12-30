@@ -7,6 +7,7 @@
 #include <functional>
 #include <mutex>
 #include <thread>
+#include <string_view>
 
 namespace vital {
 class PreparedEffectModule;
@@ -83,6 +84,13 @@ public:
   // Makes the effect live: wires every modulated parameter and grows the
   // parameter controls' buffers, with room for every quality setting.
   void reserveControls();
+#ifdef ATLAS_FX_PLUGIN
+  static bool hasControl(int type, const std::string& prefix, const Factory& factory, std::string_view suffix) {
+    for (const auto& control : describe(type, prefix, factory).controls)
+      if (control.suffix == suffix) return true;
+    return false;
+  }
+#endif
   bool controlsReserved() const { return controls_reserved_.load(std::memory_order_acquire); }
   // Parks an effect its slot no longer selects: releases its DSP and the
   // wiring of every parameter no route reaches.
@@ -115,7 +123,7 @@ private:
     std::unique_ptr<SynthModule> module;
     std::vector<Binding> bindings;
   };
-  static Description describe(int type, const std::string& prefix, const Factory& factory);
+  static const Description& describe(int type, const std::string& prefix, const Factory& factory);
   int controlIndex(const std::string& name) const;
   // The processor the effect's graph reads a parameter through, made on demand.
   Value* ensureBase(int index);
@@ -136,7 +144,7 @@ private:
   std::string prefix_;
   Factory factory_;
   std::shared_ptr<EffectPreparationWorker> worker_;
-  Description description_;
+  const Description& description_;
   // In description_.controls order. parameters_ never reallocates: the
   // controls map, the editor and automation keep pointers to its entries.
   std::vector<StoredValue> parameters_;

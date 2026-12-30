@@ -77,6 +77,7 @@ class UndoHistory : private AsyncUpdater, private Timer {
     };
 
     explicit UndoHistory(SynthPlugin& synth);
+    void trackControls(const std::map<std::string, vital::Value*>& controls);
     ~UndoHistory() override;
 
     // ---- Recording
@@ -135,8 +136,23 @@ class UndoHistory : private AsyncUpdater, private Timer {
     using Text = std::shared_ptr<const std::string>;
     using Blocks = std::map<std::string, Text>;
 
+    struct TrackedControl {
+      std::string name;
+      vital::Value* value = nullptr;
+      std::atomic<float> baseline { 0 };
+      bool volatile_value = false;
+    };
+
+    // Adding splitter slots must leave earlier undo steps and concurrent
+    // automation pointing at the same controls. Publish each sorted batch once.
+    struct ControlBatch {
+      std::unique_ptr<TrackedControl[]> entries;
+      size_t size = 0;
+      std::atomic<ControlBatch*> next { nullptr };
+    };
+
     struct ControlChange {
-      int index = 0;
+      TrackedControl* control = nullptr;
       float before = 0.0f;
       float after = 0.0f;
     };
@@ -174,7 +190,6 @@ class UndoHistory : private AsyncUpdater, private Timer {
     void handleAsyncUpdate() override;
     void timerCallback() override;
 
-    int indexOf(const std::string& name) const;
     void markPending();
     bool hasPendingStructure() const { return pending_all_ || !pending_scopes_.empty(); }
     void resetPending();
@@ -204,12 +219,8 @@ class UndoHistory : private AsyncUpdater, private Timer {
     void applyLightBlock(const std::string& key, const Text& text);
 
     SynthPlugin& synth_;
-    // Every control, sorted by name as the control map is.
-    std::vector<std::string> names_;
-    std::vector<vital::Value*> values_;
-    std::vector<bool> volatile_;
-    // The controls' values where the next step starts.
-    std::unique_ptr<std::atomic<float>[]> baseline_;
+    ControlBatch controls_;
+    std::vector<std::unique_ptr<ControlBatch>> added_batches_;
     Blocks baseline_blocks_;
     std::atomic<bool> baseline_valid_ { false };
     std::atomic<bool> reset_requested_ { false };

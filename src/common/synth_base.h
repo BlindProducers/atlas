@@ -136,6 +136,13 @@ class SynthBase : public MidiManager::Listener {
     // prepares the enabled effects' DSP. Processing stopped or the callback
     // lock held.
     void prepareSelectedEffects();
+#ifdef ATLAS_FX_PLUGIN
+    void ensureEffectSlots(int chain, int count);
+    void ensureEffectControl(const std::string& name, float type = 0);
+    void ensureEffectType(int chain, int slot, int effect);
+    virtual void trackEffectControls(const vital::control_map&) {}
+    void registerEffectControls(vital::control_map& added);
+#endif
     static bool isSourceTypeControl(const std::string& name);
     // Sets a Speech slot's control back to 0 and tells the host and editor.
     void resetSpeechControl(const std::string& name);
@@ -311,6 +318,7 @@ class SynthBase : public MidiManager::Listener {
       MidiBuffer arp_output;
     };
 
+    void createInstrumentManagers();
     void prepareMidiSchedulingBuffers();
     void clearMidiSchedulingBuffers();
     void buildScheduledMidiEvents(MidiBuffer& midi_messages, int start_sample, int end_sample,
@@ -434,6 +442,7 @@ class SynthBase : public MidiManager::Listener {
 
     std::map<std::string, String> save_info_;
     vital::control_map controls_;
+    void indexCompressionControls(const vital::control_map& controls);
     // Resolve the source Compression macro's targets before host automation
     // begins, so macro changes do not allocate parameter-name strings.
     std::map<std::string, std::array<std::string, 2>> spectral_compression_targets_;

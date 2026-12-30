@@ -313,6 +313,12 @@ class ValueBridge : public AudioProcessorParameterWithID {
 
     // Converts from value from 0.0 to 1.0 to internal engine value.
     float convertToEngineValue(vital::mono_float plugin_value) const {
+#ifdef ATLAS_FX_PLUGIN
+      // An AU reset must recover the exact default even when the range
+      // starts at a fraction, as it does for the follower's attack.
+      if (plugin_value == getDefaultValue())
+        return details_.default_value;
+#endif
       float value = plugin_value * span_ + details_.min;
 
       if (details_.value_scale == vital::ValueDetails::kIndexed)

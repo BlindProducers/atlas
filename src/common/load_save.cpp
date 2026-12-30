@@ -371,8 +371,9 @@ json LoadSave::stateToJson(SynthBase* synth, const CriticalSection& critical_sec
     if (isEffectSlotControl(control.first)) {
       while (detail != details.end() && detail->first < control.first)
         ++detail;
-      if (detail != details.end() && detail->first == control.first && value == detail->second.default_value)
-        continue;
+      const auto* entry = detail != details.end() && detail->first == control.first ?
+          &detail->second : vital::Parameters::lookup_.findDetails(control.first);
+      if (entry && value == entry->default_value) continue;
     }
     settings_object.emplace_hint(settings_object.end(), control.first, value);
   }
@@ -489,6 +490,29 @@ json LoadSave::stateToJson(SynthBase* synth, const CriticalSection& critical_sec
 void LoadSave::loadControls(SynthBase* synth, const json& data) {
   // The controls, their details and the saved settings are all maps sorted by
   // name: walk them together rather than look tens of thousands of names up.
+#ifdef ATLAS_FX_PLUGIN
+  for (int chain = 0; chain <= vital::kNumEffectBuses; ++chain) {
+    const std::string prefix = chain == 0 ? "fx_slot_" : "bus_1_fx_slot_";
+    for (int slot = vital::constants::kEffectSlotCapacity; slot > vital::constants::kMaxEffectSlots; --slot) {
+      const auto id = prefix + std::to_string(slot) + "_";
+      float parent = 0, type = 0;
+      if (getJsonFloat(data, id + "split_parent", parent) && parent >= 1 && parent <= vital::constants::kMaxEffectSlots &&
+          getJsonFloat(data, id + "type", type) && type >= 1 && type <= vital::constants::kNumEffects) {
+        synth->ensureEffectSlots(chain, slot);
+        break;
+      }
+    }
+  }
+  // The saved parameters can precede their slot type in key order. Create
+  // all referenced effects before applying values or restoring routes.
+  if (data.is_object()) {
+    for (auto it = data.begin(); it != data.end(); ++it) {
+      if (!isEffectSlotControl(it.key())) continue;
+      float value = 0;
+      if (jsonNumber(*it, value)) synth->ensureEffectControl(it.key(), value);
+    }
+  }
+#endif
   const vital::control_map& controls = synth->getControls();
   const auto& all_details = vital::Parameters::detailsByName();
   auto detail = all_details.begin();
@@ -497,9 +521,10 @@ void LoadSave::loadControls(SynthBase* synth, const json& data) {
   for (const auto& control : controls) {
     while (detail != all_details.end() && detail->first < control.first)
       ++detail;
-    if (detail == all_details.end() || detail->first != control.first)
-      continue;
-    const vital::ValueDetails& details = detail->second;
+    const auto* entry = detail != all_details.end() && detail->first == control.first ?
+        &detail->second : vital::Parameters::lookup_.findDetails(control.first);
+    if (!entry) continue;
+    const vital::ValueDetails& details = *entry;
     float value = 0.0f;
     bool saved = false;
     if (has_settings) {
@@ -1887,10 +1912,12 @@ bool LoadSave::jsonToState(SynthBase* synth, std::map<std::string, String>& save
   synth->clearModulations();
   synth->prepareSourceEngines();
   loadModulations(synth, modulations);
-  loadSlotSamples(synth, settings);
-  loadSlotInstruments(synth, settings);
-  loadSlotSpeech(synth, settings);
-  loadSlotStringBodies(synth, settings);
+  if (!vital::kEffectsOnly) {
+    loadSlotSamples(synth, settings);
+    loadSlotInstruments(synth, settings);
+    loadSlotSpeech(synth, settings);
+    loadSlotStringBodies(synth, settings);
+  }
   loadConvolutionIrs(synth, objectFieldOrEmpty(settings, "convolution_irs"));
   loadWavetables(synth, wavetables);
   loadFilterTables(synth, objectFieldOrEmpty(settings, "filter_tables"));

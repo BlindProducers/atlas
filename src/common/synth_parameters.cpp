@@ -15,6 +15,10 @@
  */
 
 #include "synth_parameters.h"
+#include <charconv>
+#include <atomic>
+#include <memory>
+#include <mutex>
 #include "source_types.h"
 #include "multi_filter_core.h"
 #include "braids_engine.h"
@@ -66,7 +70,34 @@ namespace vital {
   static const std::string kFilterNamePrefix = "Filter";
   static const std::string kModulationNamePrefix = "Modulation";
 
+#ifdef ATLAS_FX_PLUGIN
+  static const std::string kTriggerSources[] = { "Audio input", "MIDI notes", "Audio or MIDI" };
+  static const ValueDetails kTriggerSource = {
+    "trigger_source", 0x020100, 0.0, 2.0, 0.0, 0.0, 1.0,
+    ValueDetails::kIndexed, false, "", "Trigger source", kTriggerSources
+  };
+  static const std::string kFollowerTaps[] = { "Pre FX", "Post FX" };
+#endif
+
   const ValueDetails ValueDetailsLookup::parameter_list[] = {
+#ifdef ATLAS_FX_PLUGIN
+    { "parallel_enabled", 0x020100, 0.0, 1.0, 0.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "Enable parallel chain", strings::kOffOnNames },
+    { "parallel_blend", 0x020100, 0.0, 1.0, 0.5, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "Parallel blend", nullptr },
+    { "global_output", 0x02013d, 0.0, 1.0, 1.0, 0.0, 100.0,
+      ValueDetails::kLinear, false, "%", "Global output", nullptr },
+    { "follower_tap", 0x020100, 0.0, 1.0, 0.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "Follower input", kFollowerTaps },
+    { "follower_attack", 0x020100, 0.1, 500.0, 10.0, 0.0, 1.0,
+      ValueDetails::kLinear, false, " ms", "Attack", nullptr },
+    { "follower_release", 0x020100, 1.0, 3000.0, 150.0, 0.0, 1.0,
+      ValueDetails::kLinear, false, " ms", "Release", nullptr },
+    { "follower_gain", 0x020100, -24.0, 48.0, 0.0, 0.0, 1.0,
+      ValueDetails::kLinear, false, " dB", "Sensitivity", nullptr },
+    { "follower_threshold", 0x020100, -80.0, 0.0, -24.0, 0.0, 1.0,
+      ValueDetails::kLinear, false, " dB", "Input trigger threshold", nullptr },
+#endif
     { "bypass", 0x000702, 0.0, 1.0, 0.0, 0.0, 60.0,
       ValueDetails::kIndexed, false, "", "Bypass", nullptr },
     { "beats_per_minute", 0x000000, 0.333333333, 5.0, 2.0, 0.0, 60.0,
@@ -747,7 +778,7 @@ namespace vital {
       ValueDetails::kIndexed, false, "", "Macro 15 Bipolar", strings::kOffOnNames },
     { "macro_bipolar_16", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "Macro 16 Bipolar", strings::kOffOnNames },
-    { "pitch_bend_range", 0x000000, 0.0, 48.0, 2.0, 0.0, 1.0,
+    { "pitch_bend_range", kEffectsOnly ? 0x02013d : 0x000000, 0.0, 48.0, 2.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, " semitones", "Pitch Bend Range", nullptr },
     { "polyphony", 0x000000, 1.0, kMaxPolyphony - 1, 8.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, " voices", "Polyphony", nullptr },
@@ -1343,9 +1374,9 @@ namespace vital {
       ValueDetails::kIndexed, false, "", "Voice Override", strings::kVoiceOverrideNames },
     { "oversampling", 0x000000, 0.0, 3.0, 1.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "Oversampling", strings::kOversamplingNames },
-    { "pitch_wheel", 0x000400, -1.0, 1.0, 0.0, 0.0, 1.0,
+    { "pitch_wheel", kEffectsOnly ? 0x02013e : 0x000400, -1.0, 1.0, 0.0, 0.0, 1.0,
       ValueDetails::kLinear, false, "", "Pitch Wheel", nullptr },
-    { "mod_wheel", 0x000400, 0.0, 1.0, 0.0, 0.0, 1.0,
+    { "mod_wheel", kEffectsOnly ? 0x02013e : 0x000400, 0.0, 1.0, 0.0, 0.0, 1.0,
       ValueDetails::kLinear, false, "", "Mod Wheel", nullptr },
     { "mpe_enabled", 0x000501, 0.0, 1.0, 0.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "MPE Enabled", strings::kOffOnNames },
@@ -1423,6 +1454,9 @@ namespace vital {
   };
 
   const ValueDetails ValueDetailsLookup::env_parameter_list[] = {
+#ifdef ATLAS_FX_PLUGIN
+    kTriggerSource,
+#endif
     { "tempo_sync", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "Tempo Sync", strings::kOffOnNames },
     { "delay", 0x000503, 0.0, 1.4142135624, 0.0, 0.0, 1.0,
@@ -1446,9 +1480,12 @@ namespace vital {
   };
 
   const ValueDetails ValueDetailsLookup::lfo_parameter_list[] = {
+#ifdef ATLAS_FX_PLUGIN
+    kTriggerSource,
+#endif
     { "phase", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
       ValueDetails::kLinear, false, "", "Phase", nullptr },
-    { "sync_type", 0x000000, 0.0, SynthLfo::kNumSyncTypes - 1, 0.0, 0.0, 1.0,
+    { "sync_type", 0x000000, 0.0, SynthLfo::kNumSyncTypes - 1, kEffectsOnly ? SynthLfo::kSync : 0.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "Sync Type", strings::kSyncNames },
     { "frequency", 0x000000, -7.0, 9.0, 1.0, 0.0, 1.0,
       ValueDetails::kExponential, true, " secs", "Frequency", nullptr },
@@ -1483,11 +1520,14 @@ namespace vital {
       ValueDetails::kIndexed, false, "", "Shape", strings::kLfoSimpleShapeNames },
     { "morph", 0x02012b, -1.0, 1.0, 0.0, 0.0, 100.0,
       ValueDetails::kLinear, false, "%", "Morph", nullptr },
-    { "simple_trigger", 0x02012b, 0.0, SynthLfo::kNumSimpleTriggers - 1, 0.0, 0.0, 1.0,
+    { "simple_trigger", 0x02012b, 0.0, SynthLfo::kNumSimpleTriggers - 1, kEffectsOnly ? SynthLfo::kSimpleSync : 0.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "Trigger Mode", strings::kLfoSimpleTriggerNames },
   };
 
   const ValueDetails ValueDetailsLookup::random_lfo_parameter_list[] = {
+#ifdef ATLAS_FX_PLUGIN
+    kTriggerSource,
+#endif
     { "style", 0x000401, 0.0, RandomLfo::kNumStyles - 1, 0.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "Style", strings::kRandomNames },
     { "frequency", 0x000401, -7.0, 9.0, 1.0, 0.0, 1.0,
@@ -1500,7 +1540,7 @@ namespace vital {
       ValueDetails::kIndexed, false, "", "Tempo", strings::kSyncedFrequencyNames },
     { "stereo", 0x000401, 0.0, 1.0, 0.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "Stereo", strings::kOffOnNames },
-    { "sync_type", 0x000600, 0.0, RandomLfo::kNumSyncModes - 1, 0.0, 0.0, 1.0,
+    { "sync_type", 0x000600, 0.0, RandomLfo::kNumSyncModes - 1, kEffectsOnly ? RandomLfo::kHostSync : 0.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "Sync Type", strings::kRandomSyncNames },
     { "keytrack_transpose", 0x000704, -60.0, 36.0, -12.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, " semitones", "Transpose", nullptr },
@@ -2333,9 +2373,9 @@ namespace vital {
       return false;
     };
 
-    for (int bus = 0; bus < kNumBuses; ++bus) {
+    for (int bus = 0; bus < kNumEffectBuses; ++bus) {
       const std::string id_start = "bus_" + std::to_string(bus + 1) + "_";
-      const std::string name_start = "Bus " + std::to_string(bus + 1) + " ";
+      const std::string name_start = kEffectsOnly ? "Parallel " : "Bus " + std::to_string(bus + 1) + " ";
       for (int i = 0; i < num_parameters; ++i) {
         if (!is_bus_effect_parameter(parameter_list[i].name))
           continue;
@@ -2363,7 +2403,7 @@ namespace vital {
         const std::string slot_id = chain_prefix + "fx_slot_" + std::to_string(slot + 1) + "_";
         const std::string slot_name = chain_name + "FX Slot " + std::to_string(slot + 1) + " ";
 
-        ValueDetails type_details = { slot_id + "type", 0x000000, 0.0, constants::kNumEffects, 0.0, 0.0, 1.0,
+        ValueDetails type_details = { slot_id + "type", 0x000000, 0.0, constants::kNumSlotEffects, 0.0, 0.0, 1.0,
                                       ValueDetails::kIndexed, false, "", slot_name + "Type",
                                       strings::kEffectSlotTypeNames };
         details_lookup_[type_details.name] = type_details;
@@ -2372,6 +2412,29 @@ namespace vital {
                                          ValueDetails::kIndexed, false, "", slot_name + "Enabled",
                                          strings::kOffOnNames };
         details_lookup_[enabled_details.name] = enabled_details;
+
+#ifdef ATLAS_FX_PLUGIN
+        auto splitterControl = [&](const std::string& id, const std::string& label, int maximum, int initialHz = 0) {
+          const bool hz = initialHz != 0;
+          ValueDetails details = { slot_id + id, 0, hz ? 20.0f : 0.0f, float(maximum), float(initialHz), 0.0, 1.0,
+                                   hz ? ValueDetails::kLinear : ValueDetails::kIndexed, false, hz ? " Hz" : "",
+                                   slot_name + label, maximum == 1 ? strings::kOffOnNames : nullptr };
+          details.local_description = label;
+          details_lookup_[details.name] = details;
+        };
+        splitterControl("split_parent", "Splitter slot", constants::kMaxEffectSlots);
+        splitterControl("split_branch", "Branch", 2);
+        splitterControl("split_two_crossover", "Crossover", 20000, 500);
+        splitterControl("split_three_low_crossover", "Low crossover", 20000, 300);
+        splitterControl("split_three_high_crossover", "High crossover", 20000, 1200);
+        for (const std::string id : { "split_two_", "split_three_" }) {
+          splitterControl(id + "limit_low", "Limit low band output", 1);
+          splitterControl(id + "limit_high", "Limit high band output", 1);
+        }
+        splitterControl("split_three_limit_mid", "Limit mid band output", 1);
+        // All slot effects share the first slot's parameter definitions.
+        if (slot != 0 || !chain_prefix.empty()) continue;
+#endif
 
         for (int i = 0; i < num_parameters; ++i) {
           if (!is_bus_effect_parameter(parameter_list[i].name) ||
@@ -2408,12 +2471,14 @@ namespace vital {
     };
 
     add_internal_effect_slot_details("", "");
-    for (int bus = 0; bus < kNumBuses; ++bus) {
+    for (int bus = 0; bus < kNumEffectBuses; ++bus) {
       add_internal_effect_slot_details("bus_" + std::to_string(bus + 1) + "_",
-                                       "Bus " + std::to_string(bus + 1) + " ");
+                                       kEffectsOnly ? "Parallel " : "Bus " + std::to_string(bus + 1) + " ");
     }
 
-    // Envelope 1 alone has an analog mode, appended by version.
+    // The AU sorts parameters by version. Atlas FX gained all ten envelopes
+    // after its original automation slots, including Envelope 1's analog mode.
+    constexpr int first_envelope_version = kEffectsOnly ? kFxFirstAppendedVersion : -1;
     static const ValueDetails env_1_analog_parameters[] = {
       { "analog", 0x020124, 0.0, 1.0, 0.0, 0.0, 1.0,
         ValueDetails::kIndexed, false, "", "Analog", strings::kOffOnNames },
@@ -2421,14 +2486,14 @@ namespace vital {
         ValueDetails::kLinear, false, "%", "Analog Age", nullptr },
     };
     addParameterGroup(env_1_analog_parameters, sizeof(env_1_analog_parameters) / sizeof(ValueDetails), 0,
-                      kEnvIdPrefix, kEnvNamePrefix);
+                      kEnvIdPrefix, kEnvNamePrefix, first_envelope_version);
 
     int num_env_parameters = sizeof(env_parameter_list) / sizeof(ValueDetails);
-    for (int env = 0; env < std::min(kNumEnvelopesOld, kNumEnvelopes); ++env)
-      addParameterGroup(env_parameter_list, num_env_parameters, env, kEnvIdPrefix, kEnvNamePrefix);
-    for (int env = kNumEnvelopesOld; env < kNumEnvelopes; ++env)
-      addParameterGroup(env_parameter_list, num_env_parameters, env, kEnvIdPrefix, kEnvNamePrefix,
-                        kNewExpandedModulatorVersion);
+    for (int env = 0; env < kNumEnvelopes; ++env) {
+      const int version = env < kNumEnvelopesOld ? first_envelope_version :
+                          std::max(first_envelope_version, kNewExpandedModulatorVersion);
+      addParameterGroup(env_parameter_list, num_env_parameters, env, kEnvIdPrefix, kEnvNamePrefix, version);
+    }
 
     int num_lfo_parameters = sizeof(lfo_parameter_list) / sizeof(ValueDetails);
     for (int lfo = 0; lfo < std::min(kNumLfosOld, kNumLfos); ++lfo)
@@ -2503,10 +2568,10 @@ namespace vital {
       addParameterGroup(filter_parameter_list, num_filter_parameters, filter, kFilterIdPrefix, kFilterNamePrefix);
 
     addParameterGroup(filter_parameter_list, num_filter_parameters, "fx", kFilterIdPrefix, kFilterNamePrefix);
-    for (int bus = 0; bus < kNumBuses; ++bus) {
+    for (int bus = 0; bus < kNumEffectBuses; ++bus) {
       addParameterGroup(filter_parameter_list, num_filter_parameters, "fx",
                         "bus_" + std::to_string(bus + 1) + "_" + kFilterIdPrefix,
-                        "Bus " + std::to_string(bus + 1) + " " + kFilterNamePrefix);
+                        (kEffectsOnly ? "Parallel " : "Bus " + std::to_string(bus + 1) + " ") + kFilterNamePrefix);
     }
 
     int num_mod_parameters = sizeof(mod_parameter_list) / sizeof(ValueDetails);
@@ -2556,6 +2621,66 @@ namespace vital {
       details_list_.push_back(&details_lookup_[details.name]);
     }
   }
+
+#ifdef ATLAS_FX_PLUGIN
+  FxSlotParameter::FxSlotParameter(std::string_view name) {
+    if (name.substr(0, 6) == "bus_1_") {
+      chain = 1;
+      name.remove_prefix(6);
+    }
+    if (name.substr(0, 8) != "fx_slot_" || name.size() <= 8 || name[8] == '0') return;
+    int number = 0;
+    const auto end = name.data() + name.size();
+    const auto parsed = std::from_chars(name.data() + 8, end, number);
+    if (parsed.ec != std::errc() || parsed.ptr == end || *parsed.ptr != '_' ||
+        number < 1 || number > constants::kEffectSlotCapacity) return;
+    slot = number - 1;
+    suffix = std::string_view(parsed.ptr + 1, end - parsed.ptr - 1);
+  }
+
+  // Every binding keeps its details by address. Publish each description
+  // once, before the slot can be played. A lookup needs no temporary string.
+  const ValueDetails* ValueDetailsLookup::slotDetails(const std::string& name) const {
+    const FxSlotParameter id(name);
+    if (id.slot < 0) return nullptr;
+    const bool child = id.slot >= constants::kMaxEffectSlots;
+    if (child && id.suffix.substr(0, 6) == "split_" &&
+        id.suffix != "split_parent" && id.suffix != "split_branch") return nullptr;
+
+    struct Template { size_t index; const ValueDetails* details; };
+    static const auto templates = [this] {
+      std::map<std::string_view, Template> result;
+      const std::string prefix = "fx_slot_1_";
+      for (auto it = details_lookup_.lower_bound(prefix);
+           it != details_lookup_.end() && it->first.rfind(prefix, 0) == 0; ++it)
+        result.emplace(std::string_view(it->first).substr(prefix.size()), Template { result.size(), &it->second });
+      return result;
+    }();
+    const auto found = templates.find(id.suffix);
+    if (found == templates.end()) return nullptr;
+    struct Entry {
+      std::atomic<ValueDetails*> value { nullptr };
+      ~Entry() { delete value.load(); }
+    };
+    struct Slot {
+      std::once_flag init;
+      std::unique_ptr<Entry[]> entries;
+    };
+    static Slot slots[2][constants::kEffectSlotCapacity];
+    auto& slot = slots[id.chain][id.slot];
+    std::call_once(slot.init, [&] { slot.entries = std::make_unique<Entry[]>(templates.size()); });
+    auto& entry = slot.entries[found->second.index].value;
+    if (auto* existing = entry.load(std::memory_order_acquire)) return existing;
+    auto copy = std::make_unique<ValueDetails>(*found->second.details);
+    copy->name = name;
+    copy->display_name = (id.chain ? "Parallel FX Slot " : "FX Slot ") + std::to_string(id.slot + 1) + " " +
+                         copy->display_name.substr(sizeof("FX Slot 1 ") - 1);
+    if (child && id.suffix == "type") copy->max = constants::kNumEffects;
+    ValueDetails* existing = nullptr;
+    if (entry.compare_exchange_strong(existing, copy.get())) return copy.release();
+    return existing;
+  }
+#endif
 
   ValueDetailsLookup Parameters::lookup_;
 

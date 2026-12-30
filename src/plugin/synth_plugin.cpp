@@ -21,6 +21,7 @@
 #include "synth_editor.h"
 #include "library_layout.h"
 #include "sound_engine.h"
+#include "reorderable_effect_chain.h"
 #include "prepared_effect_module.h"
 #include "load_save.h"
 #include "convolution_reverb_module.h"
@@ -104,7 +105,7 @@ namespace {
   String fxAutomationParameterName(int chain, int slot) {
     if (chain >= SynthPlugin::kNumFxAutomationChains)
       return "Osc " + String(chain - SynthPlugin::kNumFxAutomationChains + 1) + " Param " + String(slot + 1);
-    const String chain_name = chain == 0 ? String("Main") : "Bus " + String(chain);
+    const String chain_name = chain == 0 ? String("Main") : vital::kEffectsOnly ? "Parallel" : "Bus " + String(chain);
     return "FX " + chain_name + " Param " + String(slot + 1);
   }
 
@@ -144,12 +145,18 @@ namespace {
   }
 }
 
-SynthPlugin::SynthPlugin() {
+SynthPlugin::SynthPlugin()
+#ifdef ATLAS_FX_PLUGIN
+    : AudioProcessor(BusesProperties().withInput("Input", AudioChannelSet::stereo(), true)
+                                     .withOutput("Output", AudioChannelSet::stereo(), true))
+#endif
+{
   last_seconds_time_ = 0.0;
   was_playing_ = false;
 
   int num_params = vital::Parameters::getNumParameters();
   int legacy_host_index = 0;
+  std::vector<ValueBridge*> appended_fx_parameters;
   for (int i = 0; i < num_params; ++i) {
     const vital::ValueDetails* details = vital::Parameters::getDetails(i);
     std::string engine_name = details->name;
@@ -163,7 +170,7 @@ SynthPlugin::SynthPlugin() {
     // Before FX proxying, ValueBridge parameters had implicit numeric IDs.
     // Retain each surviving parameter's original number so old non-FX host
     // automation cannot be shifted onto a different control.
-    const String stable_legacy_id(legacy_host_index++);
+    const String stable_legacy_id = vital::kEffectsOnly ? String(engine_name) : String(legacy_host_index++);
     if (isFxHostParameter(details->name))
       continue;
     // A slot control already reached through its legacy alias keeps that single host parameter.
@@ -184,7 +191,11 @@ SynthPlugin::SynthPlugin() {
     // The editor's gestures on it mark the user's changes for undo.
     bridge->addListener(&undo_gesture_listener_);
     bridge_lookup_[engine_name] = bridge;
-    addParameter(bridge);
+    // Keep the original FX automation slots at the same host indices.
+    if (vital::kEffectsOnly && details->version_added >= vital::kFxFirstAppendedVersion)
+      appended_fx_parameters.push_back(bridge);
+    else
+      addParameter(bridge);
   }
 
   // Dynamic FX controls deliberately stay out of the host parameter list;
@@ -199,12 +210,15 @@ SynthPlugin::SynthPlugin() {
     }
   }
 
+  for (auto* bridge : appended_fx_parameters)
+    addParameter(bridge);
+
   auto bypass = bridge_lookup_.find("bypass");
   bypass_parameter_ = bypass == bridge_lookup_.end() ? nullptr : bypass->second;
 
   // A host restoring a project or a host preset replaces this right after
   // with setStateInformation.
-  if (loadedByHost())
+  if (!vital::kEffectsOnly && loadedByHost())
     loadDefaultPatch();
 }
 
@@ -377,6 +391,7 @@ void SynthPlugin::prepareToPlay(double sample_rate, int buffer_size) {
   cpu_load_.reset(sample_rate, jmax(1, buffer_size));
   cpu_last_render_ms_.store(0, std::memory_order_relaxed);
   engine_->setSampleRate(sample_rate);
+  if (vital::kEffectsOnly) reset();
   engine_->checkOversampling();
   engine_->updateAllModulationSwitches();
   prepareSelectedEffects();
@@ -442,7 +457,7 @@ void SynthPlugin::updateLatencyAfterControlChange(const std::string& name) {
   // Bulk state loads publish once after restoration, while processing is suspended.
   if (isSuspended() || !MessageManager::existsAndIsCurrentThread())
     return;
-  bool affects_latency = name == "oversampling" || name == "bus_1_destination" ||
+  bool affects_latency = name == "parallel_enabled" || name == "oversampling" || name == "bus_1_destination" ||
       name == "bus_2_destination" || name == "bus_3_destination";
   const auto slot = name.find("fx_slot_");
   if (slot != std::string::npos) {
@@ -487,6 +502,8 @@ bool SynthPlugin::isBusesLayoutSupported(const BusesLayout& layouts) const {
   // Atlas renders a stereo pair; a mono output takes its left channel. Wider
   // layouts (a surround instrument track) would carry nothing in the rest.
   const AudioChannelSet output = layouts.getMainOutputChannelSet();
+  if (vital::kEffectsOnly && layouts.getMainInputChannelSet() != output)
+    return false;
   return output == AudioChannelSet::stereo() || output == AudioChannelSet::mono();
 }
 
@@ -506,6 +523,10 @@ void SynthPlugin::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midi_messa
   if (buffer.getNumSamples() > 0) {
     cpu_timer.emplace(cpu_load_, buffer.getNumSamples());
     cpu_last_render_ms_.store(Time::getMillisecondCounter(), std::memory_order_relaxed);
+  }
+  if (vital::kEffectsOnly) {
+    processEffectBlock(buffer, midi_messages, bypass_parameter_ != nullptr && bypass_parameter_->getValue() >= 0.5f);
+    return;
   }
   static constexpr double kSecondsPerMinute = 60.0f;
 
@@ -600,6 +621,65 @@ void SynthPlugin::processBlock(AudioSampleBuffer& buffer, MidiBuffer& midi_messa
     scheduleEffectControlReservation();
 }
 
+#ifdef ATLAS_FX_PLUGIN
+void SynthPlugin::reset() {
+  engine_->allSoundsOff();
+  last_seconds_time_ = 0.0;
+}
+
+void SynthPlugin::processBlockBypassed(AudioSampleBuffer& buffer, MidiBuffer& midi) {
+  vital::RealtimeEffectScope effect_scope(!isNonRealtime());
+  processEffectBlock(buffer, midi, true);
+}
+#endif
+
+void SynthPlugin::processEffectBlock(AudioSampleBuffer& buffer, MidiBuffer& midi, bool bypassed) {
+  const ScopedNoDenormals no_denormals;
+  updateHostLatency();
+  bool playing = false;
+  if (auto* playhead = getPlayHead()) {
+    if (const auto position = playhead->getPosition()) {
+      playing = position->getIsPlaying();
+      const auto bpm = position->getBpm();
+      if (bpm && *bpm > 0) {
+        engine_->setBpm(*bpm);
+        if (const auto ppq = position->getPpqPosition(); playing && ppq)
+          last_seconds_time_ = *ppq * 60.0 / *bpm;
+      }
+    }
+  }
+  engine_->setTransportPlaying(playing);
+  const double seconds_per_sample = 1.0 / engine_->getSampleRate();
+  const int samples = buffer.getNumChannels() ? buffer.getNumSamples() : 0;
+  int offset = 0;
+  auto renderUntil = [&](int end) {
+    while (offset < end) {
+      engine_->correctToTime(last_seconds_time_);
+      auto* right = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1, offset) : nullptr;
+      const int count = engine_->processEffectInput(buffer.getWritePointer(0, offset), right,
+                                                    jmin(end - offset, vital::kMaxBufferSize), bypassed, playing);
+      last_seconds_time_ += count * seconds_per_sample;
+      offset += count;
+    }
+  };
+  // Split at notes, wheels and resets. Skip unrelated events without
+  // constructing a MidiMessage or allocating on the audio thread.
+  for (const auto event : midi) {
+    if (event.numBytes != 3) continue;
+    const int type = event.data[0] & 0xf0;
+    const int cc = event.data[1];
+    if (type != 0x80 && type != 0x90 && type != 0xe0 &&
+        !(type == 0xb0 && (cc == 1 || cc == 120 || cc == 121 || cc == 123)))
+      continue;
+    renderUntil(jmin(event.samplePosition, samples));
+    engine_->effectMidiEvent(event.data[0], event.data[1], event.data[2]);
+  }
+  renderUntil(samples);
+  midi.clear();
+  if (engine_->takeEffectControlReservationRequest())
+    scheduleEffectControlReservation();
+}
+
 bool SynthPlugin::hasEditor() const {
   return true;
 }
@@ -608,6 +688,7 @@ AudioProcessorEditor* SynthPlugin::createEditor() {
   // The move to the current library layout runs here, on the host's way to
   // the editor; never when a test builds the plugin or an editor of its own,
   // against whatever Atlas folder the config names.
+  if (vital::kEffectsOnly) return new SynthEditor(*this);
   const atlas::library::MigrationReport migration =
       loadedByHost() ? atlas::library::migrateIfNeeded() : atlas::library::MigrationReport();
   // What an installer left in the default folder while the library is
@@ -699,7 +780,8 @@ const FxAutomationBinding* SynthPlugin::automationBinding(const std::string& par
 int SynthPlugin::automationChainForParameter(const std::string& parameterName) const {
   const int fx_chain = dynamicFxChainForParameter(parameterName);
   if (fx_chain >= 0)
-    return fx_chain;
+    return fx_chain < kNumFxAutomationChains ? fx_chain : -1;
+  if (vital::kEffectsOnly) return -1;
   const int slot = sourceSlotForParameter(parameterName);
   if (slot >= 0 && bridge_lookup_.count(parameterName) == 0 && isProxiedSourceParameter(parameterName))
     return kNumFxAutomationChains + slot;
@@ -860,13 +942,16 @@ void SynthPlugin::loadFxAutomationAssignments(const json& data) {
       const std::string target = chain_assignments[slot].get<std::string>();
       if (target.empty() || fxAutomationParameterForTarget(target) != nullptr)
         continue;
+#ifdef ATLAS_FX_PLUGIN
+      ensureEffectControl(target);
+#endif
       setFxAutomationAssignment(chain, slot, target, false);
     }
   }
 }
 
 void SynthPlugin::setFxBusEnabled(int bus, bool enabled) {
-  if (!isPositiveAndBelow(bus, vital::kNumBuses + 1))
+  if (!isPositiveAndBelow(bus, kNumFxAutomationChains))
     return;
 
   const std::string prefix = fxBusPrefix(bus);
@@ -898,8 +983,12 @@ namespace {
   constexpr int kFxBusPresetVersion = 2;
 }
 
+int SynthPlugin::effectSlotCount(int chain) const {
+  return engine_->effectChain(chain)->numSlots();
+}
+
 json SynthPlugin::fxBusPreset(int bus) {
-  if (!isPositiveAndBelow(bus, vital::kNumBuses + 1))
+  if (!isPositiveAndBelow(bus, kNumFxAutomationChains))
     return {};
 
   // This only reads values (an IR has its own lock), so it takes no callback
@@ -908,13 +997,18 @@ json SynthPlugin::fxBusPreset(int bus) {
   const auto convolution_modules = getConvolutionReverbModules();
   const vital::control_map& controls = getControls();
   json slots = json::array();
-  for (int slot = 1; slot <= vital::constants::kMaxEffectSlots; ++slot) {
+  const int count = effectSlotCount(bus);
+  for (int slot = 1; slot <= count; ++slot) {
     const std::string slot_prefix = prefix + "fx_slot_" + std::to_string(slot) + "_";
     const int type = static_cast<int>(controls.at(slot_prefix + "type")->value());
     json entry = { { "effect", nullptr }, { "enabled", true }, { "parameters", json::object() } };
-    if (isPositiveAndBelow(type - 1, vital::constants::kNumEffects)) {
+    if (isPositiveAndBelow(type - 1, vital::constants::kNumSlotEffects)) {
       const std::string effect = strings::kEffectOrder[type - 1];
       entry["effect"] = effect;
+      if (slot > vital::constants::kMaxEffectSlots) {
+        entry["parent"] = int(controls.at(slot_prefix + "split_parent")->value());
+        entry["branch"] = int(controls.at(slot_prefix + "split_branch")->value());
+      }
       entry["enabled"] = controls.at(slot_prefix + "enabled")->value() >= 0.5f;
       // The effect's parameters sit together in the sorted control map.
       const std::string effect_prefix = slot_prefix + effect + "_";
@@ -937,6 +1031,8 @@ json SynthPlugin::fxBusPreset(int bus) {
     }
     slots.push_back(std::move(entry));
   }
+  while (slots.size() > vital::constants::kMaxEffectSlots && slots.back()["effect"].is_null())
+    slots.erase(slots.end() - 1);
   return { { "type", "Atlas FX Bus Preset" }, { "version", kFxBusPresetVersion }, { "slots", std::move(slots) } };
 }
 
@@ -948,23 +1044,24 @@ void SynthPlugin::clearFxBus(int bus) {
 
 bool SynthPlugin::loadFxBusPreset(int bus, const json& preset, String& error) {
   error = "The selected file is not a valid Atlas FX bus preset.";
-  if (!isPositiveAndBelow(bus, vital::kNumBuses + 1) || !preset.is_object() ||
+  if (!isPositiveAndBelow(bus, kNumFxAutomationChains) || !preset.is_object() ||
       !preset.count("type") || preset["type"] != "Atlas FX Bus Preset" ||
       !preset.count("version") || !preset["version"].is_number_integer() ||
       preset["version"] < 1 || preset["version"] > kFxBusPresetVersion ||
       !preset.count("slots") || !preset["slots"].is_array() ||
-      preset["slots"].size() > vital::constants::kMaxEffectSlots)
+      preset["slots"].size() > vital::constants::kEffectSlotCapacity)
     return false;
   const int version = preset["version"].get<int>();
 
   struct SlotState {
     int type = 0;
+    int parent = 0, branch = 0;
     bool enabled = true;
     std::map<std::string, float> parameters;
     json impulse;
     json filter_table;
   };
-  std::array<SlotState, vital::constants::kMaxEffectSlots> slots;
+  std::vector<SlotState> slots(std::max(size_t(effectSlotCount(bus)), preset["slots"].size()));
   const std::string prefix = fxBusPrefix(bus);
 
   // Validate everything before touching the current bus, including embedded audio.
@@ -977,15 +1074,23 @@ bool SynthPlugin::loadFxBusPreset(int bus, const json& preset, String& error) {
         return false;
       auto& slot = slots[index];
       slot.enabled = entry["enabled"].get<bool>();
+      if (entry.count("parent") || entry.count("branch")) {
+        if (!vital::kEffectsOnly || !entry.at("parent").is_number_integer() || !entry.at("branch").is_number_integer() ||
+            entry["parent"] < 1 || entry["parent"] > vital::constants::kMaxEffectSlots || entry["branch"] < 0 || entry["branch"] > 2)
+          return false;
+        slot.parent = entry["parent"].get<int>();
+        slot.branch = entry["branch"].get<int>();
+      }
       if (entry["effect"].is_null()) {
         if (!entry["parameters"].empty() || entry.count("impulse_response"))
           return false;
         continue;
       }
+      if ((index >= vital::constants::kMaxEffectSlots) != (slot.parent > 0)) return false;
       if (!entry["effect"].is_string())
         return false;
       const std::string effect = entry["effect"].get<std::string>();
-      for (int type = 0; type < vital::constants::kNumEffects; ++type) {
+      for (int type = 0; type < vital::constants::kNumSlotEffects; ++type) {
         if (effect == strings::kEffectOrder[type])
           slot.type = type + 1;
       }
@@ -996,9 +1101,17 @@ bool SynthPlugin::loadFxBusPreset(int bus, const json& preset, String& error) {
       const std::string slot_prefix = prefix + "fx_slot_" + std::to_string(index + 1) + "_";
       for (auto it = entry["parameters"].begin(); it != entry["parameters"].end(); ++it) {
         const std::string id = slot_prefix + it.key();
+        // Validate against the effect definition before creating any slots.
         if (it.key().rfind(effect + "_", 0) != 0 || !it.value().is_number() ||
-            !vital::Parameters::isParameter(id) || getControls().count(id) == 0)
+            !vital::Parameters::isParameter(id))
           return false;
+#ifdef ATLAS_FX_PLUGIN
+        if (slot.type <= vital::constants::kNumEffects &&
+            engine_->effectChain(bus)->effectForControl(it.key()) != slot.type - 1)
+          return false;
+#else
+        if (!getControls().count(prefix + "fx_slot_1_" + it.key())) return false;
+#endif
         const auto& details = vital::Parameters::getDetails(id);
         const double value = it.value().get<double>();
         if (!std::isfinite(value) || value < details.min || value > details.max ||
@@ -1047,9 +1160,24 @@ bool SynthPlugin::loadFxBusPreset(int bus, const json& preset, String& error) {
     return false;
   }
 
+  std::array<int, vital::constants::kMaxEffectSlots> children {};
+  for (const auto& slot : slots) {
+    if (!slot.parent) continue;
+    const auto parent = slot.parent - 1;
+    if (!slot.type || vital::constants::splitterBranches(slot.type - 1) ||
+        slot.branch >= vital::constants::splitterBranches(slots[parent].type - 1) ||
+        ++children[parent] > vital::constants::kMaxSplitterEffects)
+      return false;
+  }
+
   const std::string slots_prefix = prefix + "fx_slot_";
   const bool was_suspended = isSuspended();
   pauseProcessing(true);
+#ifdef ATLAS_FX_PLUGIN
+  ensureEffectSlots(bus, int(slots.size()));
+  for (int i = 0; i < int(slots.size()); ++i)
+    ensureEffectType(bus, i, slots[i].type - 1);
+#endif
   // Assignments belong to the replaced modules, never to a portable bus preset.
   clearFxAutomationForPrefix(slots_prefix);
   {
@@ -1073,7 +1201,7 @@ bool SynthPlugin::loadFxBusPreset(int bus, const json& preset, String& error) {
         continue;
       // Prefixes here are generated by ReorderableEffectChain, not by the file.
       const int slot = String(module.first.substr(slots_prefix.size())).getIntValue() - 1;
-      if (!isPositiveAndBelow(slot, vital::constants::kMaxEffectSlots))
+      if (!isPositiveAndBelow(slot, int(slots.size())))
         continue;
       if (!slots[slot].impulse.is_null())
         module.second->irStateFromJson(slots[slot].impulse);
@@ -1081,7 +1209,7 @@ bool SynthPlugin::loadFxBusPreset(int bus, const json& preset, String& error) {
         module.second->setDefaultIr();
       module.second->setLastBrowsedFile({});
     }
-    for (int index = 0; index < vital::constants::kMaxEffectSlots; ++index) {
+    for (int index = 0; index < int(slots.size()); ++index) {
       const std::string table_prefix = prefix + "fx_slot_" + std::to_string(index + 1) + "_filter_fx";
       const json* table = index < int(slots.size()) && !slots[index].filter_table.is_null() ? &slots[index].filter_table : nullptr;
       if (table == nullptr) {
@@ -1101,6 +1229,10 @@ bool SynthPlugin::loadFxBusPreset(int bus, const json& preset, String& error) {
     for (size_t index = 0; index < slots.size(); ++index) {
       const auto& slot = slots[index];
       const std::string slot_prefix = prefix + "fx_slot_" + std::to_string(index + 1) + "_";
+      if (vital::kEffectsOnly && slot.parent) {
+        valueChanged(slot_prefix + "split_parent", float(slot.parent));
+        valueChanged(slot_prefix + "split_branch", float(slot.branch));
+      }
       for (const auto& parameter : slot.parameters)
         valueChanged(parameter.first, parameter.second);
       valueChanged(slot_prefix + "enabled", slot.enabled ? 1.0f : 0.0f);
@@ -1122,36 +1254,36 @@ void SynthPlugin::getStateInformation(MemoryBlock& dest_data) {
   data[kFxAutomationStateKey] = fxAutomationAssignmentsToJson();
   // The editor changes its memory on the message thread, where hosts ask for
   // the state; a host asking from another thread gets the state without it.
-  if (MessageManager::existsAndIsCurrentThread())
+  if (!vital::kEffectsOnly && MessageManager::existsAndIsCurrentThread())
     data[kPresetBrowserStateKey] = presetBrowserStateToJson();
-  std::vector<double> song_notes[vital::kNumOscillators];
-  std::vector<vital::SpeechSlot::Range> song_played[vital::kNumOscillators];
-  bool any_song = false;
-  {
-    ScopedLock lock(getCallbackLock());
-    for (int i = 0; i < vital::kNumOscillators; ++i) {
-      song_notes[i] = engine_->getSpeechSlot(i)->songNotes();
-      song_played[i] = engine_->getSpeechSlot(i)->playedRanges();
-      any_song = any_song || !song_notes[i].empty() || !song_played[i].empty();
+  if (!vital::kEffectsOnly) {
+    std::vector<double> song_notes[vital::kNumOscillators];
+    std::vector<vital::SpeechSlot::Range> song_played[vital::kNumOscillators];
+    bool any_song = false;
+    {
+      ScopedLock lock(getCallbackLock());
+      for (int i = 0; i < vital::kNumOscillators; ++i) {
+        song_notes[i] = engine_->getSpeechSlot(i)->songNotes();
+        song_played[i] = engine_->getSpeechSlot(i)->playedRanges();
+        any_song = any_song || !song_notes[i].empty() || !song_played[i].empty();
+      }
     }
-  }
-  if (any_song) {
-    json slots = json::array();
-    for (int i = 0; i < vital::kNumOscillators; ++i) {
-      json played = json::array();
-      for (const vital::SpeechSlot::Range& range : song_played[i])
-        played.push_back({ range.start, range.end });
-      slots.push_back({ { "notes", song_notes[i] }, { "played", std::move(played) } });
+    if (any_song) {
+      json slots = json::array();
+      for (int i = 0; i < vital::kNumOscillators; ++i) {
+        json played = json::array();
+        for (const vital::SpeechSlot::Range& range : song_played[i])
+          played.push_back({ range.start, range.end });
+        slots.push_back({ { "notes", song_notes[i] }, { "played", std::move(played) } });
+      }
+      data[kSpeechSongKey] = std::move(slots);
     }
-    data[kSpeechSongKey] = std::move(slots);
   }
 
-  // The JSON text and a terminating NUL, as MemoryOutputStream::writeString
-  // wrote them, without its copies of the text.
+  // A host can reuse the same block for successive saves. Keep just the
+  // latest JSON and its terminating NUL.
   const std::string text = LoadSave::dumpState(data);
-  dest_data.append(text.data(), text.size());
-  const char terminator = 0;
-  dest_data.append(&terminator, 1);
+  dest_data.replaceAll(text.c_str(), text.size() + 1);
 }
 
 void SynthPlugin::setStateInformation(const void* data, int size_in_bytes) {
@@ -1188,8 +1320,12 @@ void SynthPlugin::setStateInformation(const void* data, int size_in_bytes) {
   // Notes held across a restore (a host preset, undo, pasted FX state) are
   // released: note-offs sent while processing is paused never arrive, so a
   // note or an arpeggio would hang on into the new patch.
-  engine_->allNotesOff(0);
-  clearArpeggiators();
+  if (vital::kEffectsOnly)
+    engine_->allSoundsOff();
+  else {
+    engine_->allNotesOff(0);
+    clearArpeggiators();
+  }
   if (json_data.is_discarded()) {
     NativeMessageBox::showMessageBoxAsync(MessageBoxIconType::WarningIcon, "Error opening preset",
                                           "There was an error open the preset. Preset file is corrupted.");
@@ -1223,7 +1359,7 @@ void SynthPlugin::setStateInformation(const void* data, int size_in_bytes) {
       if (has_browser && getActiveEditor() == nullptr && MessageManager::existsAndIsCurrentThread())
         loadPresetBrowserState(browser);
 
-      for (int i = 0; i < vital::kNumOscillators; ++i) {
+      for (int i = 0; !vital::kEffectsOnly && i < vital::kNumOscillators; ++i) {
         std::vector<double> notes;
         std::vector<vital::SpeechSlot::Range> played;
         const json* slot = has_song && i < static_cast<int>(song.size()) && song[i].is_object() ? &song[i] : nullptr;

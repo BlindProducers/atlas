@@ -34,6 +34,11 @@ class ParameterSlider : public Slider {
     }
 
     bool keyPressed(const KeyPress& key) override {
+#ifdef ATLAS_FX_PLUGIN
+      const auto modifiers = key.getModifiers();
+      if (modifiers.isCommandDown() || modifiers.isCtrlDown() || modifiers.isAltDown())
+        return false;
+#endif
       if (isArrowKeyFromAnOpenMenu(*this, key))
         return true;
       const int code = key.getKeyCode();
@@ -45,9 +50,13 @@ class ParameterSlider : public Slider {
         setKeyboardValue(getDoubleClickReturnValue());
         return true;
       }
-      // Preserve Atlas's existing delay-slider convention.
       if (code == KeyPress::homeKey || code == KeyPress::endKey) {
+#ifdef ATLAS_FX_PLUGIN
+        setKeyboardValue(code == KeyPress::homeKey ? getMinimum() : getMaximum());
+#else
+        // Preserve the instrument's existing delay-slider convention.
         setKeyboardValue(code == KeyPress::homeKey ? getMaximum() : getMinimum());
+#endif
         return true;
       }
       const bool increase = code == KeyPress::upKey || code == KeyPress::rightKey || code == KeyPress::pageUpKey;

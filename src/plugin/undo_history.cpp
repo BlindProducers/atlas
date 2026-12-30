@@ -65,7 +65,8 @@ namespace {
   // An effect slot's effect or a chain's order: the editor rebuilds that chain's rows.
   bool isEffectStructureControl(const std::string& name) {
     return SynthBase::isEffectSlotTypeControl(name) || name.find("effect_chain_") != std::string::npos ||
-           endsWith(name, "post_effect_order");
+           endsWith(name, "post_effect_order") ||
+           (vital::kEffectsOnly && (endsWith(name, "_split_parent") || endsWith(name, "_split_branch")));
   }
 
   // Controls that rebuild part of the engine when they change. The editor
@@ -171,30 +172,32 @@ namespace {
 }
 
 UndoHistory::UndoHistory(SynthPlugin& synth) : synth_(synth) {
-  const vital::control_map& controls = synth_.getControls();
-  names_.reserve(controls.size());
-  values_.reserve(controls.size());
-  volatile_.reserve(controls.size());
-  for (const auto& control : controls) {
-    if (control.second == nullptr)
-      continue;
-    names_.push_back(control.first);
-    values_.push_back(control.second);
-    volatile_.push_back(isVolatileControl(control.first));
+  trackControls(synth_.getControls());
+}
+
+void UndoHistory::trackControls(const std::map<std::string, vital::Value*>& controls) {
+  ControlBatch* batch = &controls_;
+  ControlBatch* previous = nullptr;
+  if (controls_.entries) {
+    previous = added_batches_.empty() ? &controls_ : added_batches_.back().get();
+    added_batches_.push_back(std::make_unique<ControlBatch>());
+    batch = added_batches_.back().get();
   }
-  baseline_ = std::make_unique<std::atomic<float>[]>(names_.size());
+  batch->entries = std::make_unique<TrackedControl[]>(controls.size());
+  for (const auto& pair : controls) {
+    if (!pair.second) continue;
+    auto& entry = batch->entries[batch->size++];
+    entry.name = pair.first;
+    entry.value = pair.second;
+    entry.baseline.store(entry.value->value(), std::memory_order_relaxed);
+    entry.volatile_value = isVolatileControl(pair.first);
+  }
+  if (previous) previous->next.store(batch, std::memory_order_release);
 }
 
 UndoHistory::~UndoHistory() {
   stopTimer();
   cancelPendingUpdate();
-}
-
-int UndoHistory::indexOf(const std::string& name) const {
-  const auto found = std::lower_bound(names_.begin(), names_.end(), name);
-  if (found == names_.end() || *found != name)
-    return -1;
-  return static_cast<int>(found - names_.begin());
 }
 
 void UndoHistory::beginUserEdit() {
@@ -342,15 +345,27 @@ void UndoHistory::recordFileChange(const File& file, const String& description, 
 void UndoHistory::absorbExternalChange(const std::string& name) {
   if (!baseline_valid_.load(std::memory_order_acquire))
     return;
-  const int index = indexOf(name);
-  if (index >= 0)
-    baseline_[static_cast<size_t>(index)].store(values_[static_cast<size_t>(index)]->value(),
-                                                std::memory_order_relaxed);
+  for (auto* batch = &controls_; batch; batch = batch->next.load(std::memory_order_acquire)) {
+    auto* begin = batch->entries.get();
+    auto* end = begin + batch->size;
+    if (begin == end || name < begin->name || name > (end - 1)->name) continue;
+    auto* entry = std::lower_bound(begin, end, name, [](const TrackedControl& c, const std::string& key) {
+      return c.name < key;
+    });
+    if (entry != end && entry->name == name) {
+      entry->baseline.store(entry->value->value(), std::memory_order_relaxed);
+      return;
+    }
+  }
 }
 
 void UndoHistory::snapshotControls() {
-  for (size_t i = 0; i < values_.size(); ++i)
-    baseline_[i].store(values_[i]->value(), std::memory_order_relaxed);
+  for (auto* batch = &controls_; batch; batch = batch->next.load(std::memory_order_acquire)) {
+    for (size_t i = 0; i < batch->size; ++i) {
+      auto& c = batch->entries[i];
+      c.baseline.store(c.value->value(), std::memory_order_relaxed);
+    }
+  }
 }
 
 void UndoHistory::ensureBaseline() {
@@ -444,16 +459,17 @@ void UndoHistory::commit() {
 
   Step step;
   bool engine_structure = false;
-  for (size_t i = 0; i < values_.size(); ++i) {
-    if (volatile_[i])
-      continue;
-    const float current = values_[i]->value();
-    const float before = baseline_[i].load(std::memory_order_relaxed);
-    if (sameValue(current, before))
-      continue;
-    step.controls.push_back({ static_cast<int>(i), before, current });
-    baseline_[i].store(current, std::memory_order_relaxed);
-    engine_structure = engine_structure || isEngineStructureControl(names_[i]);
+  for (auto* batch = &controls_; batch; batch = batch->next.load(std::memory_order_acquire)) {
+    for (size_t i = 0; i < batch->size; ++i) {
+      auto& c = batch->entries[i];
+      if (c.volatile_value) continue;
+      const float current = c.value->value();
+      const float before = c.baseline.load(std::memory_order_relaxed);
+      if (sameValue(current, before)) continue;
+      step.controls.push_back({ &c, before, current });
+      c.baseline.store(current, std::memory_order_relaxed);
+      engine_structure = engine_structure || isEngineStructureControl(c.name);
+    }
   }
 
   if (pending_all_ || engine_structure || !pending_scopes_.empty()) {
@@ -679,7 +695,7 @@ bool UndoHistory::canMerge(const Step& top, const Step& step) {
 void UndoHistory::mergeInto(Step& top, Step step) {
   for (const auto& change : step.controls) {
     const auto found = std::find_if(top.controls.begin(), top.controls.end(),
-                                    [&change](const ControlChange& existing) { return existing.index == change.index; });
+                                    [&change](const ControlChange& existing) { return existing.control == change.control; });
     if (found == top.controls.end())
       top.controls.push_back(change);
     else
@@ -815,7 +831,7 @@ String UndoHistory::describe(const Step& step) const {
 
   const std::string name = !step.touched.empty() ? step.touched.front()
                          : step.controls.empty() ? std::string()
-                         : names_[static_cast<size_t>(step.controls.front().index)];
+                         : step.controls.front().control->name;
   String text = vital::Parameters::isParameter(name) ? String(vital::Parameters::getDisplayName(name)) : String(name);
   const size_t count = step.touched.empty() ? step.controls.size() : step.touched.size();
   if (count > 1)
@@ -989,7 +1005,7 @@ UndoHistory::Outcome UndoHistory::apply(const Step& step, bool undoing) {
     json state = synth_.saveToJson();
     json& settings = state["settings"];
     for (const auto& change : step.controls)
-      settings[names_[static_cast<size_t>(change.index)]] = undoing ? change.before : change.after;
+      settings[change.control->name] = undoing ? change.before : change.after;
     std::vector<const BlockChange*> beside;
     for (const auto& block : step.blocks) {
       if (startsWith(block.key, "atlas/"))
@@ -1034,7 +1050,7 @@ UndoHistory::Outcome UndoHistory::apply(const Step& step, bool undoing) {
   if (!step.controls.empty()) {
     bool engine_structure = false;
     for (const auto& change : step.controls) {
-      const std::string& name = names_[static_cast<size_t>(change.index)];
+      const std::string& name = change.control->name;
       engine_structure = engine_structure || isEngineStructureControl(name);
       outcome.effects_changed = outcome.effects_changed || isEffectStructureControl(name);
     }
@@ -1044,11 +1060,10 @@ UndoHistory::Outcome UndoHistory::apply(const Step& step, bool undoing) {
     // Variant resets its Formant and Breathiness) would undo theirs.
     for (int pass = 0; pass < 2; ++pass) {
       for (const auto& change : step.controls) {
-        const size_t index = static_cast<size_t>(change.index);
         const float value = undoing ? change.before : change.after;
-        if (pass == 1 && sameValue(values_[index]->value(), value))
+        if (pass == 1 && sameValue(change.control->value->value(), value))
           continue;
-        synth_.applyUndoValue(names_[index], value);
+        synth_.applyUndoValue(change.control->name, value);
       }
     }
     if (engine_structure)
@@ -1060,7 +1075,7 @@ UndoHistory::Outcome UndoHistory::apply(const Step& step, bool undoing) {
       outcome.controls = step.touched;
     else {
       for (const auto& change : step.controls)
-        outcome.controls.push_back(names_[static_cast<size_t>(change.index)]);
+        outcome.controls.push_back(change.control->name);
     }
   }
 

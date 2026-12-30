@@ -57,14 +57,17 @@ RealtimeEffectScope::RealtimeEffectScope(bool realtime) : previous_(realtime_eff
 RealtimeEffectScope::~RealtimeEffectScope() { realtime_effect_processing = previous_; }
 bool RealtimeEffectScope::active() { return realtime_effect_processing; }
 
-EffectPreparationWorker::EffectPreparationWorker() : thread_([this] { run(); }) {}
+EffectPreparationWorker::EffectPreparationWorker() {
+  if (!kEffectsOnly) thread_ = std::thread([this] { run(); });
+}
 EffectPreparationWorker::~EffectPreparationWorker() {
   { std::lock_guard<std::mutex> lock(mutex_); stopping_ = true; }
   signal_.notify_one();
-  thread_.join();
+  if (thread_.joinable()) thread_.join();
 }
 void EffectPreparationWorker::add(PreparedEffectModule* module) {
   std::lock_guard<std::mutex> lock(mutex_);
+  if (kEffectsOnly && !thread_.joinable()) thread_ = std::thread([this] { run(); });
   modules_.push_back(module);
 }
 void EffectPreparationWorker::remove(PreparedEffectModule* module) {
@@ -93,7 +96,7 @@ void EffectPreparationWorker::run() {
   }
 }
 
-PreparedEffectModule::Description PreparedEffectModule::describe(
+const PreparedEffectModule::Description& PreparedEffectModule::describe(
     int type, const std::string& prefix, const Factory& factory) {
   static std::mutex mutex;
   static std::map<int, Description> descriptions;
@@ -114,8 +117,7 @@ PreparedEffectModule::Description PreparedEffectModule::describe(
         dynamic_cast<const cr::SmoothValue*>(value) != nullptr,
         modulated.count(entry.first) != 0 });
   }
-  descriptions.emplace(type, result);
-  return result;
+  return descriptions.emplace(type, std::move(result)).first->second;
 }
 PreparedEffectModule::PreparedEffectModule(int type, std::string prefix, Factory factory,
     std::shared_ptr<EffectPreparationWorker> worker,
@@ -134,8 +136,8 @@ PreparedEffectModule::PreparedEffectModule(int type, std::string prefix, Factory
                       type_ == constants::kFrequencyShifter ? atlas::bode::Shifter::kLatency :
                       type_ == constants::kDistortion ? atlas::distortion_modes::Engine::kLatency :
                       description_.latency;
-  // On Windows only a live shell has its dry history (reserveControls).
-  if (!kReserveMemoryOnlyWhileUsed && pending_capacity_ > 0)
+  // On Windows and in Atlas FX only a live shell needs dry history.
+  if (!kEffectsOnly && !kReserveMemoryOnlyWhileUsed && pending_capacity_ > 0)
     pending_history_.reset(new float[size_t(pending_capacity_) * poly_float::kSize]);
   if (type_ == constants::kConvolutionReverb)
     convolution_state_ = std::make_unique<ConvolutionReverbModule>(prefix_, std::move(ir_worker), true);
@@ -195,8 +197,13 @@ void PreparedEffectModule::updateBufferNeeds() {
 }
 void PreparedEffectModule::requestPreparation() {
   const auto next = configuration();
-  if (requested_.exchange(next, std::memory_order_acq_rel) != next)
+  if (!kEffectsOnly) {
+    if (requested_.exchange(next, std::memory_order_acq_rel) != next) worker_->request();
+  }
+  else if (requested_.load(std::memory_order_relaxed) != next) {
+    requested_.store(next, std::memory_order_release);
     worker_->request();
+  }
 }
 void PreparedEffectModule::prepareOnWorker() {
   if (auto* retired = retired_.exchange(nullptr, std::memory_order_acq_rel)) {
@@ -262,6 +269,7 @@ void PreparedEffectModule::retireActive() {
 void PreparedEffectModule::acceptPrepared() {
   if (active_ && active_->configuration != configuration()) retireActive();
   if (retired_.load(std::memory_order_acquire)) return;
+  if (kEffectsOnly && !ready_.load(std::memory_order_acquire)) return;
   if (auto* prepared = ready_.exchange(nullptr, std::memory_order_acq_rel)) {
     if (prepared->configuration == configuration()) {
       VITAL_ASSERT(active_ == nullptr);
@@ -363,6 +371,8 @@ void PreparedEffectModule::reserveProcessor(Processor* processor) {
   // room for every quality setting.
   const int amount = getOversampleAmount();
   processor->setSampleRate(getSampleRate() / amount);
+  // Atlas FX runs at host rate. Its controls never change quality.
+  if (kEffectsOnly) return;
   processor->setOversampleAmount(std::max(amount, 2));
   if (amount < 2) processor->setOversampleAmount(amount);
   for (int i = 0; i < processor->numOwnedOutputs(); ++i)
@@ -396,7 +406,7 @@ void PreparedEffectModule::reserveControls() {
     // An output reserves capacity for every quality the first time it grows
     // past 1x. Grow through 2x even at 1x so later quality changes, which run
     // on the audio thread, never allocate.
-    SynthModule::setOversampleAmount(std::max(amount, 2));
+    if (!kEffectsOnly) SynthModule::setOversampleAmount(std::max(amount, 2));
     buffers_reserved_.store(true, std::memory_order_release);
   }
   // A parked effect's controls missed quality changes; this stays within
@@ -415,7 +425,7 @@ void PreparedEffectModule::park() {
     // preparation already under way publishes for an older configuration.
     restart();
   }
-  if (kReserveMemoryOnlyWhileUsed)
+  if (kEffectsOnly || kReserveMemoryOnlyWhileUsed)
     pending_history_.reset();
   std::lock_guard<std::mutex> lock(wiring_mutex_);
   std::vector<std::string> unrouted;

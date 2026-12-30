@@ -88,9 +88,10 @@ namespace vital {
   }
 
   void RandomLfo::catchUpFreeClock(FreeClock* clock, RandomState* state, bool mono, uint64_t stream_seed) {
-    if (!clock->started || clock->time != clock->now) {
+    const auto now = kEffectsOnly ? free_clocks_->front().now : clock->now;
+    if (!clock->started || clock->time != now) {
       if (clock->started) {
-        const double elapsed = static_cast<double>(clock->now - clock->time) / getSampleRate();
+        const double elapsed = static_cast<double>(now - clock->time) / getSampleRate();
         const double phase = clock->phase + elapsed * clock->frequency;
         const double wraps = std::floor(phase);
         clock->cycle += static_cast<int64_t>(wraps);
@@ -107,7 +108,7 @@ namespace vital {
       clock->lorenz_start1 = clock->lorenz_end1;
       clock->lorenz_start2 = clock->lorenz_end2;
       clock->lorenz_start3 = clock->lorenz_end3;
-      clock->time = clock->now;
+      clock->time = now;
       clock->started = true;
     }
 

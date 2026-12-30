@@ -20,8 +20,12 @@
 
 #include <map>
 #include <string>
+#include <string_view>
 
 namespace vital {
+
+  // Later Atlas FX parameters follow the original host automation slots.
+  constexpr int kFxFirstAppendedVersion = 0x02013c;
 
   struct ValueDetails {
     enum ValueScale {
@@ -52,17 +56,33 @@ namespace vital {
     std::string local_description;
   } typedef ValueDetails;
 
+#ifdef ATLAS_FX_PLUGIN
+  struct FxSlotParameter {
+    int chain = 0, slot = -1;
+    std::string_view suffix;
+    explicit FxSlotParameter(std::string_view name);
+  };
+#endif
+
   class ValueDetailsLookup {
     public:
       ValueDetailsLookup();
-      const bool isParameter(const std::string& name) const {
-        return details_lookup_.count(name);
+      const ValueDetails* findDetails(const std::string& name) const {
+        const auto it = details_lookup_.find(name);
+        if (it != details_lookup_.end()) return &it->second;
+#ifdef ATLAS_FX_PLUGIN
+        return slotDetails(name);
+#else
+        return nullptr;
+#endif
       }
 
+      bool isParameter(const std::string& name) const { return findDetails(name) != nullptr; }
+
       const ValueDetails& getDetails(const std::string& name) const {
-        auto details = details_lookup_.find(name);
-        VITAL_ASSERT(details != details_lookup_.end());
-        return details->second;
+        auto* details = findDetails(name);
+        VITAL_ASSERT(details != nullptr);
+        return *details;
       }
 
       const ValueDetails* getDetails(int index) const {
@@ -78,9 +98,8 @@ namespace vital {
       }
 
       mono_float getParameterRange(const std::string& name) const {
-        auto details = details_lookup_.find(name);
-        VITAL_ASSERT(details != details_lookup_.end());
-        return details->second.max - details->second.min;
+        const auto& details = getDetails(name);
+        return details.max - details.min;
       }
 
       std::map<std::string, ValueDetails> getAllDetails() const {
@@ -117,6 +136,9 @@ namespace vital {
       static const ValueDetails mod_parameter_list[];
 
     private:
+#ifdef ATLAS_FX_PLUGIN
+      const ValueDetails* slotDetails(const std::string& name) const;
+#endif
       std::map<std::string, ValueDetails> details_lookup_;
       std::vector<const ValueDetails*> details_list_;
 

@@ -56,9 +56,18 @@ namespace vital {
         }
         choose();
       }
-      // Releases every key but keeps the pedal and the last pitch, as the
-      // voices do, so tails keep their tuning.
-      void reset() { stamps_.fill(0); keys_.fill(0); choose(); }
+      // Synth tails keep their tuning. A fresh FX rack starts at middle C.
+      void reset(bool reset_pitch = false) {
+        stamps_.fill(0);
+        keys_.fill(0);
+        held_ = false;
+        if (reset_pitch) {
+          last_ = lowest_ = kMidiTrackCenter;
+          seen_ = false;
+          zoned_.fill(0);
+          local_.fill(0);
+        }
+      }
 
       void setZonedPitchWheel(float value, int first, int last) {
         for (int channel = std::max(0, first); channel <= std::min(last, kNumMidiChannels - 1); ++channel)

@@ -52,6 +52,8 @@ namespace vital {
   class WaveFrame;
   class Wavetable;
 
+  struct FxRack;
+
   class SoundEngine : public SynthModule, public NoteHandler {
     public:
       static constexpr int kDefaultOversamplingAmount = 2;
@@ -63,6 +65,8 @@ namespace vital {
       void init() override;
       void process(int num_samples) override;
       void correctToTime(double seconds) override;
+      void effectMidiEvent(int status, int data, int value);
+      int processEffectInput(float* left, float* right, int samples, bool bypassed, bool playing);
       // Voice and modulation clocks run from this origin: 0 follows host
       // time, otherwise the time of the first note played from silence while
       // the transport is stopped, so synced LFOs start with that note.
@@ -119,6 +123,9 @@ namespace vital {
       SourceSlotModule* getSourceSlot(int index);
       MultiSampleSlot* getMultiSample(int index);
       ReorderableEffectChain* getMainEffectChain() { return effect_chain_; }
+      ReorderableEffectChain* effectChain(int chain) {
+        return chain == 0 ? effect_chain_ : bus_effect_chains_[chain - 1];
+      }
       SpeechSlot* getSpeechSlot(int index);
       StringSlot* getStringSlot(int index);
       // Every Speech slot's next note sings its first syllable.
@@ -173,6 +180,8 @@ namespace vital {
 
     private:
       void setOversamplingAmount(int oversampling_amount, int sample_rate);
+      void initFxRack();
+      std::unique_ptr<FxRack> fx_rack_;
       void applyEffectLatency();
       bool latencyHistoryNeeded() const;
       // Allocates; processing stopped or the callback lock held, or offline.

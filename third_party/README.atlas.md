@@ -12,6 +12,9 @@ Fetched by default, needed to build Atlas:
   CMake applies the patches in `patches/juce8-*.patch` to the submodule's
   working tree when it configures (`.gitmodules` ignores the changes they
   leave there):
+  - `juce8-atlas-fx-au-focus.patch` gives the Atlas FX Audio Unit wrapper
+    the editor's title and focus order so VoiceOver enters one group.
+    Opening the editor leaves keyboard focus with the host.
   - `juce8-colour-id-cache.patch`: a component's colours are properties
     named `jcclr_<id>`, and every `setColour`, `findColour` and
     `isColourSpecified` made that name into an `Identifier`, which searches
@@ -39,6 +42,10 @@ Fetched by default, needed to build Atlas:
     wake-up while the window has no pending repaint and no `VBlankListener`;
     a repaint or a new listener starts it again. With Atlas's editor open
     and idle this saved about two points of one core.
+  - `juce8-mac-atlas-fx-repaint.patch` lets Atlas FX redraw on macOS
+    without keeping a display link running for each screen. A repaint or
+    a new frame listener starts a timer. It stops when the idle-vblank
+    patch reports that no drawing or listeners are waiting.
   - `juce8-windows-idle-vblank.patch`: the same on Windows, where a thread
     per monitor waits for each vblank and posts it to the message thread
     (a plugin's message thread is the host's own) for as long as a window

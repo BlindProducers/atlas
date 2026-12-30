@@ -518,6 +518,11 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
 
     void timerCallback() override;
     // Choice values that decide which rows an effect slot shows.
+#ifdef ATLAS_FX_PLUGIN
+    bool fxControlsChanged();
+    std::vector<std::pair<const vital::Value*, float>> fx_control_values_;
+    double last_fx_rate_ = 0;
+#endif
     std::map<String, int> effect_slot_modes_;
     std::map<String, float> floaty_sync_durations_;
     void buildSections();
@@ -552,6 +557,7 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     int syncOption(const String& modulatorPrefix) const;
     // An LFO's Frequency while its Sync is Hertz: read and typed in Hz.
     bool lfoFrequencyInHertz(const String& parameterId) const;
+    bool modulatorUsesTrigger(const String& prefix) const;
     int modulatorRowLayout(const String& modulatorPrefix) const;
     void setLfoView(int lfo, int view);
     bool refreshModulatorRowsIfNeeded();
@@ -1204,8 +1210,10 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
                                int width, int& focusOrder);
     int effectSlotType(const String& sectionName, int slot) const;
     int effectSlotTypeInChain(int chain, int slot) const;
-    int firstEmptyEffectSlot(const String& sectionName) const;
-    std::vector<int> activeEffectSlots(const String& sectionName) const;
+    int firstEmptyEffectSlot(const String& sectionName, bool child = false) const;
+    int splitterParent(const String& sectionName, int slot) const;
+    int splitterBranch(const String& sectionName, int slot) const;
+    std::vector<int> activeEffectSlots(const String& sectionName, int parent = -1, int branch = -1) const;
     String effectSlotPrefix(const String& sectionName, int slot) const;
     String effectSlotTitle(const String& sectionName, int slot) const;
     void swapEffectSlots(const String& sectionName, int firstSlot, int secondSlot);
@@ -1228,11 +1236,13 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     // Text for each effects chain's "Effects chain order" label.
     String effectChainSummaryText(const String& sectionName) const;
     void refreshEffectChainSummaries();
-    void addEffectToChain(const String& sectionName, int effect, Component& target);
-    void showAddEffectMenu(const String& sectionName, Component& target);
+    void addEffectToChain(const String& sectionName, int effect, int parent, int branch);
+    void showAddEffectMenu(const String& sectionName, Component& target, int parent = -1, int branch = 0);
+    void addEffectButton(const String& section, AccessibleSectionHeader& group, int& y, int x, int width,
+                         int& order, int parent = -1, int branch = 0);
     bool isEffectSlotParameter(const String& sectionName, const String& parameterId) const;
     void addEffectSlotGroups(const String& sectionName, Component& parent, int& y, int x, int width,
-                             int& focusOrder);
+                             int& focusOrder, int parentSlot = -1, int branch = -1);
     void readEffectChainOrder(const String& sectionName, int* order) const;
     void writeEffectChainOrder(const String& sectionName, const int* order);
     void scheduleEffectChainRebuild(const String& preferredSection, const String& focusedTitle = {},
@@ -1366,6 +1376,8 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     String lfoMsegStatusTextFor(int lfoIndex) const;
     AccessibleSectionHeader* modulationSlotHeader(int slot) const;
     String modulationSlotHeaderTitle(int slot) const;
+    String modulationDestinationTitle(const String& id) const;
+    String modulationUndoDescription(const String& sourceId, const String& destinationId, bool created) const;
     String modulationSlotTitle(int slot) const;
     String modulationControlTitle(const String& parameterId) const;
     bool focusShortcutTarget(const KeyPress& key);
@@ -1531,7 +1543,7 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
       ValueBridge* bridge = nullptr;
       vital::Value* control = nullptr;
     };
-    mutable std::array<std::array<EffectSlotTypeControl, vital::constants::kMaxEffectSlots>, vital::kNumBuses + 1>
+    mutable std::array<std::array<EffectSlotTypeControl, vital::constants::kEffectSlotCapacity>, vital::kNumBuses + 1>
         effect_slot_type_controls_ {};
     StringArray group_names_;
     StringArray section_names_;

@@ -31,11 +31,11 @@ class ValueBridge;
 class SynthPlugin : public SynthBase, public AudioProcessor, public ValueBridge::Listener {
   public:
     static constexpr int kSetProgramWaitMilliseconds = 500;
-    static constexpr int kNumFxAutomationChains = vital::kNumBuses + 1;
+    static constexpr int kNumFxAutomationChains = vital::kNumEffectBuses + 1;
     static constexpr int kFxAutomationSlotsPerChain = 20;
     // Oscillator slots expose their per-type parameters through assignable
     // automation proxies too; chain kNumFxAutomationChains + N is oscillator N.
-    static constexpr int kNumOscAutomationChains = vital::kNumOscillators;
+    static constexpr int kNumOscAutomationChains = vital::kEffectsOnly ? 0 : vital::kNumOscillators;
     static constexpr int kOscAutomationSlotsPerOscillator = 8;
     static constexpr int kNumAutomationChains = kNumFxAutomationChains + kNumOscAutomationChains;
     static int automationSlotsForChain(int chain) {
@@ -70,6 +70,10 @@ class SynthPlugin : public SynthBase, public AudioProcessor, public ValueBridge:
     void releaseResources() override;
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
     void processBlock(AudioSampleBuffer&, MidiBuffer&) override;
+#ifdef ATLAS_FX_PLUGIN
+    void processBlockBypassed(AudioSampleBuffer&, MidiBuffer&) override;
+    void reset() override;
+#endif
     // An audio source the editor plays through the output beside the synth
     // (a community preset's preview). It must outlive its time here; null
     // takes it out. Message thread: processBlock reads it only while it can
@@ -87,7 +91,7 @@ class SynthPlugin : public SynthBase, public AudioProcessor, public ValueBridge:
     bool hasEditor() const override;
 
     const String getName() const override;
-    bool supportsMPE() const override { return true; }
+    bool supportsMPE() const override { return !vital::kEffectsOnly; }
 
     const String getInputChannelName(int channel_index) const override;
     const String getOutputChannelName(int channel_index) const override;
@@ -131,6 +135,10 @@ class SynthPlugin : public SynthBase, public AudioProcessor, public ValueBridge:
     // Bus 0 is the main effects chain; buses 1..kNumBuses are the routed buses.
     void setFxBusEnabled(int bus, bool enabled);
     void clearFxBus(int bus);
+#ifdef ATLAS_FX_PLUGIN
+    void trackEffectControls(const vital::control_map& added) override { undo_history_.trackControls(added); }
+#endif
+    int effectSlotCount(int chain) const;
     json fxBusPreset(int bus);
     bool loadFxBusPreset(int bus, const json& preset, String& error);
 
@@ -179,6 +187,7 @@ class SynthPlugin : public SynthBase, public AudioProcessor, public ValueBridge:
     std::atomic<bool> audition_active_ { false };
     AudioBuffer<float> audition_buffer_ { 2, 1024 };
     void mixAudition(AudioSampleBuffer& buffer);
+    void processEffectBlock(AudioSampleBuffer&, MidiBuffer&, bool bypassed);
     void updateFxSampleRate();
     std::atomic<double> fx_sample_rate_ { 44100.0 };
     void updateHostLatency();

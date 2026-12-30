@@ -89,8 +89,12 @@ namespace vital {
       void setSeed(uint64_t seed) { stream_seed_ = seed; free_seed_ = seed; }
       bool runsFreely() const { return syncMode() == kFreeRunning; }
       void advanceFreeClock(int num_samples) {
-        for (FreeClock& clock : *free_clocks_)
-          clock.now += static_cast<uint64_t>(num_samples);
+        // Every stream advances by the same amount, even when disconnected.
+        if (kEffectsOnly)
+          free_clocks_->front().now += static_cast<uint64_t>(num_samples);
+        else
+          for (FreeClock& clock : *free_clocks_)
+            clock.now += static_cast<uint64_t>(num_samples);
       }
       uint64_t seed() const { return stream_seed_; }
       Output* independentOutput(int connection_index) {

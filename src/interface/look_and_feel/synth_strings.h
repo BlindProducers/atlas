@@ -794,7 +794,10 @@ namespace strings {
     "dynamic_tube",
     "overdrive",
     "multiband_dynamics",
-    "destroy"
+    "destroy",
+#ifdef ATLAS_FX_PLUGIN
+    "split_two", "split_three", "split_ms"
+#endif
   };
 
   const std::string kEffectSlotTypeNames[] = {
@@ -845,12 +848,15 @@ namespace strings {
     "Dynamic Tube",
     "Overdrive",
     "Multiband Dynamics",
-    "Destroy"
+    "Destroy",
+#ifdef ATLAS_FX_PLUGIN
+    "2 Band Splitter", "3 Band Splitter", "Mid/Side Splitter"
+#endif
   };
 
   // Both tables are indexed by effect; a missing entry would read out of bounds.
-  static_assert(sizeof(kEffectOrder) / sizeof(kEffectOrder[0]) == vital::constants::kNumEffects);
-  static_assert(sizeof(kEffectSlotTypeNames) / sizeof(kEffectSlotTypeNames[0]) == vital::constants::kNumEffects + 1);
+  static_assert(sizeof(kEffectOrder) / sizeof(kEffectOrder[0]) == vital::constants::kNumSlotEffects);
+  static_assert(sizeof(kEffectSlotTypeNames) / sizeof(kEffectSlotTypeNames[0]) == vital::constants::kNumSlotEffects + 1);
 
   const std::string kConvolutionPredelaySyncNames[] = {
     "Free",

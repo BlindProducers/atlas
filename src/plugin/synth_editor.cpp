@@ -90,6 +90,9 @@ namespace {
   constexpr const char* kPresetSection = "Presets";
   constexpr const char* kSignalRoutingSection = "Signal routing";
   constexpr const char* kEffectsChainSection = "Chain and routing";
+  constexpr const char* kMainChain = "Main chain";
+  constexpr const char* kParallelChain = "Parallel chain";
+  constexpr const char* kAudioFollower = "Audio follower";
   constexpr const char* kAllLibraries = "All libraries";
   constexpr const char* kFactoryLibrary = "Factory";
   constexpr const char* kUserLibrary = "User";
@@ -1886,6 +1889,11 @@ namespace {
   }
 
   String groupForSection(const String& section) {
+    if (vital::kEffectsOnly) {
+      if (section == kEffectsChainSection) return kMainChain;
+      if (section.startsWith("Bus 1 - ")) return kParallelChain;
+      if (section == kAudioFollower) return kAudioFollower;
+    }
     if (section == kPresetSection)
       return "Presets";
     if (section.startsWith("Oscillator"))
@@ -1933,6 +1941,11 @@ namespace {
   }
 
   int groupRank(const String& group) {
+    if (vital::kEffectsOnly) {
+      if (group == kMainChain) return 0;
+      if (group == kParallelChain) return 1;
+      if (group == kAudioFollower) return 2;
+    }
     static const std::array<const char*, 16> order = {{
       "Presets",
       "Oscillators",
@@ -2084,6 +2097,8 @@ namespace {
       return 900;
     };
 
+    if (effect_id.startsWith("split_"))
+      return rank({ "crossover", "low_crossover", "high_crossover", "limit_low", "limit_mid", "limit_high" });
     if (effect_id == "chorus")
       return rank({ "voices", "delay_1", "delay_2", "sync", "frequency", "tempo",
                     "mod_depth", "feedback", "cutoff", "spread", "dry_wet" });
@@ -2320,7 +2335,9 @@ namespace {
     if (filter_suffix == "model" || filter_suffix == "style" || filter_suffix == "multi_style")
       return true;
     // The Sync of an LFO or a random generator picks which rate rows it shows.
-    if (const String modulator = modulatorPrefix(id); modulator.isNotEmpty() && id == modulator + "sync")
+    if (const String modulator = modulatorPrefix(id); modulator.isNotEmpty() &&
+        (id == modulator + "sync" || (vital::kEffectsOnly &&
+          (id == modulator + "sync_type" || id == modulator + "simple_trigger"))))
       return true;
     for (const char* variant : { "dimension_expander_mode", "frequency_shifter_mode", "resonator_model", "analoguechorus_model",
                                  "analogueecho_medium", "analoguerotary_model", "analoguewah_model",
@@ -2462,8 +2479,15 @@ namespace {
   }
 
   int parameterRank(const String& id) {
+    if (vital::kEffectsOnly) {
+      if (id == "parallel_enabled" || id == "follower_tap" || id == "global_output") return 0;
+      if (id == "parallel_blend" || id == "follower_attack") return 1;
+      if (id == "follower_release") return 2;
+      if (id == "follower_gain") return 3;
+      if (id == "follower_threshold") return 4;
+    }
     String rank_id = id;
-    for (int bus = 1; id.startsWith("bus_") && bus <= vital::kNumBuses; ++bus) {
+    for (int bus = 1; id.startsWith("bus_") && bus <= vital::kNumEffectBuses; ++bus) {
       const String prefix = "bus_" + String(bus) + "_";
       if (rank_id.startsWith(prefix)) {
         rank_id = rank_id.fromFirstOccurrenceOf(prefix, false, false);
@@ -2485,7 +2509,7 @@ namespace {
     // including the legacy effect pages and modulation destination lists.
     if (rank_id.startsWith("env_")) {
       const String suffix = rank_id.substring(4).fromFirstOccurrenceOf("_", false, false);
-      return ordered(suffix, { "analog", "analog_age", "tempo_sync", "delay", "attack", "attack_power", "hold", "decay",
+      return ordered(suffix, { "trigger_source", "analog", "analog_age", "tempo_sync", "delay", "attack", "attack_power", "hold", "decay",
                                "decay_power", "sustain", "release", "release_power" });
     }
     for (const char* prefix : { "filter_1_", "filter_2_" }) {
@@ -2504,7 +2528,7 @@ namespace {
     // every call for each of the editor's thousands of parameters.
     static const std::vector<std::pair<String, String>> kEffectPrefixes = [] {
       std::vector<std::pair<String, String>> prefixes;
-      for (int effect = 0; effect < vital::constants::kNumEffects; ++effect) {
+      for (int effect = 0; effect < vital::constants::kNumSlotEffects; ++effect) {
         const String effect_id(strings::kEffectOrder[effect]);
         prefixes.emplace_back(effect_id, effect_id + "_");
       }
@@ -2884,7 +2908,7 @@ namespace {
 
       const String suffix = id.fromFirstOccurrenceOf(prefix, false, false);
       // As in an LFO, the rate rows Sync picks follow it directly, before 10x Rate.
-      static const std::array<const char*, 9> random_order = {{
+      static const std::array<const char*, 10> random_order = {{
         "style",
         "sync",
         "frequency",
@@ -2893,6 +2917,7 @@ namespace {
         "keytrack_tune",
         "rate_x10",
         "sync_type",
+        "trigger_source",
         "stereo",
       }};
       for (int i = 0; i < static_cast<int>(random_order.size()); ++i) {
@@ -2911,11 +2936,12 @@ namespace {
       // The Simple view reads Shape, Morph, Sync, the rate and Trigger Mode
       // in that order; the custom view skips those three and reads the rest.
       // The rate rows Sync picks follow it directly, before 10x Rate.
-      static const std::array<const char*, 19> lfo_order = {{
+      static const std::array<const char*, 20> lfo_order = {{
         "simple_shape",
         "morph",
         "phase",
         "sync_type",
+        "trigger_source",
         "sync",
         "frequency",
         "tempo",
@@ -3005,7 +3031,7 @@ namespace {
 
   String effectName(int effect) {
     // kEffectSlotTypeNames is "Off" followed by proper display names.
-    if (isPositiveAndBelow(effect, vital::constants::kNumEffects))
+    if (isPositiveAndBelow(effect, vital::constants::kNumSlotEffects))
       return strings::kEffectSlotTypeNames[effect + 1];
     return {};
   }
@@ -3025,7 +3051,13 @@ namespace {
     return order;
   }
 
-  // Effects grouped for the Add effect and Replace menus. Utility stays at the top level.
+  String splitterBranchName(int effect, int branch) {
+    if (effect == vital::constants::kMidSideSplitter) return branch == 0 ? "Mid" : "Side";
+    if (branch == 0) return "Low band";
+    return branch == 1 && effect == vital::constants::kThreeBandSplitter ? "Mid band" : "High band";
+  }
+
+  // Effects grouped for the Add effect and Replace menus.
   struct EffectCategory {
     const char* name;
     std::vector<int> effects;
@@ -3045,6 +3077,8 @@ namespace {
         { "Filter and EQ", { kFilterFx, kEq, kMidSideEq, kDefuse } },
         { "Spectral", { kSpectralGate, kSpectralCompressor, kSpectralLock, kSpectralBalance } },
       };
+      if (vital::kEffectsOnly)
+        result.push_back({ "Utilities", { kUtility, kTwoBandSplitter, kThreeBandSplitter, kMidSideSplitter } });
       for (auto& category : result) {
         std::sort(category.effects.begin(), category.effects.end(), [](int a, int b) {
           return effectName(a).compareIgnoreCase(effectName(b)) < 0;
@@ -3071,8 +3105,9 @@ namespace {
   // Adds every effect to `menu`, grouped by category, with item id effect + 1
   // (or an action when `action` is given). `disabled` is shown greyed out.
   void addGroupedEffectItems(PopupMenu& menu, int disabled,
-                             const std::function<void(int)>& action = nullptr) {
+                             const std::function<void(int)>& action = nullptr, bool allowSplitters = true) {
     auto add = [&](PopupMenu& target, int effect) {
+      if (!allowSplitters && vital::constants::splitterBranches(effect)) return;
       if (action)
         target.addItem(effectName(effect), effect != disabled, false, [action, effect] { action(effect); });
       else
@@ -3153,7 +3188,7 @@ namespace {
   String busEffectSectionForParameter(const String& id) {
     if (!id.startsWith("bus_"))
       return {};
-    for (int bus = 1; bus <= vital::kNumBuses; ++bus) {
+    for (int bus = 1; bus <= vital::kNumEffectBuses; ++bus) {
       const String prefix = "bus_" + String(bus) + "_";
       if (!id.startsWith(prefix))
         continue;
@@ -3168,7 +3203,7 @@ namespace {
   bool isEffectChainSection(const String& section) {
     if (section == kEffectsChainSection)
       return true;
-    for (int bus = 1; bus <= vital::kNumBuses; ++bus) {
+    for (int bus = 1; bus <= vital::kNumEffectBuses; ++bus) {
       if (section == "Bus " + String(bus) + " - Chain and routing")
         return true;
     }
@@ -3176,7 +3211,7 @@ namespace {
   }
 
   String effectChainPrefixForSection(const String& section) {
-    for (int bus = 1; bus <= vital::kNumBuses; ++bus) {
+    for (int bus = 1; bus <= vital::kNumEffectBuses; ++bus) {
       const String prefix = "Bus " + String(bus) + " - ";
       if (section.startsWith(prefix))
         return "bus_" + String(bus) + "_";
@@ -3191,6 +3226,7 @@ namespace {
 
   String fxBusNameForSection(const String& section) {
     const int bus = fxBusForSection(section);
+    if (vital::kEffectsOnly) return bus == 0 ? kMainChain : kParallelChain;
     return bus == 0 ? "Main effects bus" : "Bus " + String(bus);
   }
 
@@ -3201,9 +3237,10 @@ namespace {
   }
 
   String accessibleSectionTitle(const String& section) {
+    if (vital::kEffectsOnly && isEffectChainSection(section)) return fxBusNameForSection(section);
     if (!section.startsWith("Bus "))
       return section;
-    for (int bus = 1; bus <= vital::kNumBuses; ++bus) {
+    for (int bus = 1; bus <= vital::kNumEffectBuses; ++bus) {
       const String prefix = "Bus " + String(bus) + " - ";
       if (section.startsWith(prefix))
         return section.fromFirstOccurrenceOf(prefix, false, false);
@@ -3212,7 +3249,7 @@ namespace {
   }
 
   String accessibleParameterTitle(const String& section, String name) {
-    for (int bus = 1; bus <= vital::kNumBuses; ++bus) {
+    for (int bus = 1; bus <= vital::kNumEffectBuses; ++bus) {
       const String section_prefix = "Bus " + String(bus) + " - ";
       const String name_prefix = "Bus " + String(bus) + " ";
       if (section.startsWith(section_prefix) && name.startsWith(name_prefix))
@@ -3255,6 +3292,10 @@ namespace {
   }
 
   String sectionForParameter(const String& id) {
+    if (vital::kEffectsOnly) {
+      if (id.startsWith("parallel_")) return "Bus 1 - Chain and routing";
+      if (id.startsWith("follower_")) return kAudioFollower;
+    }
     const String bus_section = busEffectSectionForParameter(id);
     if (bus_section.isNotEmpty())
       return bus_section;
@@ -3426,6 +3467,7 @@ namespace {
   }
 
   String modulationSourceLabelForId(const String& id) {
+    if (id == "audio_follower") return kAudioFollower;
     if (const int slot = sourceSlotForId(id); slot >= 0 && id.endsWith("_playhead"))
       return "Oscillator " + String(slot + 1) + " playhead";
     if (const int slot = vital::source_types::slotForOutputSource(id.toStdString()); slot >= 0)
@@ -3445,12 +3487,6 @@ namespace {
     if (id == "note") return "Note";
     if (id == "stereo") return "Stereo voice split";
     return readableId(id);
-  }
-
-  // How undo names a route the user made, or the amount they gave one.
-  String modulationUndoDescription(const String& sourceId, const String& destinationId, bool created) {
-    return String(created ? "add modulation from " : "modulation amount from ") + modulationSourceLabelForId(sourceId) +
-           " to " + modulationDestinationLabelForId(destinationId);
   }
 
   // The arpeggiator runs outside the voices and reads its modulation as one
@@ -5418,6 +5454,8 @@ namespace {
           return withVisibleComponent(*std::next(found));
         if (direction < 0 && found != components.begin())
           return withVisibleComponent(*std::prev(found));
+        if (vital::kEffectsOnly && keyboard_traversal_)
+          return withVisibleComponent(direction > 0 ? components.front() : components.back());
         return nullptr;
       }
 
@@ -5896,6 +5934,15 @@ namespace {
     const bool particles_control = continuous && (parameter_id.startsWith("particles_") ||
                                                   parameter_id.contains("_particles_"));
     const bool frequency_shifter_mode_2_control = continuous && parameter_id.contains("frequency_shifter_bode_");
+    const bool crossover = vital::kEffectsOnly && parameter_id.contains("_split_") && parameter_id.endsWith("_crossover");
+    if (continuous && (parameter_id.startsWith("follower_") || crossover)) {
+      const auto& details = bridge->getDetails();
+      const double minimum = details.min, span = details.max - minimum;
+      const double step = parameter_id == "follower_release" || crossover ? 10.0 : 1.0;
+      slider.toAdjustmentValue = [minimum, span](double v) { return minimum + v * span; };
+      slider.fromAdjustmentValue = [minimum, span](double v) { return (v - minimum) / span; };
+      slider.adjustmentStep = [step] { return step; };
+    }
     if (parameter_id == "release_velocity_glide_time") {
       slider.toAdjustmentValue = [](double value) { return value * 10.0; };
       slider.fromAdjustmentValue = [](double seconds) { return seconds / 10.0; };
@@ -6686,7 +6733,7 @@ class AccessibleParameterRow : public Component {
       const bool analogue_compressor_mode = parameter_id.endsWith("analoguecompressor_mode");
       // So do Particles' Mode and Quality, whose names are long.
       const bool particles_menu = parameter_id.endsWith("particles_mode") || parameter_id.endsWith("particles_quality");
-      use_combo_control_ = row_switching_choice || speech_voice_control || analogue_compressor_mode || particles_menu ||
+      use_combo_control_ = parameter_id == "follower_tap" || parameter_id.endsWith("_trigger_source") || row_switching_choice || speech_voice_control || analogue_compressor_mode || particles_menu ||
                            (spectral_lock_control && (parameter_id.endsWith("_root") || parameter_id.endsWith("_scale")));
       const bool tape_control = parameter_id.startsWith("tape_") || parameter_id.contains("_tape_");
       const bool suppressor_control = parameter_id.startsWith("suppressor_") || parameter_id.contains("_suppressor_");
@@ -6814,6 +6861,8 @@ class AccessibleParameterRow : public Component {
         slider_.onContextMenuCommand = [this] { showContextMenu(slider_); };
         addAndMakeVisible(slider_);
       }
+      if (vital::kEffectsOnly)
+        focusableControl()->setDescription({});
       refresh();
       // The text box was formatted before textFromValueFunction existed; a value
       // already at the slider's initial position would otherwise keep "0.0000000".
@@ -6840,7 +6889,7 @@ class AccessibleParameterRow : public Component {
     }
 
     void setMidiLearnCallback(std::function<void(const String&, Component&, bool)> callback) {
-      midi_learn_callback_ = std::move(callback);
+      if (!vital::kEffectsOnly) midi_learn_callback_ = std::move(callback);
       updateAccessibleCommand();
     }
 
@@ -7483,7 +7532,7 @@ class AccessibleSectionHeader : public Component, public AccessibleContextMenuTa
 
       title_ = title;
       setTitle(title_);
-      setDescription(top_level_ ? "Control group " + title_ : "Control section " + title_);
+      if (!vital::kEffectsOnly) setDescription(top_level_ ? "Control group " + title_ : "Control section " + title_);
       if (auto* handler = getAccessibilityHandler())
         handler->notifyAccessibilityEvent(AccessibilityEvent::titleChanged);
       repaint();
@@ -7499,8 +7548,8 @@ class AccessibleSectionHeader : public Component, public AccessibleContextMenuTa
       top_level_ = topLevel;
       section_key_ = sectionKey;
       setTitle(title_);
-      setDescription(top_level_ ? "Control group " + title_ : "Control section " + title_);
-      setHelpText(top_level_ ? "Group heading" : "Section heading");
+      if (!vital::kEffectsOnly) setDescription(top_level_ ? "Control group " + title_ : "Control section " + title_);
+      if (!vital::kEffectsOnly) setHelpText(top_level_ ? "Group heading" : "Section heading");
       setAccessible(true);
       setWantsKeyboardFocus(true);
       setFocusContainerType(Component::FocusContainerType::focusContainer);
@@ -7595,13 +7644,14 @@ SynthEditor::SynthEditor(SynthPlugin& synth) :
   if (last_preset_category_.isEmpty()) last_preset_category_ = kAllCategories;
   if (last_preset_tag_.isEmpty()) last_preset_tag_ = kAllTags;
   // Its name alone: a screen reader reads a description after it, every time.
-  setTitle("Atlas");
+  setTitle(synth_.getName());
+  if (vital::kEffectsOnly) setOpaque(true);
   setWantsKeyboardFocus(true);
   setFocusContainerType(Component::FocusContainerType::keyboardFocusContainer);
 
-  title_.setText("Atlas", dontSendNotification);
+  title_.setText(synth_.getName(), dontSendNotification);
   title_.setFont(FontOptions(24.0f, Font::bold));
-  title_.setTitle("Atlas");
+  title_.setTitle(synth_.getName());
   title_.setColour(Label::textColourId, Colours::white);
   addAndMakeVisible(title_);
 
@@ -7610,8 +7660,9 @@ SynthEditor::SynthEditor(SynthPlugin& synth) :
   addAndMakeVisible(*toolbar_);
 
   settings_button_.setTitle("Settings");
-  settings_button_.setHelpText("Opens Settings: plugin info, tuning, MIDI learn mappings, "
-                               "accessibility, the community browser and the keyboard help");
+  if (!vital::kEffectsOnly)
+    settings_button_.setHelpText("Opens Settings: plugin info, tuning, MIDI learn mappings, "
+                                 "accessibility, the community browser and the keyboard help");
   settings_button_.setWantsKeyboardFocus(true);
   settings_button_.onClick = [this] { showSettings(); };
 
@@ -7641,6 +7692,7 @@ SynthEditor::SynthEditor(SynthPlugin& synth) :
 
   for (Component* control : { static_cast<Component*>(&settings_button_), static_cast<Component*>(&undo_button_),
                               static_cast<Component*>(&redo_button_), static_cast<Component*>(&preset_browser_toggle_) }) {
+    if (vital::kEffectsOnly && control == &preset_browser_toggle_) continue;
     toolbar_->addAndMakeVisible(control);
     toolbar_->addAccessibleChild(control);
   }
@@ -8320,7 +8372,7 @@ void SynthEditor::buildSections() {
   parameters_by_id_.clear();
   effect_slot_type_controls_ = {};
 
-  sections_[kPresetSection];
+  if (!vital::kEffectsOnly) sections_[kPresetSection];
   for (auto* parameter : synth_.getParameters()) {
     if (auto* bridge = dynamic_cast<ValueBridge*>(parameter)) {
       parameters_by_id_[bridge->getParameterId()] = bridge;
@@ -8359,7 +8411,7 @@ void SynthEditor::buildSections() {
   // Chain-order controls are part of the internal FX model too. They are no
   // longer enumerated to the host, but the accessible editor still needs the
   // same bridges for ordering and compatibility with old presets.
-  for (int chain = 0; chain <= vital::kNumBuses; ++chain) {
+  for (int chain = 0; chain <= vital::kNumEffectBuses; ++chain) {
     const String prefix = chain == 0 ? String() : "bus_" + String(chain) + "_";
     const String section = chain == 0 ? String(kEffectsChainSection)
                                       : "Bus " + String(chain) + " - " + kEffectsChainSection;
@@ -8371,7 +8423,8 @@ void SynthEditor::buildSections() {
 
 
   auto addDynamicFxSection = [this, &addInternalFxBridge](const String& section) {
-    for (int slot = 0; slot < vital::constants::kMaxEffectSlots; ++slot) {
+    const int count = synth_.effectSlotCount(fxBusForSection(section));
+    for (int slot = 0; slot < count; ++slot) {
       const int type = effectSlotType(section, slot);
       if (type <= 0)
         continue;
@@ -8388,7 +8441,7 @@ void SynthEditor::buildSections() {
   };
 
   addDynamicFxSection(kEffectsChainSection);
-  for (int bus = 1; bus <= vital::kNumBuses; ++bus)
+  for (int bus = 1; bus <= vital::kNumEffectBuses; ++bus)
     addDynamicFxSection("Bus " + String(bus) + " - " + kEffectsChainSection);
 
 
@@ -8423,8 +8476,11 @@ void SynthEditor::buildSections() {
     names.push_back(section.first);
   auto dynamic_section_rank = [this](const String& section) {
     const String effect_id = effectIdForSection(section);
-    if (effect_id.isEmpty())
+    if (effect_id.isEmpty()) {
+      if (vital::kEffectsOnly)
+        return 1000 * groupRank(groupForSection(section)) + sectionRank(section);
       return sectionRank(section);
+    }
 
     int effect_index = -1;
     for (int i = 0; i < vital::constants::kNumEffects; ++i) {
@@ -9194,6 +9250,8 @@ bool SynthEditor::shouldShowParameterInSection(const String& sectionName, AudioP
   // rate and everything else.
   if (const String modulator = modulatorPrefix(parameter_id); modulator.isNotEmpty()) {
     const String suffix = parameter_id.substring(modulator.length());
+    if (vital::kEffectsOnly && suffix == "trigger_source")
+      return modulatorUsesTrigger(modulator);
     if (isRateRow(suffix))
       return syncUsesRateRow(suffix, syncOption(modulator));
     if (const int lfo = lfoIndexForParameterId(parameter_id); lfo >= 0) {
@@ -9378,13 +9436,23 @@ int SynthEditor::syncOption(const String& modulatorPrefix) const {
                 roundToInt(engineValueFor(parameterBridge(modulatorPrefix + "sync"))));
 }
 
+bool SynthEditor::modulatorUsesTrigger(const String& prefix) const {
+  if (!vital::kEffectsOnly) return false;
+  const int lfo = lfoIndexForParameterId(prefix);
+  if (lfo >= 0 && isLfoSimpleView(lfo))
+    return roundToInt(engineValueFor(parameterBridge(prefix + "simple_trigger"))) == vital::SynthLfo::kSimpleTrigger;
+  const int mode = roundToInt(engineValueFor(parameterBridge(prefix + "sync_type")));
+  if (lfo < 0) return mode == vital::RandomLfo::kNoteTrigger;
+  return mode != vital::SynthLfo::kSync && mode != vital::SynthLfo::kFreeRunning;
+}
+
 int SynthEditor::modulatorRowLayout(const String& modulatorPrefix) const {
   const int sync = syncOption(modulatorPrefix);
   // Hertz shows the row of Seconds with another readout, so it is a layout too.
   const int rate_rows = sync == vital::SynthLfo::kTime ? 0 : sync == vital::SynthLfo::kKeytrack ? 2 :
                         sync == vital::SynthLfo::kHertz ? 3 : 1;
   const int lfo = lfoIndexForParameterId(modulatorPrefix);
-  return rate_rows + (lfo >= 0 && isLfoSimpleView(lfo) ? 4 : 0);
+  return rate_rows + (lfo >= 0 && isLfoSimpleView(lfo) ? 4 : 0) + (modulatorUsesTrigger(modulatorPrefix) ? 8 : 0);
 }
 
 bool SynthEditor::lfoFrequencyInHertz(const String& parameterId) const {
@@ -10563,11 +10631,14 @@ void SynthEditor::clearSectionComponents() {
 }
 
 void SynthEditor::showAllSections(bool announce) {
+#ifdef ATLAS_FX_PLUGIN
+  fx_control_values_.clear();
+#endif
   clearSectionComponents();
   // Rebuild only when a switch changes after these rows were created.
   last_portamento_row_flags_ = portamentoRowFlags();
 
-  showPresetControls();
+  if (!vital::kEffectsOnly) showPresetControls();
   active_oscillator_ = -1;
   active_modulation_remap_connection_ = -1;
   refreshVisibleModulationLabels();
@@ -10898,10 +10969,12 @@ void SynthEditor::showAllSections(bool announce) {
             auto tab = std::make_unique<LfoViewTabButton>(name);
             auto* tab_ptr = tab.get();
             tab_ptr->setTitle(name);
-            tab_ptr->setDescription(view == vital::SynthLfo::kSimpleView
-                ? "Show " + section_name + "'s shape, Morph, rate and Trigger Mode"
-                : "Show " + section_name + "'s shape editor and every setting");
-            tab_ptr->setHelpText("Press Enter to show this view; Left and Right move to the other view");
+            if (!vital::kEffectsOnly) {
+              tab_ptr->setDescription(view == vital::SynthLfo::kSimpleView
+                  ? "Show " + section_name + "'s shape, Morph, rate and Trigger Mode"
+                  : "Show " + section_name + "'s shape editor and every setting");
+              tab_ptr->setHelpText("Press Enter to show this view; Left and Right move to the other view");
+            }
             tab_ptr->setWantsKeyboardFocus(true);
             tab_ptr->setToggleable(true);
             tab_ptr->setClickingTogglesState(false);
@@ -11053,7 +11126,7 @@ void SynthEditor::showAllSections(bool announce) {
           destinations_y = arp_destinations->headerHeight() + 8;
         }
 
-        if (parameter_id == "volume")
+        if (parameter_id == "volume" || (vital::kEffectsOnly && parameter_id == "bypass"))
           addCpuMeter(*section_ptr, row_x, section_y, row_width, focus_order);
 
         auto row = createConfiguredSectionRow(*parameter, section_name);
@@ -11100,25 +11173,8 @@ void SynthEditor::showAllSections(bool announce) {
         addFxBusControlsGroup(section_name, *section_ptr, section_y, flatten_section ? 16 : 10,
                               jmax(620, width - (flatten_section ? 32 : 34)), focus_order);
 
-        auto add_effect = std::make_unique<AccessibleTextButton>("Add effect");
-        auto* add_effect_ptr = add_effect.get();
-        add_effect_ptr->setTitle("Add effect");
-        add_effect_ptr->setDescription("Open the list of effect modules to add to this chain");
-        add_effect_ptr->setHelpText("Press Enter to choose an effect module to add");
-        add_effect_ptr->getProperties().set("SectionName", section_name);
-        add_effect_ptr->setWantsKeyboardFocus(true);
-        add_effect_ptr->setExplicitFocusOrder(focus_order++);
-        add_effect_ptr->onClick = [this, section_name, add_effect_ptr] {
-          showAddEffectMenu(section_name, *add_effect_ptr);
-        };
-        add_effect_ptr->setBounds(flatten_section ? 16 : 10, section_y,
-                                  jmax(620, width - (flatten_section ? 32 : 34)), 38);
-        section_ptr->addAndMakeVisible(add_effect_ptr);
-        section_ptr->addAccessibleChild(add_effect_ptr);
-        row_focus_order_.push_back(add_effect_ptr);
-        section_y += 44;
-        section_headers_.push_back(std::move(add_effect));
-
+        addEffectButton(section_name, *section_ptr, section_y, flatten_section ? 16 : 10,
+                        jmax(620, width - (flatten_section ? 32 : 34)), focus_order);
         addEffectSlotGroups(section_name, *section_ptr, section_y, flatten_section ? 16 : 10,
                             jmax(620, width - (flatten_section ? 32 : 34)), focus_order);
       }
@@ -11268,7 +11324,7 @@ namespace {
 class AtlasSettingsContent : public Component, private FocusChangeListener, private Timer {
   public:
     explicit AtlasSettingsContent(SynthEditor& editor) : editor_(&editor) {
-      setTitle("Atlas settings");
+      setTitle(editor.synth_.getName() + " settings");
       viewport_.setViewedComponent(&inner_, false);
       viewport_.setScrollBarsShown(true, false);
       addAndMakeVisible(viewport_);
@@ -11278,7 +11334,7 @@ class AtlasSettingsContent : public Component, private FocusChangeListener, priv
       String format = AudioProcessor::getWrapperTypeDescription(editor.synth_.wrapperType);
       if (format == "AudioUnit")
         format = "Audio Unit";
-      version_.setText("Atlas " + SynthEditor::versionText() +
+      version_.setText(editor.synth_.getName() + " " + SynthEditor::versionText() +
                            (format != "Undefined" ? ", " + format + " plug-in" : String()),
                        dontSendNotification);
       version_.setTitle("Version");
@@ -11355,8 +11411,10 @@ class AtlasSettingsContent : public Component, private FocusChangeListener, priv
         { "Navigation announcements",                 &AccessibilitySpeechSettings::navigation       },
         { "Preset announcements",                     &AccessibilitySpeechSettings::presets          },
         { "LFO, Trance gate and slice editor announcements", &AccessibilitySpeechSettings::lfo_editor },
+#ifndef ATLAS_FX_PLUGIN
         { "Wavetable editor announcements",           &AccessibilitySpeechSettings::wavetable_editor },
         { "Sample and granular announcements",        &AccessibilitySpeechSettings::sample_browser   },
+#endif
         { "Modulation announcements",                 &AccessibilitySpeechSettings::modulation       },
         { "Parameter value announcements",            &AccessibilitySpeechSettings::parameters       },
         { "Other announcements",                      &AccessibilitySpeechSettings::other            },
@@ -11450,12 +11508,19 @@ class AtlasSettingsContent : public Component, private FocusChangeListener, priv
       help_text_.onEscapeKey = [this] { closeWindow(); };
       keyboard_help_.addAndMakeVisible(help_text_);
 
-      updateTuning();
-      updateDefaultPatch();
-      updateLibraryLocation();
-      updateMappings();
-      updateCommunityControls();
-      refreshAccount();
+      if (vital::kEffectsOnly) {
+        for (auto* group : { &tuning_, &default_patch_, &library_, &midi_, &community_, &keyboard_help_ })
+          group->setVisible(false);
+        layout();
+      }
+      else {
+        updateTuning();
+        updateDefaultPatch();
+        updateLibraryLocation();
+        updateMappings();
+        updateCommunityControls();
+        refreshAccount();
+      }
       Desktop::getInstance().addFocusChangeListener(this);
     }
 
@@ -11908,6 +11973,7 @@ class AtlasSettingsContent : public Component, private FocusChangeListener, priv
       const int inner = kWidth - 2 * kMargin - 20;
       int y = kMargin;
       auto placeGroup = [&](TitledGroup& group, const std::vector<Component*>& rows) {
+        if (!group.isVisible()) return;
         int row_y = TitledGroup::kHeadingHeight;
         for (auto* row : rows) {
           if (row == nullptr || !row->isVisible())
@@ -12144,7 +12210,7 @@ void SynthEditor::showSettings() {
   auto* content = new AtlasSettingsContent(*this);
   Component::SafePointer<Component> first(&content->firstControl());
   DialogWindow::LaunchOptions options;
-  options.dialogTitle = "Atlas Settings";
+  options.dialogTitle = synth_.getName() + " Settings";
   options.content.setOwned(content);
   options.componentToCentreAround = this;
   options.useNativeTitleBar = true;
@@ -12255,7 +12321,7 @@ void SynthEditor::pollLibraryMove() {
 
 void SynthEditor::followLibraryPaths() {
   synth_.setActiveFile(atlas::library::currentPath(synth_.getActiveFile()));
-  synth_.getMultiSampleManager()->followLibraryLocation();
+  if (auto* manager = synth_.getMultiSampleManager()) manager->followLibraryLocation();
   if (File::isAbsolutePath(last_preset_path_))
     last_preset_path_ = atlas::library::currentPath(File(last_preset_path_)).getFullPathName();
 }
@@ -12727,7 +12793,7 @@ void SynthEditor::rebuildFocusOrder() {
   focus_order_.push_back(toolbar_.get());
   for (Component* control : { static_cast<Component*>(&settings_button_), static_cast<Component*>(&undo_button_),
                               static_cast<Component*>(&redo_button_), static_cast<Component*>(&preset_browser_toggle_) })
-    focus_order_.push_back(control);
+    if (!vital::kEffectsOnly || control != &preset_browser_toggle_) focus_order_.push_back(control);
   accessibility_focus_order_.push_back(toolbar_.get());
   if (modulation_amount_prompt_visible_ || parameter_value_prompt_visible_) {
     if (!confirmation_prompt_visible_) {
@@ -12798,11 +12864,21 @@ void SynthEditor::rebuildFocusOrder() {
     focus_order_.push_back(component);
   for (auto* component : top_level_accessibility_order_)
     accessibility_focus_order_.push_back(component);
+  if (vital::kEffectsOnly) {
+    for (auto* control : focus_order_) {
+      if (control->getHelpText().isNotEmpty()) control->setHelpText({});
+      if (dynamic_cast<Button*>(control) && control->getDescription().isNotEmpty())
+        control->setDescription({});
+    }
+  }
 }
 
 #if JUCE_MAC
 std::unique_ptr<AccessibilityHandler> SynthEditor::createAccessibilityHandler() {
-  if (synth_.wrapperType == AudioProcessor::wrapperType_VST3 && getParentComponent() != nullptr)
+  const auto wrapper = synth_.wrapperType;
+  const bool wrapped = wrapper == AudioProcessor::wrapperType_VST3 ||
+                       (vital::kEffectsOnly && wrapper == AudioProcessor::wrapperType_AudioUnit);
+  if (wrapped && getParentComponent() != nullptr && !isFocusContainer())
     return createIgnoredAccessibilityHandler(*this);
   return AudioProcessorEditor::createAccessibilityHandler();
 }
@@ -12872,7 +12948,7 @@ void SynthEditor::removeModulationFromParameter(const String& sourceId, const St
     return;
 
   const String source_label = modulationSourceLabelForId(sourceId);
-  const String destination_label = modulationDestinationLabelForId(destinationId);
+  const String destination_label = modulationDestinationTitle(destinationId);
   String restore_parameter;
   for (const auto& row : rows_) {
     if (row != nullptr && row->focusableControl() == &target) {
@@ -12939,6 +13015,28 @@ AccessibleSectionHeader* SynthEditor::modulationSlotHeader(int slot) const {
   return nullptr;
 }
 
+String SynthEditor::modulationUndoDescription(const String& sourceId, const String& destinationId, bool created) const {
+  return String(created ? "add modulation from " : "modulation amount from ") + modulationSourceLabelForId(sourceId) +
+         " to " + modulationDestinationTitle(destinationId);
+}
+
+String SynthEditor::modulationDestinationTitle(const String& id) const {
+  if (vital::kEffectsOnly && (id.startsWith("fx_slot_") || id.startsWith("bus_1_fx_slot_"))) {
+    const int slot = id.fromFirstOccurrenceOf("fx_slot_", false, false).getIntValue() - 1;
+    const int chain = id.startsWith("bus_1_") ? 1 : 0;
+    if (slot >= vital::constants::kMaxEffectSlots && slot < synth_.effectSlotCount(chain) &&
+        vital::Parameters::isParameter(id.toStdString())) {
+      const auto section = effectChainSectionNames()[chain];
+      const auto& details = vital::Parameters::getDetails(id.toStdString());
+      String label(details.local_description);
+      const String prefix = effectName(effectSlotType(section, slot) - 1) + " ";
+      if (label.startsWith(prefix)) label = label.substring(prefix.length());
+      return fxBusNameForSection(section) + " " + effectSlotTitle(section, slot) + " " + label;
+    }
+  }
+  return modulationDestinationLabelForId(id);
+}
+
 String SynthEditor::modulationSlotTitle(int slot) const {
   // One slot is one route. Announce it on its own: source, destination, amount,
   // and where it sits among the source's routes, so no counting is needed.
@@ -12951,7 +13049,7 @@ String SynthEditor::modulationSlotTitle(int slot) const {
                                                         : modulationSourceLabelForId(String(connection->source_name));
   if (connection->destination_name.empty())
     return title + ", " + source + ", no destination";
-  const String destination = modulationDestinationLabelForId(String(connection->destination_name));
+  const String destination = modulationDestinationTitle(String(connection->destination_name));
   if (connection->source_name.empty())
     return title + ", no source, to " + destination;
 
@@ -17555,9 +17653,14 @@ bool SynthEditor::handleLfoMsegShortcut(const KeyPress& key) {
   const int code = key.getKeyCode();
   const bool shift_only = shift && !command && !key.getModifiers().isCtrlDown() && !key.getModifiers().isAltDown();
 
-  // Command Up and Down bend the segment; I and K choose a named curve.
-  if (isCommandChord(key.getModifiers()) && (code == KeyPress::upKey || code == KeyPress::downKey)) {
-    adjustLfoPointCurve((code == KeyPress::upKey ? 1 : -1) * (shift ? 1 : 5));
+  if (vital::kEffectsOnly && (command || key.getModifiers().isCtrlDown() || key.getModifiers().isAltDown()))
+    return false;
+  const float value_step = vital::kEffectsOnly ? (shift ? 0.01f : 0.05f) : (shift ? 0.05f : 0.01f);
+  // Atlas FX leaves modified arrows to the host.
+  const bool bend = vital::kEffectsOnly ? (code == KeyPress::pageUpKey || code == KeyPress::pageDownKey)
+                                      : isCommandChord(key.getModifiers()) && (code == KeyPress::upKey || code == KeyPress::downKey);
+  if (bend) {
+    adjustLfoPointCurve((code == KeyPress::upKey || code == KeyPress::pageUpKey ? 1 : -1) * (shift ? 1 : 5));
     return true;
   }
   if (shift_only && (code == KeyPress::leftKey || code == KeyPress::rightKey)) {
@@ -17570,7 +17673,7 @@ bool SynthEditor::handleLfoMsegShortcut(const KeyPress& key) {
   }
   if ((key == KeyPress::upKey || key == KeyPress::downKey) ||
       (shift_only && (code == KeyPress::upKey || code == KeyPress::downKey))) {
-    moveLfoPointValue(code == KeyPress::upKey ? (shift ? 0.05f : 0.01f) : (shift ? -0.05f : -0.01f));
+    moveLfoPointValue(code == KeyPress::upKey ? value_step : -value_step);
     return true;
   }
   if (key.getKeyCode() == KeyPress::backspaceKey) {
@@ -17611,11 +17714,11 @@ bool SynthEditor::handleLfoMsegShortcut(const KeyPress& key) {
     return true;
   }
   if (character == '[' || character == '{') {
-    moveLfoPointValue(shift ? -0.05f : -0.01f);
+    moveLfoPointValue(-value_step);
     return true;
   }
   if (character == ']' || character == '}') {
-    moveLfoPointValue(shift ? 0.05f : 0.01f);
+    moveLfoPointValue(value_step);
     return true;
   }
   if (character == 'i' || character == 'k') {
@@ -18700,7 +18803,7 @@ int SynthEditor::effectSlotType(const String& sectionName, int slot) const {
 }
 
 int SynthEditor::effectSlotTypeInChain(int chain, int slot) const {
-  if (!isPositiveAndBelow(slot, vital::constants::kMaxEffectSlots) || !isPositiveAndNotGreaterThan(chain, vital::kNumBuses))
+  if (!isPositiveAndBelow(slot, vital::constants::kEffectSlotCapacity) || !isPositiveAndNotGreaterThan(chain, vital::kNumEffectBuses))
     return 0;
 
   auto& cached = effect_slot_type_controls_[static_cast<size_t>(chain)][static_cast<size_t>(slot)];
@@ -18717,22 +18820,39 @@ int SynthEditor::effectSlotTypeInChain(int chain, int slot) const {
   }
   const float value = cached.bridge != nullptr ? cached.bridge->convertToEngineValue(cached.bridge->getValue())
                                                : cached.control->value();
-  return jlimit(0, static_cast<int>(vital::constants::kNumEffects), static_cast<int>(std::round(value)));
+  return jlimit(0, vital::constants::kNumSlotEffects, static_cast<int>(std::round(value)));
 }
 
-int SynthEditor::firstEmptyEffectSlot(const String& sectionName) const {
-  for (int slot = 0; slot < vital::constants::kMaxEffectSlots; ++slot) {
+int SynthEditor::firstEmptyEffectSlot(const String& sectionName, bool child) const {
+  const int first = child ? vital::constants::kMaxEffectSlots : 0;
+  const int end = child ? vital::constants::kEffectSlotCapacity : vital::constants::kMaxEffectSlots;
+  for (int slot = first; slot < end; ++slot) {
     if (effectSlotType(sectionName, slot) == 0)
       return slot;
   }
   return -1;
 }
 
-std::vector<int> SynthEditor::activeEffectSlots(const String& sectionName) const {
+int SynthEditor::splitterParent(const String& sectionName, int slot) const {
+  if (slot < vital::constants::kMaxEffectSlots) return -1;
+  const auto id = (effectSlotPrefix(sectionName, slot) + "split_parent").toStdString();
+  return roundToInt(synth_.getControls().at(id)->value()) - 1;
+}
+
+int SynthEditor::splitterBranch(const String& sectionName, int slot) const {
+  if (slot < vital::constants::kMaxEffectSlots) return 0;
+  const auto id = (effectSlotPrefix(sectionName, slot) + "split_branch").toStdString();
+  return roundToInt(synth_.getControls().at(id)->value());
+}
+
+std::vector<int> SynthEditor::activeEffectSlots(const String& sectionName, int parent, int branch) const {
   std::vector<int> slots;
   const int chain = fxBusForSection(sectionName);
-  for (int slot = 0; slot < vital::constants::kMaxEffectSlots; ++slot) {
-    if (effectSlotTypeInChain(chain, slot) > 0)
+  const int first = parent < 0 ? 0 : vital::constants::kMaxEffectSlots;
+  const int end = parent < 0 ? vital::constants::kMaxEffectSlots : synth_.effectSlotCount(chain);
+  for (int slot = first; slot < end; ++slot) {
+    if (effectSlotTypeInChain(chain, slot) > 0 && (parent < 0 || splitterParent(sectionName, slot) == parent) &&
+        (branch < 0 || splitterBranch(sectionName, slot) == branch))
       slots.push_back(slot);
   }
   return slots;
@@ -18745,12 +18865,27 @@ String SynthEditor::effectSlotPrefix(const String& sectionName, int slot) const 
 String SynthEditor::effectSlotTitle(const String& sectionName, int slot) const {
   const int type = effectSlotType(sectionName, slot);
   const String name = type > 0 ? effectName(type - 1) : String("Empty");
-  return "Slot " + String(slot + 1) + " (" + name + ")";
+  if (!vital::kEffectsOnly) return "Slot " + String(slot + 1) + " (" + name + ")";
+  auto position = [&](int index, int parent, int branch) {
+    int number = 1;
+    const int chain = fxBusForSection(sectionName);
+    for (int i = parent < 0 ? 0 : vital::constants::kMaxEffectSlots; i < index; ++i) {
+      if (effectSlotTypeInChain(chain, i) > 0 && (parent < 0 ||
+          (splitterParent(sectionName, i) == parent && splitterBranch(sectionName, i) == branch)))
+        ++number;
+    }
+    return String(number);
+  };
+  const int parent = splitterParent(sectionName, slot);
+  if (parent < 0) return "Slot " + position(slot, -1, -1) + " (" + name + ")";
+  const int branch = splitterBranch(sectionName, slot);
+  const auto band = splitterBranchName(effectSlotType(sectionName, parent) - 1, branch);
+  return "Slot " + position(parent, -1, -1) + " " + band + " " + position(slot, parent, branch) + " (" + name + ")";
 }
 
 void SynthEditor::swapEffectSlots(const String& sectionName, int firstSlot, int secondSlot) {
-  if (!isPositiveAndBelow(firstSlot, vital::constants::kMaxEffectSlots) ||
-      !isPositiveAndBelow(secondSlot, vital::constants::kMaxEffectSlots) ||
+  const int count = synth_.effectSlotCount(fxBusForSection(sectionName));
+  if (!isPositiveAndBelow(firstSlot, count) || !isPositiveAndBelow(secondSlot, count) ||
       firstSlot == secondSlot)
     return;
 
@@ -18813,6 +18948,14 @@ void SynthEditor::swapEffectSlots(const String& sectionName, int firstSlot, int 
     modulations.push_back(modulation);
   }
 
+#ifdef ATLAS_FX_PLUGIN
+  // Make both sets of controls available before exchanging values, including
+  // defaults for parameters the other slot has never used.
+  synth_.pauseProcessing(true);
+  const int chain = fxBusForSection(sectionName);
+  synth_.ensureEffectType(chain, firstSlot, effectSlotType(sectionName, secondSlot) - 1);
+  synth_.ensureEffectType(chain, secondSlot, effectSlotType(sectionName, firstSlot) - 1);
+#endif
   for (const auto& control : synth_.getControls()) {
     const String id(control.first);
     if (control.second == nullptr)
@@ -18831,7 +18974,7 @@ void SynthEditor::swapEffectSlots(const String& sectionName, int firstSlot, int 
     }
   }
 
-  synth_.pauseProcessing(true);
+  if (!vital::kEffectsOnly) synth_.pauseProcessing(true);
   for (const auto& modulation : modulations)
     synth_.disconnectModulation(modulation.source.toStdString(), modulation.old_destination.toStdString());
 
@@ -18846,6 +18989,15 @@ void SynthEditor::swapEffectSlots(const String& sectionName, int firstSlot, int 
     if (value.first == "type")
       continue;
     setInternalParameterEngineValue(first_prefix + value.first, value.second);
+  }
+  if (vital::constants::splitterBranches(int(first_type) - 1) ||
+      vital::constants::splitterBranches(int(second_type) - 1)) {
+    for (int child = vital::constants::kMaxEffectSlots; child < count; ++child) {
+      const int parent = splitterParent(sectionName, child);
+      if (parent == firstSlot || parent == secondSlot)
+        setInternalParameterEngineValue(effectSlotPrefix(sectionName, child) + "split_parent",
+                                        float(1 + (parent == firstSlot ? secondSlot : firstSlot)));
+    }
   }
   setInternalParameterEngineValue(second_prefix + "type", first_type);
   setInternalParameterEngineValue(first_prefix + "type", second_type);
@@ -18928,9 +19080,16 @@ void SynthEditor::swapEffectSlotModuleState(const String& firstPrefix, const Str
 }
 
 void SynthEditor::clearEffectSlot(const String& sectionName, int slot) {
-  if (!isPositiveAndBelow(slot, vital::constants::kMaxEffectSlots))
+  if (!isPositiveAndBelow(slot, vital::constants::kEffectSlotCapacity))
     return;
 
+  const bool was_suspended = synth_.isSuspended();
+  if (vital::constants::splitterBranches(effectSlotType(sectionName, slot) - 1)) {
+    synth_.pauseProcessing(true);
+    for (int child : activeEffectSlots(sectionName, slot))
+      if (!vital::constants::splitterBranches(effectSlotType(sectionName, child) - 1))
+        clearEffectSlot(sectionName, child);
+  }
   const String prefix = effectSlotPrefix(sectionName, slot);
   synth_.clearFxAutomationForPrefix(prefix.toStdString());
 
@@ -18969,7 +19128,7 @@ void SynthEditor::clearEffectSlot(const String& sectionName, int slot) {
     module->setLastBrowsedFile({});
   }
   synth_.resetFilterTable((prefix + "filter_fx").toStdString());
-  synth_.pauseProcessing(false);
+  if (!was_suspended) synth_.pauseProcessing(false);
   synth_.clearMidiLearnPrefix(prefix.toStdString());
   if (!routes.empty()) {
     refreshVisibleModulationLabels();
@@ -18980,7 +19139,9 @@ void SynthEditor::removeEffectSlot(const String& sectionName, int slot, const St
   if (effect_chain_rebuild_queued_)
     return;
 
-  const auto slots = activeEffectSlots(sectionName);
+  const int parent = splitterParent(sectionName, slot);
+  const int branch = splitterBranch(sectionName, slot);
+  const auto slots = activeEffectSlots(sectionName, parent, parent < 0 ? -1 : branch);
   const auto found = std::find(slots.begin(), slots.end(), slot);
   if (found == slots.end())
     return;
@@ -18999,37 +19160,50 @@ void SynthEditor::removeEffectSlot(const String& sectionName, int slot, const St
   const String removed = effectSlotTitle(sectionName, slot);
   synth_.undoHistory().describeNextStep("remove " + effectName(effectSlotType(sectionName, slot) - 1));
   clearEffectSlot(sectionName, slot);
+  if (parent >= 0) {
+    const auto remaining = activeEffectSlots(sectionName, parent, branch);
+    const auto position = static_cast<size_t>(found - slots.begin());
+    focus_title = effectSlotTitle(sectionName, remaining.empty() ? parent : remaining[position ? position - 1 : 0]);
+  }
   scheduleEffectChainRebuild(sectionName, focus_title);
   postPluginAnnouncement("Removed " + removed, AccessibilityHandler::AnnouncementPriority::high);
 }
 
 void SynthEditor::replaceEffectSlot(const String& sectionName, int slot, int effect) {
-  if (effect_chain_rebuild_queued_ || !isPositiveAndBelow(effect, vital::constants::kNumEffects))
+  if (effect_chain_rebuild_queued_ || !isPositiveAndBelow(effect, vital::constants::kNumSlotEffects))
     return;
 
-  const auto slots = activeEffectSlots(sectionName);
+  const int parent = splitterParent(sectionName, slot);
+  const int branch = splitterBranch(sectionName, slot);
+  const auto slots = activeEffectSlots(sectionName, parent, parent < 0 ? -1 : branch);
   const auto found = std::find(slots.begin(), slots.end(), slot);
   if (found == slots.end())
     return;
 
   const int index = static_cast<int>(std::distance(slots.begin(), found));
+  if (parent >= 0 && vital::constants::splitterBranches(effect)) return;
   const String replaced = effectName(effectSlotType(sectionName, slot) - 1);
   const String slot_prefix = effectSlotPrefix(sectionName, slot);
   synth_.undoHistory().describeNextStep("replace " + replaced + " with " + effectName(effect));
-  clearEffectSlot(sectionName, slot);
   synth_.pauseProcessing(true);
+  clearEffectSlot(sectionName, slot);
+  if (parent >= 0) {
+    setInternalParameterEngineValue(slot_prefix + "split_parent", float(parent + 1));
+    setInternalParameterEngineValue(slot_prefix + "split_branch", float(branch));
+  }
   setInternalParameterEngineValue(slot_prefix + "enabled", 0.0f);
   setInternalParameterEngineValue(slot_prefix + "type", static_cast<float>(effect + 1));
   setInternalParameterEngineValue(slot_prefix + "enabled", 1.0f);
   synth_.pauseProcessing(false);
-  scheduleEffectChainRebuild(sectionName, "Slot " + String(index + 1) + " (" + effectName(effect) + ")");
+  scheduleEffectChainRebuild(sectionName, parent >= 0 ? effectSlotTitle(sectionName, slot) :
+                             "Slot " + String(index + 1) + " (" + effectName(effect) + ")");
   postPluginAnnouncement("Replaced " + replaced + " with " + effectName(effect),
                          AccessibilityHandler::AnnouncementPriority::high);
 }
 
 std::vector<String> SynthEditor::effectChainSectionNames() const {
   std::vector<String> sections { kEffectsChainSection };
-  for (int bus = 1; bus <= vital::kNumBuses; ++bus)
+  for (int bus = 1; bus <= vital::kNumEffectBuses; ++bus)
     sections.push_back("Bus " + String(bus) + " - Chain and routing");
   return sections;
 }
@@ -19042,15 +19216,37 @@ PopupMenu SynthEditor::createEffectSlotContextMenu(const String& sectionName, in
 
   Component::SafePointer<SynthEditor> safe_this(this);
   const String name = effectName(type - 1);
-  menu.addItem("Copy " + name, [safe_this, sectionName, slot] {
-    if (safe_this != nullptr)
-      safe_this->copyEffectSlotToClipboard(sectionName, slot, false);
-  });
-  menu.addItem("Copy " + name + " with modulations", [safe_this, sectionName, slot] {
-    if (safe_this != nullptr)
-      safe_this->copyEffectSlotToClipboard(sectionName, slot, true);
-  });
-  menu.addSeparator();
+  const int parent = splitterParent(sectionName, slot);
+  if (parent >= 0) {
+    PopupMenu move_menu;
+    const int splitter = effectSlotType(sectionName, parent) - 1;
+    for (int b = 0; b < vital::constants::splitterBranches(splitter); ++b) {
+      if (b == splitterBranch(sectionName, slot)) continue;
+      const String branch = splitterBranchName(splitter, b);
+      move_menu.addItem(branch, [safe_this, sectionName, slot, branch, b, name] {
+        if (!safe_this || safe_this->effect_chain_rebuild_queued_) return;
+        auto& editor = *safe_this;
+        editor.synth_.undoHistory().describeNextStep("move " + name + " to " + branch);
+        editor.synth_.pauseProcessing(true);
+        editor.setInternalParameterEngineValue(editor.effectSlotPrefix(sectionName, slot) + "split_branch", float(b));
+        editor.synth_.pauseProcessing(false);
+        editor.scheduleEffectChainRebuild(sectionName, editor.effectSlotTitle(sectionName, slot));
+        postPluginAnnouncement("Moved " + name + " to " + branch, AccessibilityHandler::AnnouncementPriority::high);
+      });
+    }
+    menu.addSubMenu("Move to", move_menu);
+  }
+  if (!vital::constants::splitterBranches(type - 1)) {
+    menu.addItem("Copy " + name, [safe_this, sectionName, slot] {
+      if (safe_this != nullptr)
+        safe_this->copyEffectSlotToClipboard(sectionName, slot, false);
+    });
+    menu.addItem("Copy " + name + " with modulations", [safe_this, sectionName, slot] {
+      if (safe_this != nullptr)
+        safe_this->copyEffectSlotToClipboard(sectionName, slot, true);
+    });
+    menu.addSeparator();
+  }
 
   const bool can_paste = copied_effect_slot_.type > 0;
   PopupMenu paste_menu;
@@ -19075,7 +19271,7 @@ PopupMenu SynthEditor::createEffectSlotContextMenu(const String& sectionName, in
   addGroupedEffectItems(replace_menu, type - 1, [safe_this, sectionName, slot](int effect) {
     if (safe_this != nullptr)
       safe_this->replaceEffectSlot(sectionName, slot, effect);
-  });
+  }, parent < 0);
   menu.addSubMenu("Replace " + name + " with", replace_menu);
   menu.addSeparator();
   menu.addItem("Remove " + name, [safe_this, sectionName, slot] {
@@ -19288,13 +19484,22 @@ void SynthEditor::refreshFxBusToggles() {
   }
 }
 
-void SynthEditor::addEffectToChain(const String& sectionName, int effect, Component& target) {
-  if (!isEffectChainSection(sectionName) || !isPositiveAndBelow(effect, vital::constants::kNumEffects))
+void SynthEditor::addEffectToChain(const String& sectionName, int effect, int parent, int branch) {
+  if (!isEffectChainSection(sectionName) || !isPositiveAndBelow(effect, vital::constants::kNumSlotEffects))
     return;
   if (effect_chain_rebuild_queued_)
     return;
 
-  const int slot = firstEmptyEffectSlot(sectionName);
+  if (parent >= 0) {
+    if (vital::constants::splitterBranches(effect) ||
+        !isPositiveAndBelow(branch, vital::constants::splitterBranches(effectSlotType(sectionName, parent) - 1)))
+      return;
+    if (activeEffectSlots(sectionName, parent).size() >= vital::constants::kMaxSplitterEffects) {
+      postPluginAnnouncement("Splitter full", AccessibilityHandler::AnnouncementPriority::high);
+      return;
+    }
+  }
+  const int slot = firstEmptyEffectSlot(sectionName, parent >= 0);
   if (slot < 0) {
     postPluginAnnouncement("Effects chain full", AccessibilityHandler::AnnouncementPriority::high);
     return;
@@ -19303,26 +19508,58 @@ void SynthEditor::addEffectToChain(const String& sectionName, int effect, Compon
   const String slot_prefix = effectSlotPrefix(sectionName, slot);
   synth_.undoHistory().describeNextStep("add " + effectName(effect));
   synth_.pauseProcessing(true);
+#ifdef ATLAS_FX_PLUGIN
+  if (parent >= 0) {
+    synth_.ensureEffectSlots(fxBusForSection(sectionName), slot + 1);
+    setInternalParameterEngineValue(slot_prefix + "split_parent", float(parent + 1));
+    setInternalParameterEngineValue(slot_prefix + "split_branch", float(branch));
+  }
+#endif
   setInternalParameterEngineValue(slot_prefix + "enabled", 0.0f);
   setInternalParameterEngineValue(slot_prefix + "type", static_cast<float>(effect + 1));
   setInternalParameterEngineValue(slot_prefix + "enabled", 1.0f);
   synth_.pauseProcessing(false);
-  scheduleEffectChainRebuild(sectionName, "Slot " + String(slot + 1) + " (" + effectName(effect) + ")");
+  scheduleEffectChainRebuild(sectionName, effectSlotTitle(sectionName, slot));
   postPluginAnnouncement("Added " + effectName(effect), AccessibilityHandler::AnnouncementPriority::high);
 }
 
-void SynthEditor::showAddEffectMenu(const String& sectionName, Component& target) {
+void SynthEditor::addEffectButton(const String& section, AccessibleSectionHeader& group, int& y, int x, int width,
+                                  int& order, int parent, int branch) {
+  const String title = parent < 0 ? String("Add effect") :
+      "Add " + splitterBranchName(effectSlotType(section, parent) - 1, branch).toLowerCase() + " effect";
+  auto button = std::make_unique<AccessibleTextButton>(title);
+  auto* control = button.get();
+  control->setTitle(title);
+  if (!vital::kEffectsOnly) {
+    control->setDescription("Open the list of effect modules to add to this chain");
+    control->setHelpText("Press Enter to choose an effect module to add");
+  }
+  control->getProperties().set("SectionName", section);
+  control->setWantsKeyboardFocus(true);
+  control->setExplicitFocusOrder(order++);
+  control->onClick = [this, section, control, parent, branch] {
+    showAddEffectMenu(section, *control, parent, branch);
+  };
+  control->setBounds(x, y, width, 38);
+  group.addAndMakeVisible(control);
+  group.addAccessibleChild(control);
+  row_focus_order_.push_back(control);
+  y += 44;
+  section_headers_.push_back(std::move(button));
+}
+
+void SynthEditor::showAddEffectMenu(const String& sectionName, Component& target, int parent, int branch) {
   PopupMenu menu;
   menu.addSectionHeader("Add effect");
-  addGroupedEffectItems(menu, -1);
+  addGroupedEffectItems(menu, -1, nullptr, parent < 0);
 
   Component::SafePointer<Component> safe_target(&target);
   Component::SafePointer<SynthEditor> safe_this(this);
   showAccessibleMenuAsync(menu, PopupMenu::Options().withTargetComponent(target),
-                     [safe_this, safe_target, sectionName](int result) {
+                     [safe_this, safe_target, sectionName, parent, branch](int result) {
     if (safe_this == nullptr || safe_target == nullptr || result <= 0)
       return;
-    safe_this->addEffectToChain(sectionName, result - 1, *safe_target);
+    safe_this->addEffectToChain(sectionName, result - 1, parent, branch);
   });
 }
 
@@ -19333,9 +19570,9 @@ bool SynthEditor::isEffectSlotParameter(const String& sectionName, const String&
 
 void SynthEditor::addFxBusControlsGroup(const String& sectionName, Component& parent, int& y, int x,
                                        int width, int& focusOrder) {
-  auto group = makeSectionHeader("Bus controls", groupRank(sectionName), false, sectionName);
+  auto group = makeSectionHeader(vital::kEffectsOnly ? "Chain controls" : "Bus controls", groupRank(sectionName), false, sectionName);
   auto* group_ptr = group.get();
-  group_ptr->setDescription("Effects bus actions for " + fxBusNameForSection(sectionName));
+  if (!vital::kEffectsOnly) group_ptr->setDescription("Effects bus actions for " + fxBusNameForSection(sectionName));
   group_ptr->setExplicitFocusOrder(focusOrder++);
   parent.addAndMakeVisible(group_ptr);
   if (auto* accessible_parent = dynamic_cast<AccessibleSectionHeader*>(&parent))
@@ -19348,8 +19585,10 @@ void SynthEditor::addFxBusControlsGroup(const String& sectionName, Component& pa
     auto button = std::make_unique<OffscreenTextButton>(title);
     auto* button_ptr = button.get();
     button_ptr->setTitle(title);
-    button_ptr->setDescription(description);
-    button_ptr->setHelpText("Press Enter to " + description.toLowerCase());
+    if (!vital::kEffectsOnly) {
+      button_ptr->setDescription(description);
+      button_ptr->setHelpText("Press Enter to " + description.toLowerCase());
+    }
     button_ptr->getProperties().set("SectionName", sectionName);
     button_ptr->setWantsKeyboardFocus(true);
     button_ptr->setExplicitFocusOrder(focusOrder++);
@@ -19364,14 +19603,16 @@ void SynthEditor::addFxBusControlsGroup(const String& sectionName, Component& pa
   // Bypass acts on the occupied slots. An empty chain has no state to
   // toggle and must not announce a change that cannot take effect.
   if (!activeEffectSlots(sectionName).empty()) {
-    const String title = "Bus enabled";
+    const String title = vital::kEffectsOnly ? "Enable all effects" : "Bus enabled";
     auto toggle = std::make_unique<OffscreenToggleButton>();
     auto* toggle_ptr = toggle.get();
     toggle_ptr->setButtonText(title);
     toggle_ptr->setTitle(title);
-    toggle_ptr->setDescription("Turn all effects in " + fxBusNameForSection(sectionName) + " on or off");
-    toggle_ptr->setHelpText("Press Enter to bypass or enable every effect in " +
-                            fxBusNameForSection(sectionName));
+    if (!vital::kEffectsOnly) {
+      toggle_ptr->setDescription("Turn all effects in " + fxBusNameForSection(sectionName) + " on or off");
+      toggle_ptr->setHelpText("Press Enter to bypass or enable every effect in " +
+                              fxBusNameForSection(sectionName));
+    }
     toggle_ptr->getProperties().set("SectionName", sectionName);
     toggle_ptr->getProperties().set("accessibleOnText", "Enabled");
     toggle_ptr->getProperties().set("accessibleOffText", "Bypassed");
@@ -19398,36 +19639,39 @@ void SynthEditor::addFxBusControlsGroup(const String& sectionName, Component& pa
     section_headers_.push_back(std::move(toggle));
     group_y += 44;
   }
-  add_button("Clear bus", "Remove all effects from " + fxBusNameForSection(sectionName),
+  add_button(vital::kEffectsOnly ? "Clear chain" : "Clear bus", "Remove all effects from " + fxBusNameForSection(sectionName),
               [this, sectionName] {
     if (effect_chain_rebuild_queued_)
       return;
     synth_.clearFxBus(fxBusForSection(sectionName));
-    scheduleEffectChainRebuild(sectionName, "Clear bus");
+    scheduleEffectChainRebuild(sectionName, vital::kEffectsOnly ? "Clear chain" : "Clear bus");
     postPluginAnnouncement(fxBusNameForSection(sectionName) + " cleared",
                            AccessibilityHandler::AnnouncementPriority::high);
   });
-  add_button("Browse bus FX presets", "Choose an FX bus preset from the FX Presets folders", {});
+  add_button(vital::kEffectsOnly ? "Browse chain presets" : "Browse bus FX presets", "Choose an FX bus preset from the FX Presets folders", {});
   if (auto* browse = dynamic_cast<Button*>(section_headers_.back().get()))
     browse->onClick = [this, sectionName, browse] { showFxBusPresetBrowserMenu(sectionName, *browse); };
-  add_button("Load bus FX preset", "Replace this bus's effects with an Atlas FX bus preset",
+  add_button(vital::kEffectsOnly ? "Load chain preset" : "Load bus FX preset", "Replace this bus's effects with an Atlas FX bus preset",
               [this, sectionName] { chooseFxBusPresetFile(sectionName, false); });
-  add_button("Save bus FX preset", "Save this bus's effect order, settings, and impulses as an atfx file",
+  add_button(vital::kEffectsOnly ? "Save chain preset" : "Save bus FX preset", "Save this bus's effect order, settings, and impulses as an atfx file",
               [this, sectionName] { chooseFxBusPresetFile(sectionName, true); });
   group_ptr->setBounds(x, y, width, group_y + 4);
   y += group_y + 12;
 }
 
 void SynthEditor::addEffectSlotGroups(const String& sectionName, Component& parent, int& y, int x, int width,
-                                      int& focusOrder) {
-  const auto slots = activeEffectSlots(sectionName);
+                                      int& focusOrder, int parentSlot, int branch) {
+  const auto slots = activeEffectSlots(sectionName, parentSlot, branch);
   for (int position = 0; position < static_cast<int>(slots.size()); ++position) {
     const int slot = slots[static_cast<size_t>(position)];
     const int type = effectSlotType(sectionName, slot);
     if (type <= 0)
       continue;
 
-    const String title = "Slot " + String(position + 1) + " (" + effectName(type - 1) + ")";
+    const int branches = vital::constants::splitterBranches(type - 1);
+    if (branches && parentSlot >= 0) continue;
+    const String title = parentSlot >= 0 ? effectSlotTitle(sectionName, slot) :
+        "Slot " + String(position + 1) + " (" + effectName(type - 1) + ")";
     auto slot_component = makeSectionHeader(title, groupRank(sectionName), false);
     auto* slot_ptr = slot_component.get();
     slot_ptr->getProperties().set("SectionName", sectionName);
@@ -19436,13 +19680,13 @@ void SynthEditor::addEffectSlotGroups(const String& sectionName, Component& pare
     slot_ptr->onContextMenuCommand = [this, sectionName, slot](Component& target) {
       showEffectSlotContextMenu(sectionName, slot, target);
     };
-    slot_ptr->onKeyCommand = [this, sectionName, slot, title, type](const KeyPress& key, Component& target) {
+    slot_ptr->onKeyCommand = [this, sectionName, slot, parentSlot, branch, type](const KeyPress& key, Component& target) {
       const bool is_move_key = isEffectMoveEarlierKey(key) || isEffectMoveLaterKey(key);
       const bool is_remove_key = key.getKeyCode() == KeyPress::backspaceKey || key.getKeyCode() == KeyPress::deleteKey;
       if ((is_move_key || is_remove_key) && effect_chain_rebuild_queued_)
         return true;
 
-      const auto slots_now = activeEffectSlots(sectionName);
+      const auto slots_now = activeEffectSlots(sectionName, parentSlot, branch);
       auto found = std::find(slots_now.begin(), slots_now.end(), slot);
       if (found == slots_now.end())
         return false;
@@ -19476,7 +19720,8 @@ void SynthEditor::addEffectSlotGroups(const String& sectionName, Component& pare
       const String moved_title = "Slot " + String(next + 1) + " (" + effectName(type - 1) + ")";
       synth_.undoHistory().describeNextStep("move " + effectName(type - 1));
       swapEffectSlots(sectionName, slot, slots_now[static_cast<size_t>(next)]);
-      scheduleEffectChainRebuild(sectionName, moved_title);
+      scheduleEffectChainRebuild(sectionName, parentSlot >= 0 ?
+          effectSlotTitle(sectionName, slots_now[static_cast<size_t>(next)]) : moved_title);
       postPluginAnnouncement(moved + " moved to position " + String(next + 1),
                                              AccessibilityHandler::AnnouncementPriority::high);
       return true;
@@ -19734,8 +19979,8 @@ void SynthEditor::addEffectSlotGroups(const String& sectionName, Component& pare
     if (enabled_parameter != nullptr)
       add_parameter_row(*enabled_parameter, *slot_ptr, *slot_ptr, slot_y, width);
 
-    // Presets for this slot's effect, as the IR group offers impulse responses.
-    {
+    // Save a splitter and its children together in a chain preset.
+    if (!branches) {
       const String effect_name = effectName(type - 1);
       auto* presets_group = addButtonGroup("FX presets", sectionName + " slot " + String(slot + 1) + " presets",
                                            *slot_ptr, 10, slot_y, jmax(600, width - 20), focusOrder,
@@ -20062,6 +20307,14 @@ void SynthEditor::addEffectSlotGroups(const String& sectionName, Component& pare
       add_parameter_row(*entry.parameter, *slot_ptr, *slot_ptr, slot_y, width);
     }
 
+    if (branches) {
+      const bool full = activeEffectSlots(sectionName, slot).size() >= vital::constants::kMaxSplitterEffects;
+      for (int b = 0; b < branches; ++b) {
+        if (!full)
+          addEffectButton(sectionName, *slot_ptr, slot_y, 10, width - 20, focusOrder, slot, b);
+        addEffectSlotGroups(sectionName, *slot_ptr, slot_y, 10, width - 20, focusOrder, slot, b);
+      }
+    }
     if (effect_id == "trance_gate")
       addTranceGateEditor(effect_prefix, sectionName, *slot_ptr, slot_y, 10, width - 20, focusOrder);
     slot_ptr->setBounds(x, y, width, slot_y);
@@ -20101,7 +20354,7 @@ void SynthEditor::setAutomationProxyCallbacks(AccessibleParameterRow& row) {
         return synth_.fxAutomationSlotNameForParameter(parameterId.toStdString());
       },
       [this](const String& parameterId, bool remove) {
-        const String parameter_name = modulationDestinationLabelForId(parameterId);
+        const String parameter_name = modulationDestinationTitle(parameterId);
         auto& history = synth_.undoHistory();
         history.describeNextStep((remove ? "remove automation from " : "automate ") + parameter_name);
         history.noteStructureEdit("atlas/fx_automation");
@@ -20370,7 +20623,7 @@ void SynthEditor::promptForInitialModulationAmount(const String& sourceId, const
   pending_modulation_created_ = created;
   modulation_amount_prompt_visible_ = true;
   modulation_amount_prompt_.setText("Amount for " + modulationSourceLabelForId(sourceId) + " to " +
-                                    modulationDestinationLabelForId(destinationId) +
+                                    modulationDestinationTitle(destinationId) +
                                     ": the value it moves to", dontSendNotification);
   const String reach_help = "Type the value the destination moves to from where it is now, such as 12 semitones, 50%, "
                             "1000 Hz or C4. A unipolar source moves all of that distance; a bipolar source, such as "
@@ -20828,7 +21081,7 @@ void SynthEditor::applyInitialModulationAmount() {
   hideInlineTextPrompt();
 
   postPluginAnnouncement(modulationSourceLabelForId(source_id) + " assigned to " +
-                             modulationDestinationLabelForId(destination_id) + ", " +
+                             modulationDestinationTitle(destination_id) + ", " +
                              modulationAmountSummary(source_id, destination_id, amount),
                          AccessibilityHandler::AnnouncementPriority::high);
 }
@@ -21139,7 +21392,7 @@ void SynthEditor::cancelInitialModulationAmount() {
   hideInlineTextPrompt();
 
   postPluginAnnouncement(modulationSourceLabelForId(source_id) + " assigned to " +
-                                         modulationDestinationLabelForId(destination_id) +
+                                         modulationDestinationTitle(destination_id) +
                                          (created ? "" : ", already assigned"),
                                          AccessibilityHandler::AnnouncementPriority::high);
 }
@@ -21187,6 +21440,10 @@ PopupMenu SynthEditor::createModulationSourceSubmenu(const String& destinationId
 
   PopupMenu menu;
   int item_id = firstItemId;
+  if (modulation_source_ids_.contains("audio_follower") && !isInvalidModulationPair("audio_follower", destinationId)) {
+    choices[item_id] = "audio_follower";
+    menu.addItem(item_id++, kAudioFollower);
+  }
   for (const auto& group_name : StringArray{ "LFOs", "Envelopes", "Random", "Macros", "Oscillators",
                                              "Oscillator playheads", "MIDI and expression" }) {
     const auto found = groups.find(group_name);
@@ -21315,8 +21572,7 @@ String SynthEditor::modulationRemapStatusTextForSlot(int slot) const {
   if (generator == nullptr || generator->getNumPoints() == 0)
     return modulationSlotHeaderTitle(slot) + ", remap unavailable";
 
-  const String destination = vital::Parameters::isParameter(route->destination_name)
-      ? vital::Parameters::getDisplayName(route->destination_name) : readableId(route->destination_name);
+  const String destination = modulationDestinationTitle(String(route->destination_name));
   const String route_name = modulationSlotHeaderTitle(slot) + ", " +
       modulationSourceLabelForId(route->source_name) + " to " + destination;
   const String shape = generator->linear() ? "linear" : "custom";
@@ -21464,6 +21720,8 @@ bool SynthEditor::handleModulationRemapShortcut(const KeyPress& key) {
   const int code = key.getKeyCode();
   const bool no_command = !key.getModifiers().isCommandDown() && !key.getModifiers().isCtrlDown();
 
+  if (vital::kEffectsOnly && (!no_command || alt))
+    return false;
   if (shift && no_command && (code == KeyPress::leftKey || code == KeyPress::rightKey)) {
     const float amount = alt ? 0.05f : 0.01f;
     moveModulationRemapPointInput(code == KeyPress::rightKey ? amount : -amount);
@@ -21479,7 +21737,7 @@ bool SynthEditor::handleModulationRemapShortcut(const KeyPress& key) {
   }
   if ((key == KeyPress::upKey || key == KeyPress::downKey) ||
       (shift && no_command && !alt && (code == KeyPress::upKey || code == KeyPress::downKey))) {
-    const float amount = shift ? 0.05f : 0.01f;
+    const float amount = vital::kEffectsOnly ? (shift ? 0.01f : 0.05f) : (shift ? 0.05f : 0.01f);
     moveModulationRemapPointOutput(code == KeyPress::upKey ? amount : -amount);
     return true;
   }
@@ -26336,7 +26594,7 @@ void SynthEditor::showFxBusPresetBrowserMenu(const String& sectionName, Componen
   Component::SafePointer<SynthEditor> safe_this(this);
   Component::SafePointer<Component> target_pointer(&target);
   showPresetFileMenu(PresetFileList::kFxBusPresets, presetFiles(PresetFileList::kFxBusPresets),
-                     "No FX bus presets found. Save one with Save bus FX preset", target,
+                     vital::kEffectsOnly ? "No chain presets found." : "No FX bus presets found. Save one with Save bus FX preset", target,
                      [safe_this, sectionName](const File& file) {
                        if (safe_this != nullptr)
                          safe_this->loadFxBusPresetFile(sectionName, file, "Browse bus FX presets");
@@ -26481,7 +26739,7 @@ bool SynthEditor::moveThroughEffectSlots(int direction) {
   const auto slots = activeEffectSlots(section);
   const auto found = std::find(slots.begin(), slots.end(), slot);
   // Elsewhere on the chain, period goes into its first slot.
-  if (found == slots.end())
+  if (found == slots.end() && (!vital::kEffectsOnly || !slot_header))
     return direction > 0 && focusEffectSlotHeader(section, 0);
 
   // The stop the focus is at: the last of its slot's stops that Tab reaches
@@ -26554,11 +26812,12 @@ std::vector<Component*> SynthEditor::effectChainStops(const String& sectionName)
     if (slot_header == nullptr)
       continue;
     stops.push_back(slot_header);
-    if (!kSectionKeysStepThroughEffectGroups)
+    if (!kSectionKeysStepThroughEffectGroups && !vital::constants::splitterBranches(effectSlotType(sectionName, slot) - 1))
       continue;
     // Its groupings in the order Tab reaches them, outer before inner.
     for (auto* component : row_focus_order_) {
       if (component != nullptr && component->isShowing() && slot_header->isParentOf(component) &&
+          (kSectionKeysStepThroughEffectGroups || component->getProperties().contains("FxSlot")) &&
           dynamic_cast<AccessibleSectionHeader*>(component) != nullptr &&
           !component->getProperties().contains(kNotAnEffectStepProperty))
         stops.push_back(component);
@@ -26637,6 +26896,7 @@ bool SynthEditor::focusShortcutTarget(const KeyPress& key) {
   const ModifierKeys modifiers = key.getModifiers();
 
   if (isControlChord(modifiers)) {
+    if (vital::kEffectsOnly) return false;
     if (key.getKeyCode() == '1') return focusGroupShortcut("Bus 1");
     if (key.getKeyCode() == '2') return focusGroupShortcut("Bus 2");
     if (key.getKeyCode() == '3') return focusGroupShortcut("Bus 3");
@@ -26661,11 +26921,12 @@ bool SynthEditor::focusShortcutTarget(const KeyPress& key) {
     case 'o': return focusGroupShortcut("Oscillators");
     case 'x': return focusSectionShortcut(kSignalRoutingSection);
     case 'v': return focusSectionShortcut("Voice and performance");
-    case 'f': return focusGroupShortcut("Filters");
+    case 'f': return focusGroupShortcut(vital::kEffectsOnly ? kAudioFollower : "Filters");
+    case 'b': return vital::kEffectsOnly && focusGroupShortcut(kParallelChain);
     case 'e': return focusGroupShortcut("Envelopes");
     case 'l': return focusGroupShortcut("LFOs");
     case 'm': return focusSectionShortcut("Modulation routing");
-    case 'p': return focusGroupShortcut("Effects", kEffectsChainSection);
+    case 'p': return focusGroupShortcut(vital::kEffectsOnly ? kMainChain : "Effects", kEffectsChainSection);
     case 'r': return focusGroupShortcut("Random modulation");
     case 'z': return focusGroupShortcut("Zones");
     case 'g': return focusSectionShortcut("Master and global");
@@ -26834,7 +27095,7 @@ bool SynthEditor::keyStateChanged(bool isKeyDown) {
     return true;
   // Command Z and Command Y are Atlas's undo and redo (keyPressed): the host
   // must not get their key-down too, or REAPER would undo its own last action.
-  if (isKeyDown && isUndoRedoChordDown())
+  if (!vital::kEffectsOnly && isKeyDown && isUndoRedoChordDown())
     return true;
   if (!isQwertyKeyboardActive())
     return false;
@@ -26858,6 +27119,11 @@ bool SynthEditor::keyStateChanged(bool isKeyDown) {
 }
 
 bool SynthEditor::keyPressed(const KeyPress& key) {
+  if (vital::kEffectsOnly) {
+    const auto modifiers = key.getModifiers();
+    if (modifiers.isCommandDown() || modifiers.isCtrlDown() || modifiers.isAltDown())
+      return false;
+  }
   if ((modulation_amount_prompt_visible_ || parameter_value_prompt_visible_) &&
       key.getKeyCode() == KeyPress::escapeKey) {
     cancelInlineTextPrompt();
@@ -26909,7 +27175,7 @@ bool SynthEditor::keyPressed(const KeyPress& key) {
   }
   {
     const ModifierKeys modifiers = key.getModifiers();
-    if (modifiers.isAltDown() && !modifiers.isCommandDown() && !modifiers.isCtrlDown() &&
+    if (!vital::kEffectsOnly && modifiers.isAltDown() && !modifiers.isCommandDown() && !modifiers.isCtrlDown() &&
         key.getKeyCode() == 'K') {
       toggleQwertyKeyboard();
       return true;
@@ -26947,7 +27213,7 @@ bool SynthEditor::keyPressed(const KeyPress& key) {
   }
   {
     const ModifierKeys modifiers = key.getModifiers();
-    if (isCommandChord(modifiers) &&
+    if (!vital::kEffectsOnly && isCommandChord(modifiers) &&
         CharacterFunctions::toLowerCase(static_cast<juce_wchar>(key.getKeyCode())) == 's') {
       if (modifiers.isShiftDown())
         savePresetAs();
@@ -26976,6 +27242,33 @@ bool SynthEditor::keyPressed(const KeyPress& key) {
   return AudioProcessorEditor::keyPressed(key);
 }
 
+#ifdef ATLAS_FX_PLUGIN
+// Controls keep their addresses for the life of the instance. Compare the
+// raw values before looking up row layouts or calling into JUCE controls.
+// This also catches tempo changes that bypass the parameter bridges.
+bool SynthEditor::fxControlsChanged() {
+  const auto& controls = synth_.getControls();
+  const double rate = synth_.getFxSampleRate();
+  bool changed = rate != last_fx_rate_;
+  last_fx_rate_ = rate;
+  if (fx_control_values_.size() != controls.size()) {
+    fx_control_values_.clear();
+    fx_control_values_.reserve(controls.size());
+    for (const auto& entry : controls)
+      fx_control_values_.emplace_back(entry.second, entry.second->value());
+    return true;
+  }
+  for (auto& [control, previous] : fx_control_values_) {
+    const float current = control->value();
+    if (current != previous) {
+      previous = current;
+      changed = true;
+    }
+  }
+  return changed;
+}
+#endif
+
 void SynthEditor::timerCallback() {
   // A rebuild below may move the screen reader back onto its control after a
   // delay; what the status refreshes announce first waits for that move.
@@ -26985,10 +27278,12 @@ void SynthEditor::timerCallback() {
   if (!qwerty_notes_down_.empty() && !isQwertyKeyboardActive())
     allQwertyNotesOff();
   refreshConvolutionIrLoads();
-  refreshMultiSampleStatus();
-  refreshSpeechStatus();
-  refreshStringBodyControls();
-  finishCommunityPreviewIfEnded();
+  if (!vital::kEffectsOnly) {
+    refreshMultiSampleStatus();
+    refreshSpeechStatus();
+    refreshStringBodyControls();
+    finishCommunityPreviewIfEnded();
+  }
   if (cpu_meter_ != nullptr && cpu_meter_->isShowing())
     cpu_meter_->refresh();
   synth_.dispatchPendingGuiUpdates(*this);
@@ -26997,6 +27292,9 @@ void SynthEditor::timerCallback() {
   if (library_generation_seen_ != atlas::library::locationGeneration())
     followLibraryLocation();
   updateToolbarUndoButtons(false);
+#ifdef ATLAS_FX_PLUGIN
+  if (!fxControlsChanged()) return;
+#endif
   // Slot rows depend on these choices (Dimension Expander mode, Resonator model).
   // A queued rebuild re-reads every slot, and a swap in progress makes these
   // keys (physical slot ids) look changed, so wait for it rather than queue a
@@ -27020,9 +27318,9 @@ void SynthEditor::timerCallback() {
     return;
   if (refreshModulatorRowsIfNeeded())
     return;
-  if (refreshOscillatorModeRowsIfNeeded())
+  if (!vital::kEffectsOnly && refreshOscillatorModeRowsIfNeeded())
     return;
-  if (refreshPortamentoRowsIfNeeded())
+  if (!vital::kEffectsOnly && refreshPortamentoRowsIfNeeded())
     return;
   if (refreshEnvelopeAnalogRowsIfNeeded())
     return;
@@ -27030,7 +27328,7 @@ void SynthEditor::timerCallback() {
     row->refresh();
   refreshFxBusToggles();
   refreshEffectChainSummaries();
-  refreshOscillatorHeaderTitles();
+  if (!vital::kEffectsOnly) refreshOscillatorHeaderTitles();
 }
 
 void SynthEditor::updateFullGui() {

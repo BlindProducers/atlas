@@ -15,6 +15,7 @@
  */
 
 #include "sound_engine.h"
+#include "fx_engine.h"
 #include "prepared_effect_module.h"
 
 #include "compressor_module.h"
@@ -136,57 +137,75 @@ namespace vital {
   }
 
   SoundEngine::~SoundEngine() {
-    for (auto* chain : bus_effect_chains_) chain->stopPreparation();
+    for (int i = 0; i < kNumEffectBuses; ++i)
+      bus_effect_chains_[i]->stopPreparation();
     effect_chain_->stopPreparation();
-    voice_handler_->prepareDestroy();
+    if (kEffectsOnly) {
+      // The bank owns its route processors.
+      for (int i = 0; i < kMaxModulationConnections; ++i)
+        removeProcessor(fx_rack_->routes.atIndex(i)->modulation_processor.get());
+    }
+    else
+      voice_handler_->prepareDestroy();
   }
 
   void SoundEngine::prepareSelectedEffects() {
-    voice_handler_->updateFilterMemory();
-    voice_handler_->updateSampleStretchMemory();
-    for (auto* chain : bus_effect_chains_) chain->prepareSelectedEffects();
+    if (!kEffectsOnly) {
+      voice_handler_->updateFilterMemory();
+      voice_handler_->updateSampleStretchMemory();
+    }
+    for (int i = 0; i < kNumEffectBuses; ++i)
+      bus_effect_chains_[i]->prepareSelectedEffects();
     effect_chain_->prepareSelectedEffects();
   }
 
   bool SoundEngine::takeEffectControlReservationRequest() {
-    const bool filter = voice_handler_->takeFilterMemoryRequest();
-    const bool stretch = voice_handler_->takeSampleStretchRequest();
+    const bool filter = !kEffectsOnly && voice_handler_->takeFilterMemoryRequest();
+    const bool stretch = !kEffectsOnly && voice_handler_->takeSampleStretchRequest();
     const bool latency = latency_history_requested_.exchange(false, std::memory_order_acq_rel);
     return preparation_worker_->takeControlReservationRequest() || filter || stretch || latency;
   }
 
   void SoundEngine::reserveSelectedEffectControls() {
-    voice_handler_->updateFilterMemory();
-    voice_handler_->updateSampleStretchMemory();
-    for (auto* chain : bus_effect_chains_) chain->reserveSelectedControls();
+    if (!kEffectsOnly) {
+      voice_handler_->updateFilterMemory();
+      voice_handler_->updateSampleStretchMemory();
+    }
+    for (int i = 0; i < kNumEffectBuses; ++i)
+      bus_effect_chains_[i]->reserveSelectedControls();
     effect_chain_->reserveSelectedControls();
-    reserveLatencyHistory();
+    if (!kEffectsOnly) reserveLatencyHistory();
   }
 
   void SoundEngine::setVoiceFilterMemory(int filter, int model, bool reserve) {
-    voice_handler_->setFilterMemory(filter, model, reserve);
+    if (!kEffectsOnly) voice_handler_->setFilterMemory(filter, model, reserve);
   }
 
   void SoundEngine::updateSampleStretchMemory() {
-    voice_handler_->updateSampleStretchMemory();
+    if (!kEffectsOnly) voice_handler_->updateSampleStretchMemory();
   }
 
   void SoundEngine::setSampleStretchMemory(int slot, bool reserve) {
-    voice_handler_->setSampleStretchMemory(slot, reserve);
+    if (!kEffectsOnly) voice_handler_->setSampleStretchMemory(slot, reserve);
   }
 
   void SoundEngine::parkUnselectedEffects() {
-    for (auto* chain : bus_effect_chains_) chain->parkUnselectedEffects();
+    for (int i = 0; i < kNumEffectBuses; ++i)
+      bus_effect_chains_[i]->parkUnselectedEffects();
     effect_chain_->parkUnselectedEffects();
   }
 
   bool SoundEngine::wireModulationDestination(const std::string& name) {
-    for (auto* chain : bus_effect_chains_)
-      if (chain->wireModulationDestination(name)) return true;
+    for (int i = 0; i < kNumEffectBuses; ++i)
+      if (bus_effect_chains_[i]->wireModulationDestination(name)) return true;
     return effect_chain_->wireModulationDestination(name);
   }
 
   void SoundEngine::init() {
+    if (kEffectsOnly) {
+      initFxRack();
+      return;
+    }
     createBaseControl("bypass");
     createBaseControl("mpe_enabled");
     createBaseControl("view_spectrogram");
@@ -355,7 +374,7 @@ namespace vital {
     bool polyphonic = source_polyphonic && change.poly_destination;
     change.modulation_processor->setPolyphonicModulation(polyphonic);
     change.modulation_processor->setCollapsePolyphonicSource(source_polyphonic && !polyphonic);
-    voice_handler_->enableModulationConnection(change.modulation_processor);
+    if (!kEffectsOnly) voice_handler_->enableModulationConnection(change.modulation_processor);
     if (polyphonic) {
       destination = change.poly_destination;
       voice_handler_->setActiveNonaccumulatedOutput(change.poly_destination->output());
@@ -388,11 +407,11 @@ namespace vital {
   }
 
   int SoundEngine::getNumPressedNotes() {
-    return voice_handler_->getNumPressedNotes();
+    return !kEffectsOnly ? voice_handler_->getNumPressedNotes() : 0;
   }
 
   void SoundEngine::disconnectModulation(const modulation_change& change) {
-    voice_handler_->removeOscillatorRoute(change.modulation_processor);
+    if (!kEffectsOnly) voice_handler_->removeOscillatorRoute(change.modulation_processor);
     change.modulation_processor->setRunByProducers(false);
     setIndependentRandomOutputActive(change.independent_random_source,
                                      change.modulation_processor->index(), false);
@@ -410,7 +429,7 @@ namespace vital {
 
       destination->unplug(change.modulation_processor);
     }
-    voice_handler_->disableModulationConnection(change.modulation_processor);
+    if (!kEffectsOnly) voice_handler_->disableModulationConnection(change.modulation_processor);
 
     if (change.mono_destination != nullptr && change.mono_modulation_switch != nullptr &&
         change.mono_destination->connectedPluggedInputs() == 1 &&
@@ -429,34 +448,47 @@ namespace vital {
       change.source->owner->setControlRate(true);
 
     modulation_processors_.remove(change.modulation_processor);
+    if (kEffectsOnly && change.source != nullptr) {
+      for (auto* route : modulation_processors_)
+        if (route->input(ModulationConnectionProcessor::kModulationInput)->source == change.source)
+          return;
+      fx_rack_->disableSource(change.source);
+    }
   }
 
   int SoundEngine::getNumActiveVoices() {
-    return voice_handler_->getNumActiveVoices();
+    return !kEffectsOnly ? voice_handler_->getNumActiveVoices() : 0;
   }
 
   ModulationConnectionBank& SoundEngine::getModulationBank() {
-    return voice_handler_->getModulationBank();
+    return kEffectsOnly ? fx_rack_->routes : voice_handler_->getModulationBank();
   }
 
   Output* SoundEngine::getIndependentRandomModulationSource(const std::string& source, int connection_index) {
+    if (kEffectsOnly) {
+      if (source.rfind("random_", 0) != 0)
+        return nullptr;
+      const int index = std::atoi(source.c_str() + 7) - 1;
+      return index >= 0 && index < kNumRandomLfos ? fx_rack_->random[index]->independentOutput(connection_index) : nullptr;
+    }
     return voice_handler_->getIndependentRandomModulationSource(source, connection_index);
   }
 
   Output* SoundEngine::getMonoModulationSource(const std::string& source) {
-    return voice_handler_->getMonoModulationSource(source);
+    return !kEffectsOnly ? voice_handler_->getMonoModulationSource(source) : nullptr;
   }
 
   mono_float SoundEngine::getLastActiveNote() const {
-    return voice_handler_->getLastActiveNote();
+    return !kEffectsOnly ? voice_handler_->getLastActiveNote() : 60.0f;
   }
 
   void SoundEngine::setTuning(const Tuning* tuning) {
-    voice_handler_->setTuning(tuning);
+    if (!kEffectsOnly) voice_handler_->setTuning(tuning);
     note_monitor_.setTuning(tuning);
   }
 
   void SoundEngine::syncVoiceGraphs() {
+    if (kEffectsOnly) return;
     // Setting the rate walks every voice copy and makes it match the voice
     // router's processors, which is also how prepareToPlay syncs them.
     const int oversample = std::max(1, voice_handler_->getOversampleAmount());
@@ -464,6 +496,7 @@ namespace vital {
   }
 
   void SoundEngine::checkOversampling() {
+    if (kEffectsOnly) return;
     const mono_float value = oversampling_->value();
     const int oversampling = value >= 0.0f && value <= 3.0f ? static_cast<int>(value) : 1;
     int oversampling_amount = 1 << oversampling;
@@ -499,6 +532,19 @@ namespace vital {
   }
 
   void SoundEngine::updateEffectLatency() {
+    if (kEffectsOnly) {
+      auto& fx = *fx_rack_;
+      const int main = effect_chain_->getLatencySamples();
+      const int parallel = fx.parallelEnabled() ? bus_effect_chains_[0]->getLatencySamples() : main;
+      effect_latency_samples_ = std::max(main, parallel);
+      fx.dry.set(effect_latency_samples_);
+      if (fx.delay_main != (parallel > main)) {
+        fx.alignment.set(0);
+        fx.delay_main = parallel > main;
+      }
+      fx.alignment.set(std::abs(main - parallel));
+      return;
+    }
     applyEffectLatency();
     if (!latencyHistoryNeeded())
       return;
@@ -549,6 +595,7 @@ namespace vital {
   }
 
   void SoundEngine::process(int num_samples) {
+    if (kEffectsOnly) return;
     VITAL_ASSERT(num_samples <= output()->buffer_size);
 
     FloatVectorOperations::disableDenormalisedNumberSupport();
@@ -613,6 +660,13 @@ namespace vital {
   }
 
   void SoundEngine::correctToTime(double seconds) {
+    if (kEffectsOnly) {
+      for (auto* lfo : fx_rack_->lfos) lfo->correctToTime(seconds);
+      for (auto* random : fx_rack_->random) random->correctToTime(seconds);
+      if (fx_rack_->parallelEnabled()) bus_effect_chains_[0]->correctToTime(seconds);
+      effect_chain_->correctToTime(seconds);
+      return;
+    }
     voice_handler_->correctToTime(seconds - voice_clock_origin_);
     for (int i = 0; i < kNumBuses; ++i)
       bus_effect_chains_[i]->correctToTime(seconds);
@@ -621,7 +675,13 @@ namespace vital {
 
   void SoundEngine::allSoundsOff() {
     trance_gate_clock_.reset();
-    note_monitor_.reset();
+    note_monitor_.reset(kEffectsOnly);
+    if (kEffectsOnly) {
+      fx_rack_->reset();
+      effect_chain_->hardReset();
+      bus_effect_chains_[0]->hardReset();
+      return;
+    }
     voice_handler_->allSoundsOff();
     for (int i = 0; i < kNumOscillators; ++i)
       voice_handler_->getSourceSlot(i)->getMultiSample()->resetVoicesState();
@@ -639,19 +699,19 @@ namespace vital {
   void SoundEngine::allNotesOff(int sample) {
     trance_gate_clock_.allNotesOff();
     note_monitor_.allNotesOff();
-    voice_handler_->allNotesOff(sample);
+    if (!kEffectsOnly) voice_handler_->allNotesOff(sample);
   }
 
   void SoundEngine::allNotesOff(int sample, int channel) {
     trance_gate_clock_.allNotesOff(channel, channel);
     note_monitor_.allNotesOff(channel, channel);
-    voice_handler_->allNotesOff(sample, channel);
+    if (!kEffectsOnly) voice_handler_->allNotesOff(sample, channel);
   }
 
   void SoundEngine::allNotesOffRange(int sample, int from_channel, int to_channel) {
     trance_gate_clock_.allNotesOff(from_channel, to_channel);
     note_monitor_.allNotesOff(from_channel, to_channel);
-    voice_handler_->allNotesOffRange(sample, from_channel, to_channel);
+    if (!kEffectsOnly) voice_handler_->allNotesOffRange(sample, from_channel, to_channel);
   }
 
   void SoundEngine::noteOn(int note, mono_float velocity, int sample, int channel) {
@@ -663,35 +723,36 @@ namespace vital {
       trance_gate_clock_.noteOff(note, channel);
       note_monitor_.noteOff(note, channel);
     }
-    voice_handler_->noteOn(note, velocity, sample, channel);
+    if (!kEffectsOnly) voice_handler_->noteOn(note, velocity, sample, channel);
   }
 
   void SoundEngine::noteOff(int note, mono_float lift, int sample, int channel) {
     trance_gate_clock_.noteOff(note, channel);
     note_monitor_.noteOff(note, channel);
-    voice_handler_->noteOff(note, lift, sample, channel);
+    if (!kEffectsOnly) voice_handler_->noteOff(note, lift, sample, channel);
   }
 
   void SoundEngine::setModWheel(mono_float value, int channel) {
-    voice_handler_->setModWheel(value, channel);
+    if (!kEffectsOnly) voice_handler_->setModWheel(value, channel);
   }
 
   void SoundEngine::setModWheelAllChannels(mono_float value) {
-    voice_handler_->setModWheelAllChannels(value);
+    if (!kEffectsOnly) voice_handler_->setModWheelAllChannels(value);
   }
   
   void SoundEngine::setPitchWheel(mono_float value, int channel) {
     note_monitor_.setLocalPitchWheel(value, channel);
-    voice_handler_->setPitchWheel(value, channel);
+    if (!kEffectsOnly) voice_handler_->setPitchWheel(value, channel);
   }
 
   void SoundEngine::setZonedPitchWheel(mono_float value, int from_channel, int to_channel) {
     note_monitor_.setZonedPitchWheel(value, from_channel, to_channel);
-    voice_handler_->setZonedPitchWheel(value, from_channel, to_channel);
+    if (!kEffectsOnly) voice_handler_->setZonedPitchWheel(value, from_channel, to_channel);
   }
 
   void SoundEngine::disableUnnecessaryModSources() {
-    voice_handler_->disableUnnecessaryModSources();
+    if (kEffectsOnly) fx_rack_->disableSources();
+    else voice_handler_->disableUnnecessaryModSources();
   }
 
   void SoundEngine::enableModSource(const std::string& source) {
@@ -699,7 +760,11 @@ namespace vital {
   }
 
   void SoundEngine::disableModSource(const std::string& source) {
-    voice_handler_->disableModSource(source);
+    if (kEffectsOnly) {
+      if (auto* output = getModulationSource(source))
+        fx_rack_->disableSource(output);
+    }
+    else voice_handler_->disableModSource(source);
   }
 
   bool SoundEngine::isModSourceEnabled(const std::string& source) {
@@ -739,7 +804,7 @@ namespace vital {
       const size_t separator = rest.find('_', 8);
       if (separator == std::string::npos || rest.substr(separator + 1) != "filter_fx") return false;
       slot = std::atoi(rest.substr(8, separator - 8).c_str()) - 1;
-      return slot >= 0 && slot < constants::kMaxEffectSlots;
+      return slot >= 0 && slot < chain->numSlots();
     }
   }
 
@@ -752,7 +817,7 @@ namespace vital {
 
   void SoundEngine::setFilterTable(const std::string& prefix, Wavetable* table) {
     if (prefix == "filter_1" || prefix == "filter_2") {
-      voice_handler_->setFilterTable(prefix == "filter_2" ? 1 : 0, table);
+      if (!kEffectsOnly) voice_handler_->setFilterTable(prefix == "filter_2" ? 1 : 0, table);
       return;
     }
     ReorderableEffectChain* chain = effect_chain_;
@@ -772,28 +837,28 @@ namespace vital {
       const size_t separator = rest.find('_', 8);
       if (separator == std::string::npos || rest.substr(separator + 1) != "filter_fx") return;
       const int slot = std::atoi(rest.substr(8, separator - 8).c_str()) - 1;
-      if (slot >= 0 && slot < constants::kMaxEffectSlots) chain->setFilterTable(slot, table);
+      if (slot >= 0 && slot < chain->numSlots()) chain->setFilterTable(slot, table);
     }
   }
 
   void SoundEngine::setAftertouch(mono_float note, mono_float value, int sample, int channel) {
-    voice_handler_->setAftertouch(note, value, sample, channel);
+    if (!kEffectsOnly) voice_handler_->setAftertouch(note, value, sample, channel);
   }
 
   void SoundEngine::setChannelAftertouch(int channel, mono_float value, int sample) {
-    voice_handler_->setChannelAftertouch(channel, value, sample);
+    if (!kEffectsOnly) voice_handler_->setChannelAftertouch(channel, value, sample);
   }
 
   void SoundEngine::setChannelRangeAftertouch(int from_channel, int to_channel, mono_float value, int sample) {
-    voice_handler_->setChannelRangeAftertouch(from_channel, to_channel, value, sample);
+    if (!kEffectsOnly) voice_handler_->setChannelRangeAftertouch(from_channel, to_channel, value, sample);
   }
 
   void SoundEngine::setChannelSlide(int channel, mono_float value, int sample) {
-    voice_handler_->setChannelSlide(channel, value, sample);
+    if (!kEffectsOnly) voice_handler_->setChannelSlide(channel, value, sample);
   }
 
   void SoundEngine::setChannelRangeSlide(int from_channel, int to_channel, mono_float value, int sample) {
-    voice_handler_->setChannelRangeSlide(from_channel, to_channel, value, sample);
+    if (!kEffectsOnly) voice_handler_->setChannelRangeSlide(from_channel, to_channel, value, sample);
   }
 
   void SoundEngine::setBpm(mono_float bpm) {
@@ -803,36 +868,38 @@ namespace vital {
   }
 
   Wavetable* SoundEngine::getWavetable(int index) {
-    return voice_handler_->getWavetable(index);
+    return !kEffectsOnly ? voice_handler_->getWavetable(index) : nullptr;
   }
 
   Sample* SoundEngine::getSample(int index) {
-    return voice_handler_->getSample(index);
+    return !kEffectsOnly ? voice_handler_->getSample(index) : nullptr;
   }
 
   SourceSlotModule* SoundEngine::getSourceSlot(int index) {
-    return voice_handler_->getSourceSlot(index);
+    return !kEffectsOnly ? voice_handler_->getSourceSlot(index) : nullptr;
   }
 
   MultiSampleSlot* SoundEngine::getMultiSample(int index) {
-    return voice_handler_->getSourceSlot(index)->getMultiSample();
+    return !kEffectsOnly ? voice_handler_->getSourceSlot(index)->getMultiSample() : nullptr;
   }
 
   SpeechSlot* SoundEngine::getSpeechSlot(int index) {
-    return voice_handler_->getSourceSlot(index)->getSpeech();
+    return !kEffectsOnly ? voice_handler_->getSourceSlot(index)->getSpeech() : nullptr;
   }
 
   StringSlot* SoundEngine::getStringSlot(int index) {
-    return voice_handler_->getSourceSlot(index)->getString();
+    return !kEffectsOnly ? voice_handler_->getSourceSlot(index)->getString() : nullptr;
   }
 
   void SoundEngine::rewindSpeech() {
+    if (kEffectsOnly) return;
     for (int i = 0; i < kNumOscillators; ++i)
       getSpeechSlot(i)->rewind();
   }
 
   void SoundEngine::setSpeechSongPosition(double quarters, double quarters_per_second, double seconds,
                                           double loop_start, double loop_end) {
+    if (kEffectsOnly) return;
     for (int i = 0; i < kNumOscillators; ++i)
       getSpeechSlot(i)->setSongPosition(quarters, quarters_per_second, seconds, loop_start, loop_end);
   }
@@ -846,46 +913,46 @@ namespace vital {
   }
 
   bool SoundEngine::prepareSelectedSources() {
-    return voice_handler_->prepareSelectedSources();
+    return !kEffectsOnly ? voice_handler_->prepareSelectedSources() : false;
   }
 
   LineGenerator* SoundEngine::getLfoSource(int index) {
-    return voice_handler_->getLfoSource(index);
+    return kEffectsOnly ? &fx_rack_->shapes[index] : voice_handler_->getLfoSource(index);
   }
 
   void SoundEngine::sustainOn(int channel) {
     note_monitor_.sustainOn(channel, channel);
-    voice_handler_->sustainOn(channel);
+    if (!kEffectsOnly) voice_handler_->sustainOn(channel);
   }
 
   void SoundEngine::sustainOff(int sample, int channel) {
     note_monitor_.sustainOff(channel, channel);
-    voice_handler_->sustainOff(sample, channel);
+    if (!kEffectsOnly) voice_handler_->sustainOff(sample, channel);
   }
 
   void SoundEngine::sostenutoOn(int channel) {
-    voice_handler_->sostenutoOn(channel);
+    if (!kEffectsOnly) voice_handler_->sostenutoOn(channel);
   }
 
   void SoundEngine::sostenutoOff(int sample, int channel) {
-    voice_handler_->sostenutoOff(sample, channel);
+    if (!kEffectsOnly) voice_handler_->sostenutoOff(sample, channel);
   }
 
   void SoundEngine::sustainOnRange(int from_channel, int to_channel) {
     note_monitor_.sustainOn(from_channel, to_channel);
-    voice_handler_->sustainOnRange(from_channel, to_channel);
+    if (!kEffectsOnly) voice_handler_->sustainOnRange(from_channel, to_channel);
   }
 
   void SoundEngine::sustainOffRange(int sample, int from_channel, int to_channel) {
     note_monitor_.sustainOff(from_channel, to_channel);
-    voice_handler_->sustainOffRange(sample, from_channel, to_channel);
+    if (!kEffectsOnly) voice_handler_->sustainOffRange(sample, from_channel, to_channel);
   }
 
   void SoundEngine::sostenutoOnRange(int from_channel, int to_channel) {
-    voice_handler_->sostenutoOnRange(from_channel, to_channel);
+    if (!kEffectsOnly) voice_handler_->sostenutoOnRange(from_channel, to_channel);
   }
 
   void SoundEngine::sostenutoOffRange(int sample, int from_channel, int to_channel) {
-    voice_handler_->sostenutoOffRange(sample, from_channel, to_channel);
+    if (!kEffectsOnly) voice_handler_->sostenutoOffRange(sample, from_channel, to_channel);
   }
 } // namespace vital

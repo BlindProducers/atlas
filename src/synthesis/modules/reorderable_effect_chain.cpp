@@ -97,6 +97,12 @@ namespace vital {
     unused_output_->owner = this;
     selected_effects_.fill(-2);
     for (int i = 0; i < constants::kNumEffects; ++i) {
+      // Legacy presets are converted to dynamic slots before Atlas FX loads
+      // their controls. No fixed-order effects run in the plug-in.
+      if (kEffectsOnly) {
+        effect_order_[i] = i;
+        continue;
+      }
       SynthModule* effect_module = createEffectModule(i, prefix_);
       VITAL_ASSERT(effect_module);
 
@@ -109,32 +115,97 @@ namespace vital {
       effect_order_[i] = i;
     }
 
-    for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot) {
-      const std::string slot_prefix = prefix_ + "fx_slot_" + std::to_string(slot + 1) + "_";
-      slot_types_[slot] = createBaseControl(slot_prefix + "type");
-      slot_enabled_[slot] = createBaseControl(slot_prefix + "enabled");
-      slot_outputs_[slot] = std::make_shared<Output>();
-      slot_outputs_[slot]->owner = this;
-
-      for (int effect = 0; effect < constants::kNumEffects; ++effect) {
-        SynthModule* effect_module = createEffectModule(effect, slot_prefix);
-        VITAL_ASSERT(effect_module);
-
-        // A slot processes only its selected effect, so all of its effects
-        // write one audio buffer. Their other outputs are never read.
-        effect_module->useOutput(slot_outputs_[slot].get(), 0);
-        for (int output = 1; output < effect_module->numOutputs(); ++output)
-          effect_module->useOutput(unused_output_.get(), output);
-        effect_module->releaseReplacedOutputs();
-        effect_module->shareDependencyScratch(*this);
-        addSubmodule(effect_module);
-        addProcessor(effect_module);
-        slot_effects_[slot][effect] = effect_module;
-      }
-    }
+    for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot)
+      createSlot(slot, nullptr);
 
     post_effect_order_ = createBaseControl(prefix_ + "post_effect_order");
     last_order_ = utils::encodeOrderToFloat(effect_order_, constants::kNumReorderableEffects);
+  }
+
+#ifdef ATLAS_FX_PLUGIN
+  void ReorderableEffectChain::appendSplitterSlot(control_map& added) {
+    if (allocated_slots_ >= constants::kEffectSlotCapacity) return;
+    createSlot(allocated_slots_, &added);
+    ++allocated_slots_;
+  }
+#endif
+
+  void ReorderableEffectChain::createSlot(int slot, control_map* added) {
+    const std::string slot_prefix = prefix_ + "fx_slot_" + std::to_string(slot + 1) + "_";
+    slot_types_[slot] = createBaseControl(slot_prefix + "type");
+    slot_enabled_[slot] = createBaseControl(slot_prefix + "enabled");
+#ifdef ATLAS_FX_PLUGIN
+    auto& controls = splitter_controls_[slot];
+    controls.parent = createBaseControl(slot_prefix + "split_parent");
+    controls.branch = createBaseControl(slot_prefix + "split_branch");
+    if (!added) {
+      controls.limit_two[0] = createBaseControl(slot_prefix + "split_two_limit_low");
+      controls.limit_two[1] = createBaseControl(slot_prefix + "split_two_limit_high");
+      controls.limit_three[0] = createBaseControl(slot_prefix + "split_three_limit_low");
+      controls.limit_three[1] = createBaseControl(slot_prefix + "split_three_limit_mid");
+      controls.limit_three[2] = createBaseControl(slot_prefix + "split_three_limit_high");
+    }
+    else {
+      for (const char* suffix : { "type", "enabled", "split_parent", "split_branch" })
+        added->emplace(slot_prefix + suffix, data_->controls.at(slot_prefix + suffix));
+    }
+#endif
+    slot_outputs_[slot] = std::make_shared<Output>();
+    slot_outputs_[slot]->owner = this;
+    if (added) slot_outputs_[slot]->ensureBufferSize(kMaxBufferSize);
+
+    if (!kEffectsOnly)
+      for (int effect = 0; effect < constants::kNumEffects; ++effect)
+        createSlotEffect(slot, effect, slot_prefix, added);
+  }
+
+#ifdef ATLAS_FX_PLUGIN
+  // Only instantiate a slot's effect when selected, restored or routed.
+  // Its controls then keep their addresses for undo and host automation.
+  void ReorderableEffectChain::ensureSlotEffect(int slot, int effect, control_map& added) {
+    if (slot < 0 || slot >= allocated_slots_ || effect < 0 || effect >= constants::kNumEffects ||
+        slot_effects_[slot][effect]) return;
+    createSlotEffect(slot, effect, prefix_ + "fx_slot_" + std::to_string(slot + 1) + "_", &added);
+  }
+
+  void ReorderableEffectChain::ensureSelectedSlotEffects(control_map& added) {
+    for (int slot = 0; slot < allocated_slots_; ++slot)
+      ensureSlotEffect(slot, selectedEffect(slot), added);
+  }
+
+  int ReorderableEffectChain::effectForControl(std::string_view suffix) {
+    for (int i = 0; i < constants::kNumEffects; ++i) {
+      const auto& id = strings::kEffectOrder[i];
+      if (suffix.size() <= id.size() || suffix[id.size()] != '_' || suffix.substr(0, id.size()) != id) continue;
+      const std::string prefix = "fx_slot_1_";
+      if (PreparedEffectModule::hasControl(i, prefix, [this, i, &prefix] {
+            return std::unique_ptr<SynthModule>(createEffectDsp(i, prefix));
+          }, suffix)) return i;
+    }
+    return -1;
+  }
+#endif
+
+  void ReorderableEffectChain::createSlotEffect(int slot, int effect, const std::string& slot_prefix,
+                                                 control_map* added) {
+    SynthModule* effect_module = createEffectModule(effect, slot_prefix);
+    VITAL_ASSERT(effect_module);
+    // A slot processes only its selected effect, so all of its effects
+    // write one audio buffer. Their other outputs are never read.
+    effect_module->useOutput(slot_outputs_[slot].get(), 0);
+    for (int output = 1; output < effect_module->numOutputs(); ++output)
+      effect_module->useOutput(unused_output_.get(), output);
+    effect_module->releaseReplacedOutputs();
+    effect_module->shareDependencyScratch(*this);
+    addSubmodule(effect_module);
+    addProcessor(effect_module);
+    slot_effects_[slot][effect] = effect_module;
+    if (added) {
+      effect_module->init();
+      effect_module->setSampleRate(getSampleRate());
+      effect_module->enable(false);
+      added->merge(effect_module->getControls());
+    }
   }
 
   SynthModule* ReorderableEffectChain::createEffectModule(int index, const std::string& module_prefix) {
@@ -263,9 +334,9 @@ namespace vital {
     SynthModule::init();
     // Start unused effects disabled before playback. Their initial resets
     // belong to construction, rather than the first host audio callback.
-    for (auto* module : effects_) module->enable(false);
-    for (auto& slot : slot_effects_)
-      for (auto* module : slot) module->enable(false);
+    for (auto* module : effects_) if (module) module->enable(false);
+    for (int slot = 0; slot < allocated_slots_; ++slot)
+      for (auto* module : slot_effects_[slot]) if (module) module->enable(false);
     selected_effects_.fill(-1);
   }
 
@@ -274,6 +345,16 @@ namespace vital {
     // update here; expensive DSP receives its new rate on the worker.
     SynthModule::setSampleRate(rate);
     for (auto& slot : slot_rates_) slot.fill(rate);
+  }
+
+  int ReorderableEffectChain::slotType(int slot) const {
+    return utils::iclamp(static_cast<int>(slot_types_[slot]->value() + 0.5f) - 1,
+                         -1, constants::kNumSlotEffects - 1);
+  }
+
+  int ReorderableEffectChain::selectedEffect(int slot) const {
+    const int type = slotType(slot);
+    return type < constants::kNumEffects ? type : -1;
   }
 
   void ReorderableEffectChain::configureEffect(int slot, int index) {
@@ -295,7 +376,8 @@ namespace vital {
       // Each effect's parameter controls reserve theirs when a slot first
       // selects it (reserveSelectedControls).
       SynthModule::setOversampleAmount(amount);
-      for (auto& output : slot_outputs_) output->ensureBufferSize(kMaxBufferSize * amount);
+      for (int slot = 0; slot < allocated_slots_; ++slot)
+        slot_outputs_[slot]->ensureBufferSize(kMaxBufferSize * amount);
       unused_output_->ensureBufferSize(kMaxBufferSize * amount);
       for (auto& slot : slot_oversamples_) slot.fill(amount);
       for (auto& slot : slot_rates_) slot.fill(getSampleRate() / amount);
@@ -304,10 +386,9 @@ namespace vital {
     }
     Processor::setOversampleAmount(amount);
     // Inactive effect graphs need no rate changes on the audio thread.
-    for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot) {
-      const int index = utils::iclamp(static_cast<int>(slot_types_[slot]->value() + .5f) - 1,
-                                      -1, constants::kNumEffects - 1);
-      if (index >= 0 && slot_enabled_[slot]->value()) configureEffect(slot, index);
+    for (int slot = 0; slot < allocated_slots_; ++slot) {
+      const int index = selectedEffect(slot);
+      if (index >= 0 && slot_effects_[slot][index] && slot_enabled_[slot]->value()) configureEffect(slot, index);
     }
   }
 
@@ -391,11 +472,11 @@ namespace vital {
   }
 
   void ReorderableEffectChain::setFilterTable(int slot, Wavetable* table) {
-    filterFx(slot)->setFilterTable(table);
+    if (auto* filter = filterFx(slot)) filter->setFilterTable(table);
   }
 
   void ReorderableEffectChain::prepareFilterTable(int slot) {
-    filterFx(slot)->prepareFilterTable();
+    if (auto* filter = filterFx(slot)) filter->prepareFilterTable();
   }
 
   int ReorderableEffectChain::silenceHoldSamples(int slot, int index) const {
@@ -436,10 +517,14 @@ namespace vital {
     static_assert(kMaxLatencySamples >= 2 * ParticlesModule::kMaxLatencySamples);
     int latency = 0;
     for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot) {
-      const int index = utils::iclamp(static_cast<int>(slot_types_[slot]->value() + 0.5f) - 1,
-                                      -1, constants::kNumEffects - 1);
-      if (index >= 0 && slot_enabled_[slot]->value())
-        latency += slot_effects_[slot][index]->getLatencySamples();
+      if (!slot_enabled_[slot]->value()) continue;
+      const int type = slotType(slot);
+      if (type >= 0 && type < constants::kNumEffects && slot_effects_[slot][type])
+        latency += slot_effects_[slot][type]->getLatencySamples();
+#ifdef ATLAS_FX_PLUGIN
+      else if (constants::splitterBranches(type) && splitters_[slot])
+        latency += splitterLayout(*splitters_[slot]).latency;
+#endif
     }
     return latency;
   }
@@ -447,81 +532,147 @@ namespace vital {
   void ReorderableEffectChain::processWithInput(const poly_float* audio_in, int num_samples) {
     const mono_float dc_coefficient = 1.0f - DcBlocker::coefficient(getSampleRate());
     for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot) {
-      VITAL_ASSERT(utils::isFinite(audio_in, num_samples));
-
-      const int index = utils::iclamp(static_cast<int>(slot_types_[slot]->value() + 0.5f) - 1,
-                                      -1, constants::kNumEffects - 1);
-      const bool on = index >= 0 && slot_enabled_[slot]->value();
-      const int previous = selected_effects_[slot];
-      if (previous == -2) {
-        for (int effect = 0; effect < constants::kNumEffects; ++effect) {
-          if (effect != index && slot_effects_[slot][effect]->enabled())
-            slot_effects_[slot][effect]->enable(false);
-        }
-      }
-      else if (previous >= 0 && previous != index && slot_effects_[slot][previous]->enabled())
-        slot_effects_[slot][previous]->enable(false);
-      selected_effects_[slot] = index;
-      if (previous != index) {
-        wakeSlot(slot);
-        added_dc_[slot] = 0.0f;
-      }
-      if (!on) {
-        wakeSlot(slot);
-        added_dc_[slot] = 0.0f;
-        if (index >= 0 && slot_effects_[slot][index]->enabled())
-          slot_effects_[slot][index]->enable(false);
-        continue;
-      }
-
-      configureEffect(slot, index);
-      bool enabled = slot_effects_[slot][index]->enabled();
-      if (on != enabled)
-        slot_effects_[slot][index]->enable(on);
-
-      // Effects run whether or not anything plays, so a chain left on costs
-      // CPU in silence. Once a slot's input and output have stayed below
-      // -120 dB for longer than anything it holds can take to come out
-      // (silenceHoldSamples), it passes its silent input through instead.
-      const bool input_quiet = isQuiet(audio_in, num_samples);
-      if (!input_quiet)
-        wakeSlot(slot);
-      else if (asleep_[slot]) {
-        probe_samples_[slot] += num_samples;
-        if (probe_samples_[slot] < kSleepProbeSeconds * getSampleRate())
-          continue;
-        probe_samples_[slot] = 0;
-      }
-
-      slot_effects_[slot][index]->processWithInput(audio_in, num_samples);
-      poly_float* effect_out = slot_effects_[slot][index]->output(0)->buffer;
-      if (addsDc(index))
-        removeAddedDc(added_dc_[slot], audio_in, effect_out, num_samples, dc_coefficient);
-      audio_in = effect_out;
-
-      if (input_quiet && isQuiet(audio_in, num_samples)) {
-        const int hold = silenceHoldSamples(slot, index);
-        quiet_samples_[slot] = std::min(quiet_samples_[slot] + num_samples, hold);
-        asleep_[slot] = quiet_samples_[slot] >= hold;
-        if (asleep_[slot])
-          added_dc_[slot] = 0.0f;
-      }
-      else
-        wakeSlot(slot);
+#ifdef ATLAS_FX_PLUGIN
+      if (selected_effects_[slot] == -1 && slot_types_[slot]->value() == 0.0f) continue;
+#endif
+      audio_in = processSlot(slot, audio_in, num_samples, dc_coefficient);
+#ifdef ATLAS_FX_PLUGIN
+      if (splitters_[slot])
+        audio_in = processSplitter(slot, slotType(slot), audio_in, num_samples, dc_coefficient);
+#endif
     }
 
     VITAL_ASSERT(utils::isFinite(audio_in, num_samples));
     utils::copyBuffer(output()->buffer, audio_in, num_samples);
   }
 
+  const poly_float* ReorderableEffectChain::processSlot(int slot, const poly_float* audio_in, int num_samples,
+                                                         float dc_coefficient) {
+    VITAL_ASSERT(utils::isFinite(audio_in, num_samples));
+
+    int index = selectedEffect(slot);
+#ifdef ATLAS_FX_PLUGIN
+    if (index >= 0 && !slot_effects_[slot][index]) {
+      preparation_worker_->requestControlReservation();
+      index = -1;
+    }
+#endif
+    const bool on = index >= 0 && slot_enabled_[slot]->value();
+    const int previous = selected_effects_[slot];
+    if (previous == -2) {
+      for (int effect = 0; effect < constants::kNumEffects; ++effect) {
+        if (effect != index && slot_effects_[slot][effect] && slot_effects_[slot][effect]->enabled())
+          slot_effects_[slot][effect]->enable(false);
+      }
+    }
+    else if (previous >= 0 && previous != index && slot_effects_[slot][previous]->enabled())
+      slot_effects_[slot][previous]->enable(false);
+    selected_effects_[slot] = index;
+    if (previous != index) {
+      wakeSlot(slot);
+      added_dc_[slot] = 0.0f;
+    }
+    if (!on) {
+      wakeSlot(slot);
+      added_dc_[slot] = 0.0f;
+      if (index >= 0 && slot_effects_[slot][index]->enabled())
+        slot_effects_[slot][index]->enable(false);
+      return audio_in;
+    }
+
+    configureEffect(slot, index);
+    bool enabled = slot_effects_[slot][index]->enabled();
+    if (on != enabled)
+      slot_effects_[slot][index]->enable(on);
+
+    // Effects run whether or not anything plays, so a chain left on costs
+    // CPU in silence. Once a slot's input and output have stayed below
+    // -120 dB for longer than anything it holds can take to come out
+    // (silenceHoldSamples), it passes its silent input through instead.
+    const bool input_quiet = isQuiet(audio_in, num_samples);
+    if (!input_quiet)
+      wakeSlot(slot);
+    else if (asleep_[slot]) {
+      probe_samples_[slot] += num_samples;
+      if (probe_samples_[slot] < kSleepProbeSeconds * getSampleRate())
+        return audio_in;
+      probe_samples_[slot] = 0;
+    }
+
+    slot_effects_[slot][index]->processWithInput(audio_in, num_samples);
+    poly_float* effect_out = slot_effects_[slot][index]->output(0)->buffer;
+    if (addsDc(index))
+      removeAddedDc(added_dc_[slot], audio_in, effect_out, num_samples, dc_coefficient);
+    audio_in = effect_out;
+
+    if (input_quiet && isQuiet(audio_in, num_samples)) {
+      const int hold = silenceHoldSamples(slot, index);
+      quiet_samples_[slot] = std::min(quiet_samples_[slot] + num_samples, hold);
+      asleep_[slot] = quiet_samples_[slot] >= hold;
+      if (asleep_[slot])
+        added_dc_[slot] = 0.0f;
+    }
+    else
+      wakeSlot(slot);
+    return audio_in;
+  }
+
+#ifdef ATLAS_FX_PLUGIN
+  FxSplitter::Layout ReorderableEffectChain::splitterLayout(const FxSplitter& splitter) const {
+    FxSplitter::Layout layout;
+    for (int i = 0; i < splitter.count; ++i) {
+      const auto [slot, branch] = splitter.children[i];
+      const int index = selectedEffect(slot);
+      if (index < 0 || !slot_effects_[slot][index] || !slot_enabled_[slot]->value()) continue;
+      layout.active[branch] = true;
+      layout.delays[branch] += slot_effects_[slot][index]->getLatencySamples();
+      layout.latency = std::max(layout.latency, layout.delays[branch]);
+    }
+    return layout;
+  }
+
+  const poly_float* ReorderableEffectChain::processSplitter(int slot, int type, const poly_float* input,
+                                                             int samples, float dc_coefficient) {
+    auto& splitter = *splitters_[slot];
+    if (!constants::splitterBranches(type)) return input;
+    const auto layout = splitterLayout(splitter);
+    if (!slot_enabled_[slot]->value() || !(layout.active[0] || layout.active[1] || layout.active[2])) {
+      if (splitter.last_type >= 0) {
+        for (int i = 0; i < splitter.count; ++i) {
+          const int child = splitter.children[i].slot;
+          const int index = selected_effects_[child];
+          if (index >= 0) slot_effects_[child][index]->enable(false);
+          selected_effects_[child] = -1;
+        }
+        splitter.reset();
+      }
+      return input;
+    }
+
+    const auto& controls = splitter_controls_[slot];
+    splitter.split(input, samples, type, controls, getSampleRate());
+    for (int b = 0; b < constants::splitterBranches(type); ++b)
+      splitter.processed[b] = splitter.bands[b];
+    for (int i = 0; i < splitter.count; ++i) {
+      const auto& child = splitter.children[i];
+      auto& signal = splitter.processed[child.branch];
+      signal = processSlot(child.slot, signal, samples, dc_coefficient);
+    }
+    auto* out = slot_outputs_[slot]->buffer;
+    splitter.merge(out, samples, type, controls, layout);
+    return out;
+  }
+#endif
+
   void ReorderableEffectChain::collectConvolutionModules(
       std::vector<std::pair<std::string, ConvolutionReverbModule*>>& modules) {
-    auto* legacy = static_cast<PreparedEffectModule*>(effects_[constants::kConvolutionReverb])->convolutionState();
-    if (legacy)
-      modules.emplace_back(prefix_, legacy);
+    auto* legacy = static_cast<PreparedEffectModule*>(effects_[constants::kConvolutionReverb]);
+    if (legacy && legacy->convolutionState())
+      modules.emplace_back(prefix_, legacy->convolutionState());
 
-    for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot) {
-      auto* module = static_cast<PreparedEffectModule*>(slot_effects_[slot][constants::kConvolutionReverb])->convolutionState();
+    for (int slot = 0; slot < allocated_slots_; ++slot) {
+      auto* shell = static_cast<PreparedEffectModule*>(slot_effects_[slot][constants::kConvolutionReverb]);
+      auto* module = shell ? shell->convolutionState() : nullptr;
       if (module)
         modules.emplace_back(prefix_ + "fx_slot_" + std::to_string(slot + 1) + "_", module);
     }
@@ -530,17 +681,34 @@ namespace vital {
   void ReorderableEffectChain::stopPreparation() {
     for (auto* module : effects_)
       if (auto* prepared = dynamic_cast<PreparedEffectModule*>(module)) prepared->stopPreparation();
-    for (auto& slot : slot_effects_)
-      for (auto* module : slot)
+    for (int slot = 0; slot < allocated_slots_; ++slot)
+      for (auto* module : slot_effects_[slot])
         if (auto* prepared = dynamic_cast<PreparedEffectModule*>(module)) prepared->stopPreparation();
   }
 
   ReorderableEffectChain::~ReorderableEffectChain() { stopPreparation(); }
 
   void ReorderableEffectChain::reserveSelectedControls() {
-    for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot) {
-      const int index = utils::iclamp(static_cast<int>(slot_types_[slot]->value() + 0.5f) - 1,
-                                      -1, constants::kNumEffects - 1);
+#ifdef ATLAS_FX_PLUGIN
+    // Membership changes only while processing is stopped. Keep the audio
+    // callback proportional to the effects in each splitter.
+    for (auto& splitter : splitters_) if (splitter) splitter->count = 0;
+    for (int child = constants::kMaxEffectSlots; child < allocated_slots_; ++child) {
+      if (selectedEffect(child) < 0) continue;
+      const auto& controls = splitter_controls_[child];
+      const int parent = int(controls.parent->value()) - 1;
+      const int branch = int(controls.branch->value());
+      if (parent < 0 || parent >= constants::kMaxEffectSlots || branch < 0 ||
+          branch >= constants::splitterBranches(slotType(parent))) continue;
+      auto& splitter = splitters_[parent];
+      if (!splitter) splitter = std::make_shared<FxSplitter>();
+      if (splitter->count < constants::kMaxSplitterEffects)
+        splitter->children[splitter->count++] = { child, branch };
+    }
+    for (auto& splitter : splitters_) if (splitter && !splitter->count) splitter.reset();
+#endif
+    for (int slot = 0; slot < allocated_slots_; ++slot) {
+      const int index = selectedEffect(slot);
       if (index < 0) continue;
       if (auto* prepared = dynamic_cast<PreparedEffectModule*>(slot_effects_[slot][index]))
         prepared->reserveControls();
@@ -554,9 +722,8 @@ namespace vital {
     };
     for (auto* module : effects_)
       park(module);
-    for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot) {
-      const int index = utils::iclamp(static_cast<int>(slot_types_[slot]->value() + 0.5f) - 1,
-                                      -1, constants::kNumEffects - 1);
+    for (int slot = 0; slot < allocated_slots_; ++slot) {
+      const int index = selectedEffect(slot);
       for (int effect = 0; effect < constants::kNumEffects; ++effect)
         if (effect != index) park(slot_effects_[slot][effect]);
     }
@@ -571,7 +738,7 @@ namespace vital {
     };
     const std::string slots = prefix_ + "fx_slot_";
     if (name.compare(0, slots.size(), slots) == 0) {
-      for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot) {
+      for (int slot = 0; slot < allocated_slots_; ++slot) {
         const std::string slot_prefix = slots + std::to_string(slot + 1) + "_";
         if (name.compare(0, slot_prefix.size(), slot_prefix) != 0)
           continue;
@@ -588,10 +755,9 @@ namespace vital {
 
   void ReorderableEffectChain::prepareSelectedEffects() {
     reserveSelectedControls();
-    for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot) {
-      const int index = utils::iclamp(static_cast<int>(slot_types_[slot]->value() + 0.5f) - 1,
-                                      -1, constants::kNumEffects - 1);
-      if (index < 0 || !slot_enabled_[slot]->value()) continue;
+    for (int slot = 0; slot < allocated_slots_; ++slot) {
+      const int index = selectedEffect(slot);
+      if (index < 0 || !slot_effects_[slot][index] || !slot_enabled_[slot]->value()) continue;
       configureEffect(slot, index);
       auto* module = slot_effects_[slot][index];
       if (!module->enabled()) module->enable(true);
@@ -601,21 +767,32 @@ namespace vital {
   }
 
   void ReorderableEffectChain::hardReset() {
-    for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot)
+    for (int slot = 0; slot < allocated_slots_; ++slot)
       wakeSlot(slot);
     added_dc_.fill(0.0f);
+#ifdef ATLAS_FX_PLUGIN
+    for (auto& splitter : splitters_) if (splitter) splitter->reset();
+#endif
+    if (kEffectsOnly && RealtimeEffectScope::active()) {
+      // Bypassing Atlas FX only needs to clear the slots that just ran.
+      for (int slot = 0; slot < allocated_slots_; ++slot) {
+        const int index = selected_effects_[slot];
+        if (index >= 0) slot_effects_[slot][index]->hardReset();
+      }
+      return;
+    }
     for (int i = 0; i < constants::kNumEffects; ++i)
-      effects_[i]->hardReset();
-    for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot)
+      if (effects_[i]) effects_[i]->hardReset();
+    for (int slot = 0; slot < allocated_slots_; ++slot)
       for (int effect = 0; effect < constants::kNumEffects; ++effect)
-        slot_effects_[slot][effect]->hardReset();
+        if (auto* module = slot_effects_[slot][effect]) module->hardReset();
   }
 
   void ReorderableEffectChain::enable(bool on) {
     if (on != enabled()) {
       SynthModule::enable(on);
       selected_effects_.fill(-2);
-      for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot)
+      for (int slot = 0; slot < allocated_slots_; ++slot)
         wakeSlot(slot);
     }
   }
@@ -623,10 +800,9 @@ namespace vital {
   void ReorderableEffectChain::correctToTime(double seconds) {
     // Read the pending selection, not the last processed one: this runs before
     // processWithInput and must synchronize an effect on its first active block.
-    for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot) {
-      const int index = utils::iclamp(static_cast<int>(slot_types_[slot]->value() + 0.5f) - 1,
-                                      -1, constants::kNumEffects - 1);
-      if (index >= 0 && slot_enabled_[slot]->value()) {
+    for (int slot = 0; slot < allocated_slots_; ++slot) {
+      const int index = selectedEffect(slot);
+      if (index >= 0 && slot_effects_[slot][index] && slot_enabled_[slot]->value()) {
         configureEffect(slot, index);
         slot_effects_[slot][index]->correctToTime(seconds);
       }

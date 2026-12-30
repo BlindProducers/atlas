@@ -50,6 +50,7 @@ namespace vital {
   std::atomic<int> ConvolutionIrWorker::live_worker_count_ { 0 };
 
   ConvolutionIrWorker::ConvolutionIrWorker() {
+    if (kEffectsOnly) return;
     // State-only slots also register here so file loading can run off the UI
     // thread. Leave room for the four chains and their live prepared engines.
     modules_.reserve(128);
@@ -63,9 +64,10 @@ namespace vital {
       shutdown_ = true;
     }
     signal_.notify_all();
-    if (thread_.joinable())
+    if (thread_.joinable()) {
       thread_.join();
-    live_worker_count_.fetch_sub(1, std::memory_order_relaxed);
+      live_worker_count_.fetch_sub(1, std::memory_order_relaxed);
+    }
   }
 
   void ConvolutionIrWorker::registerModule(ConvolutionReverbModule* module) {
@@ -73,6 +75,10 @@ namespace vital {
       return;
     std::lock_guard<std::mutex> lock(mutex_);
     VITAL_ASSERT(std::find(modules_.begin(), modules_.end(), module) == modules_.end());
+    if (kEffectsOnly && !thread_.joinable()) {
+      thread_ = std::thread([this] { run(); });
+      live_worker_count_.fetch_add(1, std::memory_order_relaxed);
+    }
     modules_.push_back(module);
   }
 

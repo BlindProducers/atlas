@@ -19,10 +19,14 @@
 #include "synth_module.h"
 
 #include "synth_constants.h"
+#ifdef ATLAS_FX_PLUGIN
+#include "fx_splitter.h"
+#endif
 
 #include <memory>
 #include <array>
 #include <utility>
+#include <string_view>
 #include <vector>
 
 namespace vital {
@@ -66,7 +70,21 @@ namespace vital {
       int silenceHoldSamples(int slot, int index) const;
       void wakeSlot(int slot) { asleep_[slot] = false; quiet_samples_[slot] = 0; probe_samples_[slot] = 0; }
 
+      int numSlots() const { return allocated_slots_; }
       int getLatencySamples() const override;
+#ifdef ATLAS_FX_PLUGIN
+      // Append a child slot with processing stopped. Existing control addresses stay valid.
+      void appendSplitterSlot(control_map& added);
+      void ensureSlotEffect(int slot, int effect, control_map& added);
+      void ensureSelectedSlotEffects(control_map& added);
+      int effectForControl(std::string_view suffix);
+      void setCrossovers(int slot, Output* two, Output* low, Output* high) {
+        auto& controls = splitter_controls_[slot];
+        controls.two = two;
+        controls.low = low;
+        controls.high = high;
+      }
+#endif
       // Largest supported spectral FFT, in each of the twenty serial slots.
       static constexpr int kMaxLatencySamples = constants::kMaxEffectSlots * 8192;
 
@@ -99,6 +117,18 @@ namespace vital {
       void setOversampleAmount(int amount) override;
 
     protected:
+      int allocated_slots_ = constants::kMaxEffectSlots;
+      void createSlot(int slot, control_map* added);
+      void createSlotEffect(int slot, int effect, const std::string& prefix, control_map* added);
+      int slotType(int slot) const;
+      int selectedEffect(int slot) const;
+      const poly_float* processSlot(int slot, const poly_float* input, int samples, float dc_coefficient);
+#ifdef ATLAS_FX_PLUGIN
+      FxSplitter::Layout splitterLayout(const FxSplitter& splitter) const;
+      const poly_float* processSplitter(int slot, int type, const poly_float* input, int samples, float dc_coefficient);
+      FxSplitter::Controls splitter_controls_[constants::kEffectSlotCapacity];
+      std::shared_ptr<FxSplitter> splitters_[constants::kMaxEffectSlots];
+#endif
       void configureEffect(int slot, int index);
       SynthModule* createEffectDsp(int index, const std::string& module_prefix);
       SynthModule* createEffectModule(int index, const std::string& module_prefix);
@@ -111,26 +141,26 @@ namespace vital {
       std::string prefix_;
       std::shared_ptr<ConvolutionIrWorker> convolution_worker_;
       std::shared_ptr<EffectPreparationWorker> preparation_worker_;
-      SynthModule* effects_[constants::kNumEffects];
+      SynthModule* effects_[constants::kNumEffects] {};
       Value* effects_on_[constants::kNumEffects];
       Value* effect_order_slots_[constants::kNumEffects];
-      SynthModule* slot_effects_[constants::kMaxEffectSlots][constants::kNumEffects];
-      Value* slot_types_[constants::kMaxEffectSlots];
-      Value* slot_enabled_[constants::kMaxEffectSlots];
-      std::array<std::shared_ptr<Output>, constants::kMaxEffectSlots> slot_outputs_;
+      SynthModule* slot_effects_[constants::kEffectSlotCapacity][constants::kNumEffects] {};
+      Value* slot_types_[constants::kEffectSlotCapacity];
+      Value* slot_enabled_[constants::kEffectSlotCapacity];
+      std::array<std::shared_ptr<Output>, constants::kEffectSlotCapacity> slot_outputs_;
       std::shared_ptr<Output> unused_output_;
       // -2 requires a full reconciliation (initial use or recursive enable).
-      std::array<int, constants::kMaxEffectSlots> selected_effects_;
-      std::array<std::array<int, constants::kNumEffects>, constants::kMaxEffectSlots> slot_rates_ {}, slot_oversamples_ {};
+      std::array<int, constants::kEffectSlotCapacity> selected_effects_;
+      std::array<std::array<int, constants::kNumEffects>, constants::kEffectSlotCapacity> slot_rates_ {}, slot_oversamples_ {};
       bool buffers_prepared_ = false;
       // A slot whose input and output have stayed silent for its hold time
       // sleeps: its input passes through and the effect only runs a block now
       // and then, to notice it making sound again (a noise control turned up).
-      std::array<int, constants::kMaxEffectSlots> quiet_samples_ {};
-      std::array<int, constants::kMaxEffectSlots> probe_samples_ {};
-      std::array<bool, constants::kMaxEffectSlots> asleep_ {};
+      std::array<int, constants::kEffectSlotCapacity> quiet_samples_ {};
+      std::array<int, constants::kEffectSlotCapacity> probe_samples_ {};
+      std::array<bool, constants::kEffectSlotCapacity> asleep_ {};
       // What each slot's effect added below 5 Hz, taken back out of its output.
-      std::array<poly_float, constants::kMaxEffectSlots> added_dc_ {};
+      std::array<poly_float, constants::kEffectSlotCapacity> added_dc_ {};
       Value* post_effect_order_;
       int effect_order_[constants::kNumEffects];
       float last_order_;

@@ -28,6 +28,7 @@
 #include "sample_slices.h"
 #include "sample_source.h"
 #include "sound_engine.h"
+#include "reorderable_effect_chain.h"
 #include "value_switch.h"
 #include "load_save.h"
 #include "library_layout.h"
@@ -72,9 +73,9 @@ namespace {
   }
 
   bool sourceUsesControllerSmoothing(const std::string& source) {
-    // Surge smooths performance controllers and custom controllers before
-    // applying their routings. Mod Wheel already has one shared audio-rate
-    // smoother in Atlas, so do not smooth it a second time per connection.
+    // The synth already smooths Mod wheel in its voice graph. Atlas FX
+    // smooths both wheels here, only when they have a destination.
+    if (source == "mod_wheel") return vital::kEffectsOnly;
     return source == "aftertouch" || source == "slide" || source == "pitch_wheel" ||
            source.rfind("macro_control_", 0) == 0;
   }
@@ -161,38 +162,7 @@ SynthBase::SynthBase() : expired_(false) {
   expired_ = LoadSave::isExpired();
   engine_ = std::make_unique<vital::SoundEngine>();
   engine_->setTuning(&tuning_);
-  multisample_manager_ = std::make_unique<vital::multisample::Manager>(
-      [this](int slot, std::shared_ptr<const vital::multisample::Instrument> instrument, bool keep_sounding) {
-        vital::MultiSampleSlot* target = engine_->getMultiSample(slot);
-        // Freeing an instrument's audio can take a while: keep it out of the lock.
-        std::shared_ptr<const vital::multisample::Instrument> previous = target->instrument();
-        std::shared_ptr<const vital::multisample::Instrument> retired = target->retired();
-        // A lock, not pauseProcessing: this also runs inside a paused preset load.
-        ScopedLock lock(getCriticalSection());
-        target->setInstrument(std::move(instrument), keep_sounding);
-      });
-  speech_manager_ = std::make_unique<vital::speech::Manager>(
-      [this](int slot, std::shared_ptr<const vital::speech::Phrase> phrase) {
-        vital::SpeechSlot* target = engine_->getSpeechSlot(slot);
-        // Free the phrases it drops outside the lock.
-        std::shared_ptr<const vital::speech::Phrase> previous = target->phrase();
-        std::shared_ptr<const vital::speech::Phrase> retired = target->retired();
-        ScopedLock lock(getCriticalSection());
-        target->setPhrase(std::move(phrase));
-      },
-      [this](int slot) {
-        vital::speech::Manager::Voice voice;
-        const std::string prefix = vital::source_types::slotPrefix(slot);
-        auto value = [this](const std::string& name, float fallback) {
-          const auto found = controls_.find(name);
-          return found == controls_.end() ? fallback : found->second->value();
-        };
-        voice.active = static_cast<int>(value(prefix + "type", 0.0f) + 0.5f) == vital::source_types::kSpeech;
-        voice.language = static_cast<int>(value(prefix + "speech_language", 0.0f) + 0.5f);
-        voice.variant = static_cast<int>(value(prefix + "speech_variant", 0.0f) + 0.5f);
-        voice.spoken = static_cast<int>(value(prefix + "speech_mode", 0.0f) + 0.5f) == 1;
-        return voice;
-      });
+  if (!vital::kEffectsOnly) createInstrumentManagers();
 
   mod_connections_.reserve(vital::kMaxModulationConnections);
 
@@ -227,7 +197,7 @@ SynthBase::SynthBase() : expired_(false) {
     if (!wavetable_render_pending_[i] && wavetable_creators_[i] != nullptr)
       wavetable_creators_[i]->render();
   }
-  for (int arp = 0; arp < vital::kNumArpeggiators; ++arp) {
+  for (int arp = 0; !vital::kEffectsOnly && arp < vital::kNumArpeggiators; ++arp) {
     const std::string prefix = "arp_" + std::to_string(arp + 1) + "_";
     for (size_t i = 0; i < kArpeggiatorControlNames.size(); ++i) {
       const std::string name = prefix + kArpeggiatorControlNames[i];
@@ -259,18 +229,11 @@ SynthBase::SynthBase() : expired_(false) {
                                                        findControl(prefix + "string_hammer_reach"),
                                                        findControl(prefix + "string_decay") };
   }
-  const std::string compression_suffix = "spectral_compressor_compression";
-  for (const auto& control : controls_) {
-    const auto& name = control.first;
-    if (name.size() >= compression_suffix.size() &&
-        name.compare(name.size() - compression_suffix.size(), compression_suffix.size(), compression_suffix) == 0) {
-      const auto prefix = name.substr(0, name.size() - std::string("compression").size());
-      spectral_compression_targets_[name] = {{ prefix + "downward", prefix + "upward" }};
-    }
-  }
+  indexCompressionControls(controls_);
   for (const auto& control : controls_)
     if (!isEffectParameter(control.first))
       pending_gui_updates_.try_emplace(control.first);
+  if (vital::kEffectsOnly) return;
   for (int arp = 0; arp < vital::kNumArpeggiators; ++arp) {
     for (int destination = 0; destination < kNumArpDestinations; ++destination) {
       const int64 seed = 0x41544c4153415250ll + arp * kNumArpDestinations + destination;
@@ -283,6 +246,93 @@ SynthBase::SynthBase() : expired_(false) {
   Startup::doStartupChecks(midi_manager_.get());
   if (LoadSave::shouldScanDownloads())
     downloaded_presets_imported_ = LoadSave::scanDownloadsForPresets();
+}
+
+void SynthBase::indexCompressionControls(const vital::control_map& controls) {
+  const std::string compression_suffix = "spectral_compressor_compression";
+  for (const auto& control : controls) {
+    const auto& name = control.first;
+    if (name.size() >= compression_suffix.size() &&
+        name.compare(name.size() - compression_suffix.size(), compression_suffix.size(), compression_suffix) == 0) {
+      const auto prefix = name.substr(0, name.size() - std::string("compression").size());
+      spectral_compression_targets_[name] = {{ prefix + "downward", prefix + "upward" }};
+    }
+  }
+}
+
+#ifdef ATLAS_FX_PLUGIN
+// Extend the graph only with playback stopped or the callback lock held.
+void SynthBase::registerEffectControls(vital::control_map& added) {
+  if (added.empty()) return;
+  for (const auto& entry : added)
+    vital::Parameters::lookup_.findDetails(entry.first);
+  indexCompressionControls(added);
+  trackEffectControls(added);
+  controls_.merge(added);
+}
+
+void SynthBase::ensureEffectSlots(int chain, int count) {
+  if (chain < 0 || chain > vital::kNumEffectBuses || count > vital::constants::kEffectSlotCapacity) return;
+  auto* rack = engine_->effectChain(chain);
+  vital::control_map added;
+  while (rack->numSlots() < count) rack->appendSplitterSlot(added);
+  registerEffectControls(added);
+}
+
+void SynthBase::ensureEffectType(int chain, int slot, int effect) {
+  if (chain < 0 || chain > vital::kNumEffectBuses) return;
+  vital::control_map added;
+  engine_->effectChain(chain)->ensureSlotEffect(slot, effect, added);
+  registerEffectControls(added);
+}
+
+void SynthBase::ensureEffectControl(const std::string& name, float type) {
+  const vital::FxSlotParameter id(name);
+  if (id.slot < 0) return;
+  auto* rack = engine_->effectChain(id.chain);
+  if (id.slot >= rack->numSlots()) return;
+  if (id.suffix == "type") {
+    if (type >= 0.5f && type < vital::constants::kNumEffects + 0.5f)
+      ensureEffectType(id.chain, id.slot, int(type + 0.5f) - 1);
+  }
+  else if (!controls_.count(name))
+    ensureEffectType(id.chain, id.slot, rack->effectForControl(id.suffix));
+}
+#endif
+
+void SynthBase::createInstrumentManagers() {
+  multisample_manager_ = std::make_unique<vital::multisample::Manager>(
+      [this](int slot, std::shared_ptr<const vital::multisample::Instrument> instrument, bool keep_sounding) {
+        vital::MultiSampleSlot* target = engine_->getMultiSample(slot);
+        // Freeing an instrument's audio can take a while: keep it out of the lock.
+        std::shared_ptr<const vital::multisample::Instrument> previous = target->instrument();
+        std::shared_ptr<const vital::multisample::Instrument> retired = target->retired();
+        // A lock, not pauseProcessing: this also runs inside a paused preset load.
+        ScopedLock lock(getCriticalSection());
+        target->setInstrument(std::move(instrument), keep_sounding);
+      });
+  speech_manager_ = std::make_unique<vital::speech::Manager>(
+      [this](int slot, std::shared_ptr<const vital::speech::Phrase> phrase) {
+        vital::SpeechSlot* target = engine_->getSpeechSlot(slot);
+        // Free the phrases it drops outside the lock.
+        std::shared_ptr<const vital::speech::Phrase> previous = target->phrase();
+        std::shared_ptr<const vital::speech::Phrase> retired = target->retired();
+        ScopedLock lock(getCriticalSection());
+        target->setPhrase(std::move(phrase));
+      },
+      [this](int slot) {
+        vital::speech::Manager::Voice voice;
+        const std::string prefix = vital::source_types::slotPrefix(slot);
+        auto value = [this](const std::string& name, float fallback) {
+          const auto found = controls_.find(name);
+          return found == controls_.end() ? fallback : found->second->value();
+        };
+        voice.active = static_cast<int>(value(prefix + "type", 0.0f) + 0.5f) == vital::source_types::kSpeech;
+        voice.language = static_cast<int>(value(prefix + "speech_language", 0.0f) + 0.5f);
+        voice.variant = static_cast<int>(value(prefix + "speech_variant", 0.0f) + 0.5f);
+        voice.spoken = static_cast<int>(value(prefix + "speech_mode", 0.0f) + 0.5f) == 1;
+        return voice;
+      });
 }
 
 SynthBase::~SynthBase() {
@@ -461,6 +511,12 @@ void SynthBase::scheduleEffectControlReservation() {
 }
 
 void SynthBase::updateEffectShells() {
+#ifdef ATLAS_FX_PLUGIN
+  vital::control_map added;
+  for (int chain = 0; chain <= vital::kNumEffectBuses; ++chain)
+    engine_->effectChain(chain)->ensureSelectedSlotEffects(added);
+  registerEffectControls(added);
+#endif
   processModulationChanges();
   engine_->parkUnselectedEffects();
   engine_->reserveSelectedEffectControls();
@@ -637,6 +693,9 @@ void SynthBase::valueChanged(const std::string& name, vital::mono_float value) {
     return;
   vital::Value* control = found->second;
   const bool changed = control->value() != value;
+#ifdef ATLAS_FX_PLUGIN
+  control->set(value);
+#else
   // On Windows the voice filters hold delay memory only while its model is
   // selected: selecting it reserves the memory before the audio thread can
   // see the new model, and leaving it frees the memory afterwards.
@@ -686,8 +745,17 @@ void SynthBase::valueChanged(const std::string& name, vital::mono_float value) {
     resetSpeechControl(prefix + "_speech_formant");
     resetSpeechControl(prefix + "_speech_breath");
   }
-  if (changed && isEffectSlotTypeControl(name))
-    scheduleEffectControlReservation();
+#endif
+  if (changed && isEffectSlotTypeControl(name)) {
+#ifdef ATLAS_FX_PLUGIN
+    // A bulk edit needs its new controls now. Reconcile all the effects
+    // together when playback resumes.
+    if (isProcessingPaused() && MessageManager::existsAndIsCurrentThread())
+      ensureEffectControl(name, value);
+    else
+#endif
+      scheduleEffectControlReservation();
+  }
   // Filter Table allocates its convolution buffers when a filter first selects it.
   if (static_cast<int>(value + 0.5f) == vital::constants::kFilterTable) {
     const std::string filter_prefix = filterPrefixForModelControl(name);
@@ -873,10 +941,14 @@ void SynthBase::presetChangedThroughMidi(File preset) {
 
 void SynthBase::valueChangedExternal(const std::string& name, vital::mono_float value) {
   valueChanged(name, value);
-  if (name == "mod_wheel")
-    engine_->setModWheelAllChannels(value);
-  else if (name == "pitch_wheel")
-    engine_->setZonedPitchWheel(value, 0, vital::kNumMidiChannels - 1);
+  // Atlas FX reads both wheel positions on the audio thread, including
+  // pitch for note tracking. Only the synth forwards changes to voices.
+  if (!vital::kEffectsOnly) {
+    if (name == "mod_wheel")
+      engine_->setModWheelAllChannels(value);
+    else if (name == "pitch_wheel")
+      engine_->setZonedPitchWheel(value, 0, vital::kNumMidiChannels - 1);
+  }
 
   queueGuiControlUpdate(name, value);
 }
@@ -911,8 +983,8 @@ vital::modulation_change SynthBase::createModulationChange(vital::ModulationConn
   VITAL_ASSERT(change.mono_modulation_switch != nullptr);
 
   change.destination_scale = vital::Parameters::getParameterRange(connection->destination_name);
-  change.poly_modulation_switch = engine_->getPolyModulationSwitch(connection->destination_name);
-  change.poly_destination = engine_->getPolyModulationDestination(connection->destination_name);
+  change.poly_modulation_switch = vital::kEffectsOnly ? nullptr : engine_->getPolyModulationSwitch(connection->destination_name);
+  change.poly_destination = vital::kEffectsOnly ? nullptr : engine_->getPolyModulationDestination(connection->destination_name);
   if (change.poly_destination == nullptr) {
     // A parameter outside the voices follows the wheel itself, not one
     // voice's: it has no voice to read once the notes end, and used to stay
@@ -947,7 +1019,7 @@ bool SynthBase::isInvalidConnection(const vital::modulation_change& change) {
   // registered as modulation destinations, so the engine has no destination to plug into.
   // Connecting to one would dereference a null destination on the audio thread, so treat any
   // change with a missing destination as invalid here rather than letting it reach the engine.
-  if (change.mono_destination == nullptr)
+  if (change.mono_destination == nullptr || (vital::kEffectsOnly && change.source == nullptr))
     return true;
   return change.poly_destination && change.poly_destination->router() == change.modulation_processor;
 }
@@ -968,7 +1040,12 @@ void SynthBase::prepareModulationDestination(const std::string& destination) {
   // A parked effect has no modulation wiring; build the destination's (it
   // stays while a route reaches it). This changes the graph, so the audio
   // thread must be out of it.
-  changeEngine(*this, [&] { engine_->wireModulationDestination(destination); });
+  changeEngine(*this, [&] {
+#ifdef ATLAS_FX_PLUGIN
+    ensureEffectControl(destination);
+#endif
+    engine_->wireModulationDestination(destination);
+  });
 }
 
 void SynthBase::connectModulation(vital::ModulationConnection* connection) {
@@ -985,7 +1062,12 @@ void SynthBase::connectModulation(vital::ModulationConnection* connection) {
   else if (mod_connections_.count(connection) == 0) {
     change.disconnecting = false;
     mod_connections_.push_back(connection);
-    modulation_change_queue_.enqueue(change);
+    // A new connection can grow the destination's inputs. Make that graph
+    // change on the thread editing the FX rack, before the next audio block.
+    if (vital::kEffectsOnly)
+      changeEngine(*this, [&] { engine_->connectModulation(change); });
+    else
+      modulation_change_queue_.enqueue(change);
   }
 }
 
@@ -1038,7 +1120,10 @@ void SynthBase::disconnectModulation(vital::ModulationConnection* connection) {
 
   mod_connections_.remove(connection);
   change.disconnecting = true;
-  modulation_change_queue_.enqueue(change);
+  if (vital::kEffectsOnly)
+    changeEngine(*this, [&] { engine_->disconnectModulation(change); });
+  else
+    modulation_change_queue_.enqueue(change);
 }
 
 void SynthBase::disconnectModulation(const std::string& source, const std::string& destination) {
@@ -1198,6 +1283,7 @@ vital::Sample* SynthBase::getSample(int index) {
 }
 
 void SynthBase::prepareSelectedSources() {
+  if (vital::kEffectsOnly) return;
   // Wavetables exist only for the slots that play them. A slot leaving the
   // wavetable group drops its table to one frame (the creator keeps the state);
   // a slot joining it renders the table it was holding back.
@@ -1227,6 +1313,7 @@ void SynthBase::prepareSelectedSources() {
 }
 
 void SynthBase::prepareSourceEngines() {
+  if (vital::kEffectsOnly) return;
   // A slot changing type gets a new engine, with its own modulation
   // destinations. Routes into a parameter of the type it leaves are dropped.
   // The others (level, pan, the FM/RM amounts) are lifted off the old engine
@@ -1327,8 +1414,8 @@ int SynthBase::getSampleRate() {
 void SynthBase::initEngine() {
   clearPendingGuiUpdates();
   clearModulations();
-  multisample_manager_->clearAll();
-  speech_manager_->clearAll();
+  if (multisample_manager_) multisample_manager_->clearAll();
+  if (speech_manager_) speech_manager_->clearAll();
   if (getWavetableCreator(0)) {
     for (int i = 0; i < vital::kNumOscillators; ++i)
       getWavetableCreator(i)->initBasicShapes();
@@ -1619,8 +1706,10 @@ bool SynthBase::saveCopyToFile(File preset) {
 bool SynthBase::writePresetFile(const File& preset, std::string* error) {
   namespace multisample = vital::multisample;
   // Loads still running would change what the state names.
-  multisample_manager_->waitForPendingLoads(120000);
-  multisample_manager_->processPendingResults();
+  if (multisample_manager_) {
+    multisample_manager_->waitForPendingLoads(120000);
+    multisample_manager_->processPendingResults();
+  }
 
   json data = saveToJson();
   std::vector<multisample::container::Instrument> instruments;
@@ -1632,7 +1721,7 @@ bool SynthBase::writePresetFile(const File& preset, std::string* error) {
   const atlas::library::Location location = atlas::library::locate(preset, data_directory);
   const bool into_bank = location.in_kind && location.kind == atlas::library::Kind::kPresets && location.bank.isNotEmpty();
   const File library = into_bank ? atlas::library::libraryDirectory(location.library, data_directory) : File();
-  for (int slot = 0; slot < vital::kNumOscillators; ++slot) {
+  for (int slot = 0; multisample_manager_ && slot < vital::kNumOscillators; ++slot) {
     const std::string key = vital::source_types::slotPrefix(slot) + "multisample";
     if (!settings.count(key))
       continue;

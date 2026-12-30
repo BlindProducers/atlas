@@ -110,6 +110,20 @@ juce_add_plugin(Atlas
   EDITOR_WANTS_KEYBOARD_FOCUS TRUE
   COPY_PLUGIN_AFTER_BUILD FALSE)
 
+juce_add_plugin(AtlasFX
+  COMPANY_NAME "Blind Producers"
+  BUNDLE_ID "plugins.alessio.atlasfx"
+  PLUGIN_MANUFACTURER_CODE Alss
+  PLUGIN_CODE Atfx
+  FORMATS ${ATLAS_PLUGIN_FORMATS}
+  PRODUCT_NAME "Atlas FX"
+  IS_SYNTH FALSE
+  NEEDS_MIDI_INPUT TRUE
+  VST3_CATEGORIES Fx
+  EDITOR_WANTS_KEYBOARD_FOCUS TRUE
+  COPY_PLUGIN_AFTER_BUILD FALSE)
+target_compile_definitions(AtlasFX PUBLIC ATLAS_FX_PLUGIN=1)
+
 # JUCE hides a plugin's C and C++ symbols but not its Objective-C++ ones, and
 # on macOS every JUCE module is an Objective-C++ file. Exported, JUCE's weak
 # symbols merged with those of any other image in the process that exports
@@ -118,12 +132,14 @@ juce_add_plugin(Atlas
 # freed a pointer it never allocated.
 if(APPLE)
   list(TRANSFORM ATLAS_PLUGIN_FORMATS PREPEND Atlas_ OUTPUT_VARIABLE atlas_format_targets)
-  set_target_properties(Atlas ${atlas_format_targets} PROPERTIES
+  list(TRANSFORM ATLAS_PLUGIN_FORMATS PREPEND AtlasFX_ OUTPUT_VARIABLE atlas_fx_format_targets)
+  set_target_properties(Atlas AtlasFX ${atlas_format_targets} ${atlas_fx_format_targets} PROPERTIES
     OBJC_VISIBILITY_PRESET hidden
     OBJCXX_VISIBILITY_PRESET hidden)
 endif()
 
 juce_generate_juce_header(Atlas)
+juce_generate_juce_header(AtlasFX)
 
 # The OpenWurli port reproduces the Rust's separate multiplies and adds: no
 # FMA contraction and no fast-math, or it drifts from the reference renders.
@@ -224,15 +240,7 @@ set(ATLAS_DISTORTION_MODES_SOURCES src/synthesis/effects/distortion_modes/distor
 # target built against Atlas compiles JUCE's FFT and fourier_transform.h the
 # same way (they must all agree).
 option(ATLAS_USE_PFFFT "Use PFFFT for every FFT" ON)
-if(ATLAS_USE_PFFFT)
-  target_sources(Atlas PRIVATE third_party/pffft/pffft.c)
-  target_include_directories(Atlas PUBLIC third_party/pffft)
-  target_compile_definitions(Atlas PUBLIC ATLAS_USE_PFFFT=1 JUCE_DSP_USE_PFFFT=1)
-else()
-  target_compile_definitions(Atlas PUBLIC ATLAS_USE_PFFFT=0)
-endif()
-
-target_sources(Atlas PRIVATE
+set(ATLAS_PLUGIN_SOURCES
   # Spectral effects keep IEEE semantics outside the fast-math synthesis unity build.
   src/synthesis/effects/suppressor/suppressor_engine.cpp
   # The Sample type's time and pitch stretcher (Signalsmith Stretch, header-only):
@@ -340,15 +348,6 @@ target_sources(Atlas PRIVATE
   src/unity_build/common.cpp
   src/unity_build/synthesis.cpp
   src/unity_build/plugin.cpp)
-# The keychain on macOS, Credential Manager on Windows. juce_core links both
-# already (Security in its module header, advapi32 by #pragma); named here so
-# the credential store does not lean on that.
-if(APPLE)
-  target_link_libraries(Atlas PRIVATE "-framework Security" "-framework CoreFoundation")
-elseif(WIN32)
-  target_link_libraries(Atlas PRIVATE advapi32)
-endif()
-
 # Rust's all-pass recurrences use separate multiply/add operations. Do not
 # contract these into FMA or apply Atlas's unity fast-math transformations.
 # On MSVC /fp:precise does both (it stopped contracting in VS 2022 17.0) and
@@ -526,7 +525,7 @@ endif()
 add_subdirectory(third_party/opus opus EXCLUDE_FROM_ALL)
 set_property(TARGET opus PROPERTY POSITION_INDEPENDENT_CODE ON)
 
-target_include_directories(Atlas PRIVATE
+set(ATLAS_PLUGIN_INCLUDES
   src/common
   src/common/multisample
   src/common/speech
@@ -569,32 +568,53 @@ if(NOT ATLAS_OFFICIAL_RELEASE AND EXISTS "${ATLAS_RELEASE_WORKFLOW}")
 endif()
 message(STATUS "Atlas ${PROJECT_VERSION} ${ATLAS_PRERELEASE}")
 
-target_compile_definitions(Atlas PRIVATE
-  ATLAS_PRERELEASE="${ATLAS_PRERELEASE}"
-  VITAL_ACCESSIBLE_UI=1
-  HEADLESS=0
-  JUCE_WEB_BROWSER=0
-  JUCE_USE_CURL=0
-  JUCE_DSP_USE_SHARED_FFTW=0
-  JUCE_VST3_CAN_REPLACE_VST2=0)
-
 # Vital's DSP unity build is designed around SIMD arithmetic. The original
 # production build enables fast floating-point transforms for this code, but
 # applying that flag to JUCE itself would weaken JUCE's NaN/Inf handling.
 set_source_files_properties(src/unity_build/synthesis.cpp PROPERTIES
   COMPILE_OPTIONS "$<$<AND:$<CONFIG:Release>,$<CXX_COMPILER_ID:MSVC>>:/fp:fast>;$<$<AND:$<CONFIG:Release>,$<NOT:$<CXX_COMPILER_ID:MSVC>>>:-ffast-math>")
 
-target_link_libraries(Atlas PRIVATE
-  juce::juce_audio_utils
-  juce::juce_dsp
-  juce::juce_gui_extra
-  atlas_espeak
-  atlas_maim_lame
-  atlas_maim_blade
-  atlas_gsm
-  opus
-  PUBLIC
-  juce::juce_recommended_config_flags)
+foreach(plugin Atlas AtlasFX)
+  if(ATLAS_USE_PFFFT)
+    target_sources(${plugin} PRIVATE third_party/pffft/pffft.c)
+    target_include_directories(${plugin} PUBLIC third_party/pffft)
+    target_compile_definitions(${plugin} PUBLIC ATLAS_USE_PFFFT=1 JUCE_DSP_USE_PFFFT=1)
+  else()
+    target_compile_definitions(${plugin} PUBLIC ATLAS_USE_PFFFT=0)
+  endif()
+
+  # The keychain on macOS, Credential Manager on Windows. juce_core links both
+  # already (Security in its module header, advapi32 by #pragma); named here so
+  # the credential store does not lean on that.
+  if(APPLE)
+    target_link_libraries(${plugin} PRIVATE "-framework Security" "-framework CoreFoundation")
+  elseif(WIN32)
+    target_link_libraries(${plugin} PRIVATE advapi32)
+  endif()
+
+  target_sources(${plugin} PRIVATE ${ATLAS_PLUGIN_SOURCES})
+  target_include_directories(${plugin} PRIVATE ${ATLAS_PLUGIN_INCLUDES})
+  target_compile_definitions(${plugin} PRIVATE
+    ATLAS_PRERELEASE="${ATLAS_PRERELEASE}"
+    VITAL_ACCESSIBLE_UI=1
+    HEADLESS=0
+    JUCE_WEB_BROWSER=0
+    JUCE_USE_CURL=0
+    JUCE_DSP_USE_SHARED_FFTW=0
+    JUCE_VST3_CAN_REPLACE_VST2=0)
+
+  target_link_libraries(${plugin} PRIVATE
+    juce::juce_audio_utils
+    juce::juce_dsp
+    juce::juce_gui_extra
+    atlas_espeak
+    atlas_maim_lame
+    atlas_maim_blade
+    atlas_gsm
+    opus
+    PUBLIC
+    juce::juce_recommended_config_flags)
+endforeach()
 # Links espeak-ng without its usage requirements: those put its compat shims
 # for math.h, stdio.h, string.h, wchar.h and others ahead of the system
 # headers in every Atlas and JUCE translation unit (MSVC warns of
@@ -616,6 +636,26 @@ add_dependencies(Atlas data)
 # Factory does not linger in a bundle built earlier.
 file(GLOB ATLAS_BUNDLE_ASSETS CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/Factory/Samples/Tape/*.wav"
      "${CMAKE_SOURCE_DIR}/Factory/Preview MIDI/*.mid")
+# Only Tape needs bundled samples in the audio effect.
+file(GLOB ATLAS_TAPE_SAMPLES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/Factory/Samples/Tape/*.wav")
+foreach(format IN LISTS ATLAS_PLUGIN_FORMATS)
+  set_property(TARGET AtlasFX_${format} APPEND PROPERTY LINK_DEPENDS "${ATLAS_TAPE_SAMPLES}")
+  if(APPLE)
+    set(tape_dir "$<TARGET_BUNDLE_DIR:AtlasFX_${format}>/Contents/Resources/Tape")
+  else()
+    set(tape_dir "$<TARGET_FILE_DIR:AtlasFX_${format}>/../Resources/Tape")
+  endif()
+  add_custom_command(TARGET AtlasFX_${format} POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E rm -rf "${tape_dir}"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/Factory/Samples/Tape" "${tape_dir}"
+    VERBATIM)
+  if(APPLE)
+    add_custom_command(TARGET AtlasFX_${format} POST_BUILD
+      COMMAND /usr/bin/codesign --force --sign - --timestamp=none "$<TARGET_BUNDLE_DIR:AtlasFX_${format}>"
+      VERBATIM)
+  endif()
+endforeach()
+
 set_property(TARGET Atlas_VST3 APPEND PROPERTY LINK_DEPENDS "${ATLAS_BUNDLE_ASSETS}")
 if(APPLE)
   set_property(TARGET Atlas_AU APPEND PROPERTY LINK_DEPENDS "${ATLAS_BUNDLE_ASSETS}")
@@ -676,13 +716,14 @@ elseif(WIN32)
     VERBATIM)
   # Zeroed buffers come straight from VirtualAlloc; kept out of the unity
   # files so <windows.h> never reaches the DSP code.
-  target_sources(Atlas PRIVATE
-    src/plugin/windows_screen_reader.cpp
-    src/synthesis/framework/zeroed_buffer.cpp
-    "${ATLAS_NVDA_STUB_DIR}/nvdaController_c.c")
-  target_include_directories(Atlas PRIVATE "${ATLAS_NVDA_STUB_DIR}")
-  target_link_libraries(Atlas PRIVATE rpcrt4)
-
+  foreach(plugin Atlas AtlasFX)
+    target_sources(${plugin} PRIVATE
+      src/plugin/windows_screen_reader.cpp
+      src/synthesis/framework/zeroed_buffer.cpp
+      "${ATLAS_NVDA_STUB_DIR}/nvdaController_c.c")
+    target_include_directories(${plugin} PRIVATE "${ATLAS_NVDA_STUB_DIR}")
+    target_link_libraries(${plugin} PRIVATE rpcrt4)
+  endforeach()
   add_custom_command(TARGET Atlas_VST3 POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E rm -rf "$<TARGET_FILE_DIR:Atlas_VST3>/../Resources/Tape"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_SOURCE_DIR}/Factory/Samples/Tape"
@@ -848,6 +889,16 @@ if(ATLAS_BUILD_TIMING_TESTS)
   target_link_libraries(AtlasLatencyTests PRIVATE
     Atlas juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags)
   add_test(NAME atlas_latency COMMAND AtlasLatencyTests)
+
+  juce_add_console_app(AtlasFXTests PRODUCT_NAME "Atlas FX Tests")
+  juce_generate_juce_header(AtlasFXTests)
+  target_sources(AtlasFXTests PRIVATE tests/atlas_fx_tests.cpp)
+  target_include_directories(AtlasFXTests PRIVATE ${ATLAS_PLUGIN_INCLUDES})
+  target_compile_definitions(AtlasFXTests PRIVATE
+    VITAL_ACCESSIBLE_UI=1 HEADLESS=0 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_DSP_USE_SHARED_FFTW=0)
+  target_link_libraries(AtlasFXTests PRIVATE
+    AtlasFX juce::juce_audio_utils juce::juce_dsp juce::juce_gui_extra juce::juce_recommended_config_flags)
+  add_test(NAME atlas_fx_plugin COMMAND AtlasFXTests)
 
   juce_add_console_app(AtlasFxAutomationTests PRODUCT_NAME "Atlas FX Automation Tests")
   juce_generate_juce_header(AtlasFxAutomationTests)

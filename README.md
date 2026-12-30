@@ -6,7 +6,143 @@ Accessibility is a core priority: every parameter can be navigated and adjusted 
 
 ---
 
-## The editor
+## Atlas FX
+
+Atlas FX processes mono or stereo track audio. It starts with an empty **Main chain**.
+Press **P** and choose **Add effect**. Each chain has 20 top-level slots.
+
+Press **B** and turn on **Enable parallel chain** to send the same input to a second
+chain. Atlas FX aligns the two outputs before mixing them. **Parallel blend** runs
+from 0% (main only) to 100% (parallel only) and starts at 50%. Leaving one chain
+empty gives you a dry signal to blend with the effects.
+
+### Splitters
+
+Open **Add effect** → **Utilities** for **Utility**, **2 Band Splitter**,
+**3 Band Splitter** and **Mid/Side Splitter**. A splitter takes one of the
+chain’s 20 slots and has five extra effect slots shared across its branches.
+You can use several splitters in a chain. A splitter can’t contain another splitter.
+
+Choose **Add low band effect**, **Add mid band effect** or **Add high band effect**
+on a band splitter. Effects in each band run in order. **[** and **]** reorder
+them within the band. To change bands, press **Shift M** on the effect heading
+and choose **Move to**. Moving, bypassing or deleting the splitter affects all
+its branches. **Save chain preset** keeps the splitter and its effects together.
+
+**Crossover** starts at 500 Hz for two bands. For three bands, **Low crossover**
+and **High crossover** start at 300 and 1200 Hz. You can automate or modulate
+these frequencies. If the two values cross, the lower one sets the bottom of
+the mid band. The 24 dB per octave filters change phase near the crossovers,
+which can affect the sound when you blend with a dry chain.
+
+By default, each effect can generate sound outside its band. Turn on **Limit
+mid band output** to filter the mid band again after its last effect. For example,
+if Frequency Shifter moves a 600 Hz tone down to 100 Hz, the output filter
+reduces that tone by about 38 dB at the default crossovers. Low and high bands
+have their own output switches.
+
+**Mid/Side Splitter** separates the centre from the stereo difference. Choose
+**Add mid effect** or **Add side effect**. Each branch feeds both channels of
+its effects and returns their average. Atlas FX aligns the branches of each
+splitter before recombining them.
+
+### Modulation and triggers
+
+Press **Shift M** on a parameter and choose **Add modulation source**. For example,
+choose **Audio follower** on a reverb's mix and give it a negative amount to reduce
+the reverb on loud notes. Press **M** for the 64 modulation slots.
+
+Press **F** for **Audio follower**. **Pre FX** follows the track input. **Post FX**
+listens after the chain blend and before **Global output**, so muting the output
+keeps the follower active. Post FX modulation takes effect in the next processing
+block, up to 128 samples later. The follower uses the louder channel. **Attack**,
+**Release** and **Sensitivity** control how it responds.
+
+Press **E** for the ten envelopes. Each has its own **Trigger source**, set to
+**Audio input** by default. Choose **Delay**, **Attack**, **Hold**, **Decay**,
+**Sustain** and **Release** to shape the modulation. **Tempo Sync** sets the
+times in beat divisions. Envelope 1 also has **Analog** and **Analog Age**.
+To open a filter on each MIDI note, set an envelope to **MIDI notes**, then
+press **Shift M** on the filter cutoff and choose that envelope under
+**Add modulation source** → **Envelopes**.
+
+Press **L** for the 12 LFOs or **R** for the four random modulators. They start in
+**Sync**. Set **Sync Type** to **Trigger** (in an LFO's Simple view, use
+**Trigger Mode**) to choose from the same three sources as the envelopes.
+
+- **Audio input** restarts the modulator when either input channel reaches
+  **Input trigger threshold** in **Audio follower**. The threshold starts at
+  −24 dB. Once both channels stay 6 dB below it for 30 ms, the envelope enters
+  release and the detector can trigger again. It always listens before the effects.
+- **MIDI notes** restarts the modulator on each note-on, including overlapping
+  notes. The envelope releases when the last note ends. Route MIDI to Atlas FX
+  in the host. The Audio Unit is a MIDI-controlled effect.
+- **Audio or MIDI** accepts both triggers. The envelope releases when the audio
+  falls quiet and no notes are held.
+
+### MIDI and output level
+
+Press **G** for **Global**. You can automate **Pitch Wheel** and **Mod Wheel**
+in your host without routing MIDI to the track. Pitch Wheel runs from −100% to
+100% with 0% at the centre. Mod Wheel runs from 0% to 100%. Each wheel follows
+the latest slider change, automation or MIDI message. Live MIDI leaves the
+saved slider positions unchanged.
+
+Set a filter's **Key Track** to 100% to move its cutoff one semitone per MIDI
+note, relative to middle C (note 60). It follows the most recent held note and
+keeps the last pitch through release. Pitch Wheel also moves the cutoff.
+**Pitch Bend Range** starts at 2 semitones in each direction
+and goes up to 48. LFOs and random modulators in Keytrack mode follow the same pitch.
+
+To assign either wheel directly, press **Shift M** on a destination and choose
+**Add modulation source** → **MIDI and expression** → **Pitch bend** or
+**Mod wheel** (CC1). Both wheels work across MIDI channels, even without a note.
+
+**Global output** sets the level after the two chains mix. To shape the whole
+track with MIDI notes, set an envelope's **Trigger source** to **MIDI notes**.
+Press **G**, set **Global output**, then press **Shift M** and add that envelope.
+Enter the level you want at the peak of the envelope.
+
+- To gate the track, start at 0% and enter 100%. Each note opens the gate.
+- To duck the track, start at 100% and enter 25%. **Attack** sets how fast the
+  level drops and **Release** sets how fast it returns after the last note ends.
+
+### Keyboard controls
+
+Press **Backslash** for the 16 macros or **G** for Global. To control a crossover
+or an effect inside a splitter, press **Shift M** on the parameter and choose
+**Add modulation source** → **Macros**. **Tab** and **Shift Tab**
+wrap through the controls. On sliders, use the arrows to adjust, Shift with an
+arrow for a finer step, and Page Up or Page Down for a larger step. Home goes
+to the minimum and End to the maximum. Return types a value. Backspace or Delete
+resets it.
+
+Press **P** for the main chain, **B** for the parallel chain or **M** for the
+modulation matrix. Press **1** through **8** to jump to a slot. A splitter
+counts as one slot. If an effect slot is empty, focus stays where it is.
+In the modulation matrix, **Amount** takes percentages. Typing **1** sets 1%.
+
+With an effect focused, **[** and **]** move it earlier or later in its chain.
+**Shift M** on its heading opens the slot menu. On an effect parameter, choose
+**Automate** from the same shortcut to assign a host automation slot.
+
+### Shape editors
+
+- In the **Custom** LFO editor, Left and Right move along the grid. Comma and
+  period select the previous and next point. A adds a point, E or Delete removes
+  it, and J and L move it in time. Up and Down change its value. I and K cycle
+  through curve types. Page Up and Page Down bend the curve. Hold Shift for
+  finer value or bend adjustments. Minus and equals change the grid.
+- In the **modulation remap** editor, Left and Right select a point. Shift with
+  Left or Right moves its input. Up and Down change its output. A adds a point,
+  Delete removes it and I and K change the curve.
+- In the **Trance gate** editor, Left and Right select a step, Up and Down change
+  its shape and M toggles mute.
+
+Your project saves the whole setup. Individual effects, chains and LFOs use the
+same preset folders as the synth.
+
+## The synth editor
 
 The editor shows the whole synth as labelled groups of controls. Tab and the arrow
 keys move between them, Enter types a value, and Backspace resets a control. Levels
@@ -133,7 +269,9 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release --parallel 4
 ```
 
-Compiled binaries are located in `build/Atlas_artefacts/Release`, one folder per format (`VST3/Atlas.vst3`, and on macOS `AU/Atlas.component`):
+To build only Atlas FX, use `cmake --build build --config Release --parallel 4 --target AtlasFX_VST3 AtlasFX_AU` on macOS. Omit `AtlasFX_AU` on Windows. The bundles are in `build/AtlasFX_artefacts/Release`. Copy `VST3/Atlas FX.vst3` and, on macOS, `AU/Atlas FX.component` to the corresponding plug-in folders below. The synth installers do not include Atlas FX.
+
+The synth binaries are located in `build/Atlas_artefacts/Release`, one folder per format (`VST3/Atlas.vst3`, and on macOS `AU/Atlas.component`):
 
 - **macOS**: Copy `VST3/Atlas.vst3` to `~/Library/Audio/Plug-Ins/VST3` and `AU/Atlas.component` to `~/Library/Audio/Plug-Ins/Components` (or run `installer/macos/build_pkg.sh` to generate an installer package).
 - **Windows**: Copy the entire `VST3/Atlas.vst3` folder (including its internal asset bundle for the Tape effect) to `C:\Program Files\Common Files\VST3` (or compile `installer/windows/Atlas.iss` using Inno Setup).
