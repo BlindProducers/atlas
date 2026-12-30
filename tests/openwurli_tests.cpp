@@ -320,6 +320,7 @@ namespace {
         expect(plugin.getControls().count(chain_prefix + "openwurli_amp_on") == 1,
                "control exists: " + chain_prefix + "openwurli_amp_on");
         for (int slot = 1; slot <= vital::constants::kMaxEffectSlots; ++slot) {
+          plugin.ensureEffectType(chain, slot - 1, vital::constants::kOpenWurliAmp);
           const std::string prefix = chain_prefix + "fx_slot_" + std::to_string(slot) + "_openwurli_amp_";
           for (const char* suffix : { "volume", "tremolo_depth", "speaker" })
             expect(plugin.getControls().count(prefix + suffix) == 1, "control exists: " + prefix + suffix);

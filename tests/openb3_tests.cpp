@@ -644,6 +644,7 @@ namespace {
         expect(plugin.getControls().count(chain_prefix + "scanner_vibrato_on") == 1,
                "control exists: " + chain_prefix + "scanner_vibrato_on");
         for (int slot = 1; slot <= vital::constants::kMaxEffectSlots; ++slot) {
+          plugin.ensureEffectType(chain, slot - 1, vital::constants::kScannerVibrato);
           const std::string prefix = chain_prefix + "fx_slot_" + std::to_string(slot) + "_scanner_vibrato_";
           for (const char* suffix : { "mode", "rate" })
             expect(plugin.getControls().count(prefix + suffix) == 1, "control exists: " + prefix + suffix);

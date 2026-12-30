@@ -138,11 +138,13 @@ class SynthBase : public MidiManager::Listener {
     void prepareSelectedEffects();
 #ifdef ATLAS_FX_PLUGIN
     void ensureEffectSlots(int chain, int count);
+#endif
+    // Materialise a mapping's target before MIDI or automation can reach it.
+    void prepareEffectMapping(const std::string& name);
     void ensureEffectControl(const std::string& name, float type = 0);
     void ensureEffectType(int chain, int slot, int effect);
     virtual void trackEffectControls(const vital::control_map&) {}
     void registerEffectControls(vital::control_map& added);
-#endif
     static bool isSourceTypeControl(const std::string& name);
     // Sets a Speech slot's control back to 0 and tells the host and editor.
     void resetSpeechControl(const std::string& name);

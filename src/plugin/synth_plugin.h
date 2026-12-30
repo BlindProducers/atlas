@@ -135,9 +135,7 @@ class SynthPlugin : public SynthBase, public AudioProcessor, public ValueBridge:
     // Bus 0 is the main effects chain; buses 1..kNumBuses are the routed buses.
     void setFxBusEnabled(int bus, bool enabled);
     void clearFxBus(int bus);
-#ifdef ATLAS_FX_PLUGIN
     void trackEffectControls(const vital::control_map& added) override { undo_history_.trackControls(added); }
-#endif
     int effectSlotCount(int chain) const;
     json fxBusPreset(int bus);
     bool loadFxBusPreset(int bus, const json& preset, String& error);

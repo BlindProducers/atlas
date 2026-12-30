@@ -34,6 +34,7 @@
 #include "convolution_reverb_module.h"
 #include "table_filter.h"
 #include "sound_engine.h"
+#include "reorderable_effect_chain.h"
 #include "load_save.h"
 #include "community_library.h"
 #include "preset_preview.h"
@@ -18948,14 +18949,10 @@ void SynthEditor::swapEffectSlots(const String& sectionName, int firstSlot, int 
     modulations.push_back(modulation);
   }
 
-#ifdef ATLAS_FX_PLUGIN
-  // Make both sets of controls available before exchanging values, including
-  // defaults for parameters the other slot has never used.
   synth_.pauseProcessing(true);
-  const int chain = fxBusForSection(sectionName);
-  synth_.ensureEffectType(chain, firstSlot, effectSlotType(sectionName, secondSlot) - 1);
-  synth_.ensureEffectType(chain, secondSlot, effectSlotType(sectionName, firstSlot) - 1);
-#endif
+  vital::control_map added;
+  synth_.getEngine()->effectChain(fxBusForSection(sectionName))->ensureMatchingSlots(firstSlot, secondSlot, added);
+  synth_.registerEffectControls(added);
   for (const auto& control : synth_.getControls()) {
     const String id(control.first);
     if (control.second == nullptr)
@@ -18974,7 +18971,6 @@ void SynthEditor::swapEffectSlots(const String& sectionName, int firstSlot, int 
     }
   }
 
-  if (!vital::kEffectsOnly) synth_.pauseProcessing(true);
   for (const auto& modulation : modulations)
     synth_.disconnectModulation(modulation.source.toStdString(), modulation.old_destination.toStdString());
 

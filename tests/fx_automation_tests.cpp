@@ -320,6 +320,7 @@ int main() {
   for (int chain = 0; chain <= vital::kNumBuses; ++chain) {
     const std::string prefix = (chain == 0 ? "" : "bus_" + std::to_string(chain) + "_") +
                                std::string("fx_slot_20_");
+    synth.ensureEffectType(chain, 19, vital::constants::kSpectralGate);
     for (const auto* suffix : { "cutoff", "balance", "tilt", "mix", "tilt_enabled" }) {
       const auto id = prefix + "spectral_gate_" + suffix;
       if (synth.getControls().count(id) == 0 || !vital::Parameters::isParameter(id))
@@ -634,6 +635,7 @@ int main() {
     const std::string chain_prefix = chain == 0 ? "" : "bus_" + std::to_string(chain) + "_";
     synth.clearFxAutomationForPrefix(chain_prefix + "fx_slot_");
     for (int slot = 1; slot <= vital::constants::kMaxEffectSlots; ++slot) {
+      synth.ensureEffectType(chain, slot - 1, vital::constants::kSpectralCompressor);
       const std::string prefix = chain_prefix + "fx_slot_" + std::to_string(slot) + "_spectral_compressor_";
       for (const char* suffix : { "compression", "downward", "upward", "target", "attack", "release",
                                    "smooth", "curve", "tilt", "makeup", "mix" }) {
@@ -767,6 +769,7 @@ int main() {
     const std::string chain_prefix = chain == 0 ? "" : "bus_" + std::to_string(chain) + "_";
     synth.clearFxAutomationForPrefix(chain_prefix + "fx_slot_");
     for (int slot = 1; slot <= vital::constants::kMaxEffectSlots; ++slot) {
+      synth.ensureEffectType(chain, slot - 1, vital::constants::kTremoloPan);
       const std::string prefix = chain_prefix + "fx_slot_" + std::to_string(slot) + "_tremolo_pan_";
       for (const char* name : tremolo_names) {
         const auto id = prefix + name;
@@ -867,6 +870,7 @@ int main() {
     const std::string cp = chain == 0 ? "" : "bus_" + std::to_string(chain) + "_";
     synth.clearFxAutomationForPrefix(cp + "fx_slot_");
     for (int slot = 1; slot <= vital::constants::kMaxEffectSlots; ++slot) {
+      synth.ensureEffectType(chain, slot - 1, vital::constants::kTape);
       for (const auto& control : vital::tape::controls) {
         const auto id = cp + "fx_slot_" + std::to_string(slot) + "_tape_" + control.suffix;
         if (synth.getControls().count(id) == 0 || vital::Parameters::getDetails(id).version_added != (String(control.suffix).startsWith("global_") ? 0x020108 : 0x020107))
@@ -946,6 +950,7 @@ int main() {
     synth.clearFxAutomationForPrefix(chain == 0 ? "fx_slot_" : "bus_" + std::to_string(chain) + "_fx_slot_");
     const std::string cp = chain == 0 ? "" : "bus_" + std::to_string(chain) + "_";
     for (int slot = 1; slot <= vital::constants::kMaxEffectSlots; ++slot) {
+      synth.ensureEffectType(chain, slot - 1, vital::constants::kDefuse);
       for (const auto* name : defuse_names) {
         const auto id = cp + "fx_slot_" + std::to_string(slot) + "_defuse_" + name;
         if (!vital::Parameters::isParameter(id) || synth.getControls().count(id) == 0 ||
@@ -1071,6 +1076,7 @@ int main() {
     const auto cp = chain == 0 ? std::string() : "bus_" + std::to_string(chain) + "_";
     synth.clearFxAutomationForPrefix(cp + "fx_slot_");
     for (int slot = 1; slot <= vital::constants::kMaxEffectSlots; ++slot) {
+      synth.ensureEffectType(chain, slot - 1, vital::constants::kSuppressor);
       for (const char* name : suppressor_names) {
         const auto id = cp + "fx_slot_" + std::to_string(slot) + "_suppressor_" + name;
         if (!vital::Parameters::isParameter(id) || synth.getControls().count(id) == 0)

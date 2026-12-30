@@ -112,13 +112,14 @@ namespace {
   }
   void slot(SynthPlugin& plugin, const std::string& chain, int index, int type, bool enabled = true) {
     const std::string prefix = chain + "fx_slot_" + std::to_string(index) + "_";
+    plugin.ensureEffectControl(prefix + "type", type + 1);
     set(plugin, prefix + "type", type + 1);
     set(plugin, prefix + "enabled", enabled);
-    set(plugin, prefix + "spectral_compressor_mix", 0);
-    set(plugin, prefix + "spectral_lock_mix", 0);
-    set(plugin, prefix + "resonator_mix", 0);
-    set(plugin, prefix + "suppressor_amount", 0);
-    set(plugin, prefix + "spectral_balance_mix", 0);
+    if (type == vital::constants::kSpectralCompressor) set(plugin, prefix + "spectral_compressor_mix", 0);
+    if (type == vital::constants::kSpectralLock) set(plugin, prefix + "spectral_lock_mix", 0);
+    if (type == vital::constants::kResonator) set(plugin, prefix + "resonator_mix", 0);
+    if (type == vital::constants::kSuppressor) set(plugin, prefix + "suppressor_amount", 0);
+    if (type == vital::constants::kSpectralBalance) set(plugin, prefix + "spectral_balance_mix", 0);
   }
   void clearSlots(SynthPlugin& plugin) {
     for (int chain = 0; chain < 4; ++chain) {

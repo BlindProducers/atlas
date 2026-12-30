@@ -191,8 +191,9 @@ int main() {
     const std::string prefix = bus == 0 ? "" : "bus_" + std::to_string(bus) + "_";
     vital::ReorderableEffectChain chain(bpm.output(), keytrack.output(), prefix);
     chain.init(); chain.setSampleRate(48000);
-    const auto controls = chain.getControls();
+    auto controls = chain.getControls();
     for (int slot : { 1, 2 }) {
+      chain.ensureSlotEffect(slot - 1, vital::constants::kTremoloPan, controls);
       const std::string id = prefix + "fx_slot_" + std::to_string(slot) + "_";
       controls.at(id + "type")->set(vital::constants::kTremoloPan + 1);
       controls.at(id + "tremolo_pan_sync")->set(1);

@@ -24,6 +24,12 @@ public:
   void add(PreparedEffectModule* module);
   void remove(PreparedEffectModule* module);
   void request();
+  // Posting to JUCE allocates. Relay the audio thread's request through the worker.
+  void setReservationCallback(std::function<void()> callback);
+  void postReservation() {
+    post_reservation_.store(true, std::memory_order_release);
+    request();
+  }
   void prepareSynchronously(PreparedEffectModule& module);
   // The audio thread met a selected effect whose controls are not reserved;
   // the plug-in reserves them on the message thread after the block.
@@ -36,6 +42,8 @@ private:
   std::vector<PreparedEffectModule*> modules_;
   std::atomic<bool> pending_ { false };
   std::atomic<bool> reservation_requested_ { false };
+  std::atomic<bool> post_reservation_ { false };
+  std::function<void()> reservation_callback_;
   bool stopping_ = false;
   std::thread thread_;
 };
@@ -84,13 +92,11 @@ public:
   // Makes the effect live: wires every modulated parameter and grows the
   // parameter controls' buffers, with room for every quality setting.
   void reserveControls();
-#ifdef ATLAS_FX_PLUGIN
   static bool hasControl(int type, const std::string& prefix, const Factory& factory, std::string_view suffix) {
     for (const auto& control : describe(type, prefix, factory).controls)
       if (control.suffix == suffix) return true;
     return false;
   }
-#endif
   bool controlsReserved() const { return controls_reserved_.load(std::memory_order_acquire); }
   // Parks an effect its slot no longer selects: releases its DSP and the
   // wiring of every parameter no route reaches.
@@ -117,11 +123,12 @@ private:
   struct Description { std::vector<Control> controls; int outputs = 1; int latency = 0; };
   // `total` is the module's own total for a control it also modulates
   // internally (Filter FX keytracking); it is copied to the control's readout.
-  struct Binding { Value* destination; Value* base; Output* modulation; Output* total; Output* readout; };
+  struct Binding { Value* destination; Value* base; Output* modulation; };
   struct Prepared {
     uint64_t configuration = 0;
     std::unique_ptr<SynthModule> module;
     std::vector<Binding> bindings;
+    std::vector<std::pair<Output*, Output*>> readouts;
   };
   static const Description& describe(int type, const std::string& prefix, const Factory& factory);
   int controlIndex(const std::string& name) const;

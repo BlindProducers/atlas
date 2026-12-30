@@ -391,6 +391,7 @@ namespace band_reject_filter_tests {
     juce::MemoryBlock saved;
     {
       SynthPlugin plugin;
+      plugin.ensureEffectType(0, 0, vital::constants::kFilterFx);
       const auto controls = plugin.getControls();
       controls.at("filter_1_model")->set(vital::constants::kMultiFilter);
       controls.at("filter_1_multi_style")->set(vital::MultiFilterCore::kHN12);

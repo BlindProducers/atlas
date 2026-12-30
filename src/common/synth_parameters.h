@@ -56,13 +56,11 @@ namespace vital {
     std::string local_description;
   } typedef ValueDetails;
 
-#ifdef ATLAS_FX_PLUGIN
   struct FxSlotParameter {
     int chain = 0, slot = -1;
     std::string_view suffix;
     explicit FxSlotParameter(std::string_view name);
   };
-#endif
 
   class ValueDetailsLookup {
     public:
@@ -70,11 +68,7 @@ namespace vital {
       const ValueDetails* findDetails(const std::string& name) const {
         const auto it = details_lookup_.find(name);
         if (it != details_lookup_.end()) return &it->second;
-#ifdef ATLAS_FX_PLUGIN
         return slotDetails(name);
-#else
-        return nullptr;
-#endif
       }
 
       bool isParameter(const std::string& name) const { return findDetails(name) != nullptr; }
@@ -136,9 +130,7 @@ namespace vital {
       static const ValueDetails mod_parameter_list[];
 
     private:
-#ifdef ATLAS_FX_PLUGIN
       const ValueDetails* slotDetails(const std::string& name) const;
-#endif
       std::map<std::string, ValueDetails> details_lookup_;
       std::vector<const ValueDetails*> details_list_;
 

@@ -558,6 +558,8 @@ namespace {
       chain.init();
       chain.setSampleRate(48000);
       auto controls = chain.getControls();
+      chain.ensureSlotEffect(0, vital::constants::kResonator, controls);
+      chain.ensureSlotEffect(6, vital::constants::kResonator, controls);
       controls.at(prefix + "fx_slot_1_type")->set(vital::constants::kResonator + 1);
       controls.at(prefix + "fx_slot_1_enabled")->set(1);
       controls.at(prefix + "fx_slot_1_resonator_mix")->set(1);

@@ -455,7 +455,7 @@ void SynthPlugin::updateLatencyAfterControlChange(const std::string& name) {
   // Stopped hosts may not render. Publish editor/message-thread edits now so
   // PDC is ready for the first note. Audio-thread edits are handled by processBlock.
   // Bulk state loads publish once after restoration, while processing is suspended.
-  if (isSuspended() || !MessageManager::existsAndIsCurrentThread())
+  if (isSuspended() || vital::RealtimeEffectScope::active() || !MessageManager::existsAndIsCurrentThread())
     return;
   bool affects_latency = name == "parallel_enabled" || name == "oversampling" || name == "bus_1_destination" ||
       name == "bus_2_destination" || name == "bus_3_destination";
@@ -761,12 +761,22 @@ bool SynthPlugin::legacySourceAliasTargetExists(const std::string& engineName) {
 }
 
 const FxAutomationBinding* SynthPlugin::automationBinding(const std::string& parameterName) {
-  const std::lock_guard<std::mutex> lock(fx_automation_bindings_mutex_);
-  const auto found = fx_automation_bindings_.find(parameterName);
-  if (found != fx_automation_bindings_.end())
-    return &found->second;
+  {
+    const std::lock_guard<std::mutex> lock(fx_automation_bindings_mutex_);
+    const auto found = fx_automation_bindings_.find(parameterName);
+    if (found != fx_automation_bindings_.end()) return &found->second;
+  }
   if (automationChainForParameter(parameterName) < 0 || !vital::Parameters::isParameter(parameterName))
     return nullptr;
+  const vital::FxSlotParameter id(parameterName);
+  if (id.slot >= 0 && (id.suffix == "type" || !controls_.count(parameterName))) {
+    if (isProcessingPaused())
+      prepareEffectMapping(parameterName);
+    else {
+      const ScopedLock callback_lock(getCallbackLock());
+      prepareEffectMapping(parameterName);
+    }
+  }
   const auto control = controls_.find(parameterName);
   if (control == controls_.end() || control->second == nullptr)
     return nullptr;
@@ -774,6 +784,7 @@ const FxAutomationBinding* SynthPlugin::automationBinding(const std::string& par
   binding.details = &vital::Parameters::getDetails(parameterName);
   binding.value = control->second;
   binding.suppressor_sample_rate = &fx_sample_rate_;
+  const std::lock_guard<std::mutex> lock(fx_automation_bindings_mutex_);
   return &fx_automation_bindings_.emplace(parameterName, binding).first->second;
 }
 
@@ -942,9 +953,6 @@ void SynthPlugin::loadFxAutomationAssignments(const json& data) {
       const std::string target = chain_assignments[slot].get<std::string>();
       if (target.empty() || fxAutomationParameterForTarget(target) != nullptr)
         continue;
-#ifdef ATLAS_FX_PLUGIN
-      ensureEffectControl(target);
-#endif
       setFxAutomationAssignment(chain, slot, target, false);
     }
   }
@@ -1105,13 +1113,9 @@ bool SynthPlugin::loadFxBusPreset(int bus, const json& preset, String& error) {
         if (it.key().rfind(effect + "_", 0) != 0 || !it.value().is_number() ||
             !vital::Parameters::isParameter(id))
           return false;
-#ifdef ATLAS_FX_PLUGIN
         if (slot.type <= vital::constants::kNumEffects &&
             engine_->effectChain(bus)->effectForControl(it.key()) != slot.type - 1)
           return false;
-#else
-        if (!getControls().count(prefix + "fx_slot_1_" + it.key())) return false;
-#endif
         const auto& details = vital::Parameters::getDetails(id);
         const double value = it.value().get<double>();
         if (!std::isfinite(value) || value < details.min || value > details.max ||
@@ -1175,9 +1179,9 @@ bool SynthPlugin::loadFxBusPreset(int bus, const json& preset, String& error) {
   pauseProcessing(true);
 #ifdef ATLAS_FX_PLUGIN
   ensureEffectSlots(bus, int(slots.size()));
+#endif
   for (int i = 0; i < int(slots.size()); ++i)
     ensureEffectType(bus, i, slots[i].type - 1);
-#endif
   // Assignments belong to the replaced modules, never to a portable bus preset.
   clearFxAutomationForPrefix(slots_prefix);
   {

@@ -629,7 +629,7 @@ namespace {
     SynthPlugin synth;
     SynthEditor editor(synth);
     synth.getControls().at("filter_1_model")->set(float(vital::constants::kFilterTable));
-    synth.getControls().at("fx_slot_1_type")->set(vital::constants::kFilterFx + 1);
+    synth.valueChanged("fx_slot_1_type", vital::constants::kFilterFx + 1);
     synth.getControls().at("fx_slot_1_filter_fx_model")->set(float(vital::constants::kFilterTable));
     editor.updateFullGui();
     expect(titled(editor, "Wavetable frame") != nullptr, "Filter 1 shows its Wavetable frame row");
@@ -665,7 +665,7 @@ namespace {
     editor.setVisible(true);
     editor.toFront(true);
     synth.getControls().at("filter_1_model")->set(float(vital::constants::kFilterTable));
-    synth.getControls().at("fx_slot_1_type")->set(vital::constants::kFilterFx + 1);
+    synth.valueChanged("fx_slot_1_type", vital::constants::kFilterFx + 1);
     synth.getControls().at("fx_slot_1_filter_fx_model")->set(float(vital::constants::kFilterTable));
     editor.updateFullGui();
     // A window that was just shown takes focus back to itself while it is being
@@ -710,8 +710,8 @@ namespace {
     editor.updateFullGui();
     expect(editorSection(editor, "Chain and routing", 0) == nullptr, "no effect slot before the change");
     // What a preset load does: controls change underneath, then the editor is told to refresh.
-    synth.getControls().at("fx_slot_1_type")->set(vital::constants::kDelay + 1);
-    synth.getControls().at("bus_2_fx_slot_1_type")->set(vital::constants::kReverb + 1);
+    synth.valueChanged("fx_slot_1_type", vital::constants::kDelay + 1);
+    synth.valueChanged("bus_2_fx_slot_1_type", vital::constants::kReverb + 1);
     editor.updateFullGui();
     for (const String section : { "Chain and routing", "Bus 2 - Chain and routing" }) {
       auto* group = editorSection(editor, section, 0);

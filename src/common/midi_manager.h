@@ -102,6 +102,7 @@ class MidiManager : public MidiInputCallback {
     void midiInput(int control, vital::mono_float value);
     // A parameter this synth has a control for, so a controller can drive it.
     bool isLearnable(const std::string& name) const;
+    void prepareMapping(const std::string& name);
     // A learn completes on the audio thread, which only hands the mapping
     // over (and plays it from then on). This adds it to the map and saves the
     // config file. Message thread only.

@@ -199,6 +199,7 @@ int main() {
     chain.plug(order.output(), vital::ReorderableEffectChain::kOrder);
     auto controls = chain.getControls();
     for (int slot = 1; slot <= 2; ++slot) {
+      chain.ensureSlotEffect(slot - 1, vital::constants::kTranceGate, controls);
       const auto id = prefix + "fx_slot_" + std::to_string(slot) + "_";
       controls.at(id + "type")->set(vital::constants::kTranceGate + 1);
       controls.at(id + "trance_gate_attack")->set(0);

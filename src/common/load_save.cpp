@@ -358,11 +358,8 @@ void LoadSave::convertPcmToFloatBuffer(json& data, const std::string& field) {
 json LoadSave::stateToJson(SynthBase* synth, const CriticalSection& critical_section) {
   json settings_data = json::object();
   vital::control_map& controls = synth->getControls();
-  // Every effect of every slot of every chain has its controls (60,000 and
-  // more). An effect's parameter is saved only where it differs from its
-  // default, which loading restores for any control a state leaves out; the
-  // rest is saved as before. The controls and the parameter details are
-  // maps sorted by name, so they are walked together.
+  // Include parked effects, omitting default slot settings. A fresh
+  // instance creates their controls when it reads the saved names.
   const auto& details = vital::Parameters::detailsByName();
   auto detail = details.begin();
   json::object_t& settings_object = settings_data.get_ref<json::object_t&>();
@@ -503,6 +500,7 @@ void LoadSave::loadControls(SynthBase* synth, const json& data) {
       }
     }
   }
+#endif
   // The saved parameters can precede their slot type in key order. Create
   // all referenced effects before applying values or restoring routes.
   if (data.is_object()) {
@@ -512,7 +510,6 @@ void LoadSave::loadControls(SynthBase* synth, const json& data) {
       if (jsonNumber(*it, value)) synth->ensureEffectControl(it.key(), value);
     }
   }
-#endif
   const vital::control_map& controls = synth->getControls();
   const auto& all_details = vital::Parameters::detailsByName();
   auto detail = all_details.begin();
@@ -931,6 +928,14 @@ namespace {
 }
 
 void LoadSave::loadConvolutionIrs(SynthBase* synth, const json& convolution_irs) {
+  // A custom IR can be the only saved state for a parked effect.
+  if (convolution_irs.is_object()) {
+    for (auto it = convolution_irs.begin(); it != convolution_irs.end(); ++it) {
+      const vital::FxSlotParameter id(it.key());
+      if (id.slot >= 0 && id.suffix.empty())
+        synth->ensureEffectType(id.chain, id.slot, vital::constants::kConvolutionReverb);
+    }
+  }
   for (auto& prefix_module : synth->getConvolutionReverbModules()) {
     vital::ConvolutionReverbModule* module = prefix_module.second;
     if (module == nullptr)
@@ -2559,6 +2564,7 @@ void LoadSave::loadConfig(MidiManager* midi_manager, vital::StringLayout* layout
               !midi_destination["destination"].is_string())
             continue;
           std::string dest = midi_destination["destination"].get<std::string>();
+          midi_manager->prepareMapping(dest);
           if (!midi_manager->isLearnable(dest))
             dest = vital::source_types::legacySourceAliasTarget(dest);
           if (!dest.empty() && midi_manager->isLearnable(dest))

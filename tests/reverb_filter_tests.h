@@ -260,7 +260,7 @@ std::vector<float> renderPluginFilter(bool fx, int quality, float resonance, boo
   controls.at("filter_2_on")->set(0);
   const std::string prefix = fx ? "fx_slot_1_filter_fx_" : "filter_1_";
   if (fx) {
-    controls.at("fx_slot_1_type")->set(vital::constants::kFilterFx + 1);
+    synth.parameterChanged("fx_slot_1_type", vital::constants::kFilterFx + 1);
     controls.at("fx_slot_1_enabled")->set(1);
   }
   synth.parameterChanged(prefix + "model", vital::constants::kReverbFilter);
@@ -352,7 +352,10 @@ void testReleaseTails() {
     if (scenario == 3) c.at("filter_2_destination")->set(vital::constants::kDirectOut);
     if (scenario == 4) c.at("filter_2_filter_input")->set(1);
     if (scenario == 5) c.at("filter_1_filter_input")->set(1);
-    if (fx) { c.at("fx_slot_1_type")->set(vital::constants::kFilterFx + 1); c.at("fx_slot_1_enabled")->set(1); }
+    if (fx) {
+      synth.parameterChanged("fx_slot_1_type", vital::constants::kFilterFx + 1);
+      c.at("fx_slot_1_enabled")->set(1);
+    }
     const std::string prefix = fx ? "fx_slot_1_filter_fx_" : "filter_" + std::to_string(filter) + "_";
     synth.parameterChanged(prefix + "model", vital::constants::kReverbFilter);
     synth.parameterChanged(prefix + "reverb_cutoff", std::log2(1000.f));
@@ -479,6 +482,7 @@ void testIdleLanes() {
   expect(energy > .01, "A woken Reverb pair produces audio");
 }
 int run() {
+  juce::ScopedJuceInitialiser_GUI gui;
   testIdleLanes();
   testAudioAndRealtime(); testModulation(); testVoiceReset(); testMemoryOnDemand(); testVoiceMemoryOnSelection();
   testPluginResonance(); testBassResponse(); testReleaseTails(); testForcedTailKill(); testPresetRoundtrip();

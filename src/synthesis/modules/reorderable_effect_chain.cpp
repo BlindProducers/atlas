@@ -153,19 +153,30 @@ namespace vital {
     slot_outputs_[slot] = std::make_shared<Output>();
     slot_outputs_[slot]->owner = this;
     if (added) slot_outputs_[slot]->ensureBufferSize(kMaxBufferSize);
-
-    if (!kEffectsOnly)
-      for (int effect = 0; effect < constants::kNumEffects; ++effect)
-        createSlotEffect(slot, effect, slot_prefix, added);
   }
 
-#ifdef ATLAS_FX_PLUGIN
   // Only instantiate a slot's effect when selected, restored or routed.
   // Its controls then keep their addresses for undo and host automation.
   void ReorderableEffectChain::ensureSlotEffect(int slot, int effect, control_map& added) {
     if (slot < 0 || slot >= allocated_slots_ || effect < 0 || effect >= constants::kNumEffects ||
         slot_effects_[slot][effect]) return;
-    createSlotEffect(slot, effect, prefix_ + "fx_slot_" + std::to_string(slot + 1) + "_", &added);
+    auto* module = createEffectModule(effect, prefix_ + "fx_slot_" + std::to_string(slot + 1) + "_");
+    // Only the selected effect writes the slot's audio buffer.
+    module->useOutput(slot_outputs_[slot].get(), 0);
+    for (int output = 1; output < module->numOutputs(); ++output)
+      module->useOutput(unused_output_.get(), output);
+    module->releaseReplacedOutputs();
+    module->shareDependencyScratch(*this);
+    addSubmodule(module);
+    addProcessor(module);
+    module->init();
+    const int amount = getOversampleAmount();
+    module->setSampleRate(getSampleRate() / amount);
+    module->enable(false);
+    slot_rates_[slot][effect] = getSampleRate() / amount;
+    slot_oversamples_[slot][effect] = amount;
+    slot_effects_[slot][effect] = module;
+    added.merge(module->getControls());
   }
 
   void ReorderableEffectChain::ensureSelectedSlotEffects(control_map& added) {
@@ -184,34 +195,19 @@ namespace vital {
     }
     return -1;
   }
-#endif
 
-  void ReorderableEffectChain::createSlotEffect(int slot, int effect, const std::string& slot_prefix,
-                                                 control_map* added) {
-    SynthModule* effect_module = createEffectModule(effect, slot_prefix);
-    VITAL_ASSERT(effect_module);
-    // A slot processes only its selected effect, so all of its effects
-    // write one audio buffer. Their other outputs are never read.
-    effect_module->useOutput(slot_outputs_[slot].get(), 0);
-    for (int output = 1; output < effect_module->numOutputs(); ++output)
-      effect_module->useOutput(unused_output_.get(), output);
-    effect_module->releaseReplacedOutputs();
-    effect_module->shareDependencyScratch(*this);
-    addSubmodule(effect_module);
-    addProcessor(effect_module);
-    slot_effects_[slot][effect] = effect_module;
-    if (added) {
-      effect_module->init();
-      effect_module->setSampleRate(getSampleRate());
-      effect_module->enable(false);
-      added->merge(effect_module->getControls());
+  void ReorderableEffectChain::ensureMatchingSlots(int first, int second, control_map& added) {
+    if (first < 0 || second < 0 || first >= allocated_slots_ || second >= allocated_slots_) return;
+    // A swap moves the parked settings, routes and IRs along with the active effect.
+    for (int effect = 0; effect < constants::kNumEffects; ++effect) {
+      if (slot_effects_[first][effect]) ensureSlotEffect(second, effect, added);
+      else if (slot_effects_[second][effect]) ensureSlotEffect(first, effect, added);
     }
   }
 
   SynthModule* ReorderableEffectChain::createEffectModule(int index, const std::string& module_prefix) {
-    // Every slot can hold any effect, so building each one's DSP up front
-    // cost hundreds of megabytes per instance. Each slot and effect keeps only
-    // its parameters; the selected effect's DSP is built on the worker.
+    // A slot keeps the parameters of effects it has used. The worker
+    // builds the DSP only while the effect is active.
 #if !VITAL_ACCESSIBLE_UI
     if (index == constants::kEq && module_prefix == prefix_)
       return createEffectDsp(index, module_prefix);
@@ -335,8 +331,6 @@ namespace vital {
     // Start unused effects disabled before playback. Their initial resets
     // belong to construction, rather than the first host audio callback.
     for (auto* module : effects_) if (module) module->enable(false);
-    for (int slot = 0; slot < allocated_slots_; ++slot)
-      for (auto* module : slot_effects_[slot]) if (module) module->enable(false);
     selected_effects_.fill(-1);
   }
 
@@ -399,7 +393,19 @@ namespace vital {
 
   namespace {
     bool isQuiet(const poly_float* buffer, int num_samples) {
-      const poly_float peak = utils::peak(buffer, num_samples);
+      // For a sounding note the first sample usually answers the question.
+      if (num_samples > 0 && std::abs(buffer[0][0]) >= ReorderableEffectChain::kSleepThreshold)
+        return false;
+      // Independent maxima keep the scan of a quiet block off a single
+      // dependency chain. Check every lane, including the last partial group.
+      poly_float even = 0.0f, odd = 0.0f;
+      int sample = 0;
+      for (; sample + 1 < num_samples; sample += 2) {
+        even = poly_float::max(even, poly_float::abs(buffer[sample]));
+        odd = poly_float::max(odd, poly_float::abs(buffer[sample + 1]));
+      }
+      poly_float peak = poly_float::max(even, odd);
+      if (sample < num_samples) peak = poly_float::max(peak, poly_float::abs(buffer[sample]));
       for (int i = 0; i < poly_float::kSize; ++i) {
         if (!(peak[i] < ReorderableEffectChain::kSleepThreshold))
           return false;
@@ -532,9 +538,7 @@ namespace vital {
   void ReorderableEffectChain::processWithInput(const poly_float* audio_in, int num_samples) {
     const mono_float dc_coefficient = 1.0f - DcBlocker::coefficient(getSampleRate());
     for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot) {
-#ifdef ATLAS_FX_PLUGIN
       if (selected_effects_[slot] == -1 && slot_types_[slot]->value() == 0.0f) continue;
-#endif
       audio_in = processSlot(slot, audio_in, num_samples, dc_coefficient);
 #ifdef ATLAS_FX_PLUGIN
       if (splitters_[slot])
@@ -551,12 +555,10 @@ namespace vital {
     VITAL_ASSERT(utils::isFinite(audio_in, num_samples));
 
     int index = selectedEffect(slot);
-#ifdef ATLAS_FX_PLUGIN
     if (index >= 0 && !slot_effects_[slot][index]) {
       preparation_worker_->requestControlReservation();
       index = -1;
     }
-#endif
     const bool on = index >= 0 && slot_enabled_[slot]->value();
     const int previous = selected_effects_[slot];
     if (previous == -2) {

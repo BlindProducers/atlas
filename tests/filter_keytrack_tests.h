@@ -137,6 +137,7 @@ namespace filter_keytrack {
       std::vector<std::string> prefixes { "filter_1", "filter_2" };
       for (int bus = 0; bus <= vital::kNumBuses; ++bus) {
         const std::string chain = bus ? "bus_" + std::to_string(bus) + "_" : "";
+        plugin.ensureEffectType(bus, 0, vital::constants::kFilterFx);
         set(chain + "fx_slot_1_type", vital::constants::kFilterFx + 1);
         set(chain + "fx_slot_1_enabled", 1);
         prefixes.push_back(chain + "fx_slot_1_filter_fx");

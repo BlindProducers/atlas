@@ -29,6 +29,7 @@
 #include "sample_source.h"
 #include "sound_engine.h"
 #include "reorderable_effect_chain.h"
+#include "prepared_effect_module.h"
 #include "value_switch.h"
 #include "load_save.h"
 #include "library_layout.h"
@@ -162,6 +163,13 @@ SynthBase::SynthBase() : expired_(false) {
   expired_ = LoadSave::isExpired();
   engine_ = std::make_unique<vital::SoundEngine>();
   engine_->setTuning(&tuning_);
+  engine_->effectWorker().setReservationCallback([this, alive = alive_] {
+    MessageManager::callAsync([this, alive] {
+      if (!alive->load()) return;
+      effect_reservation_queued_ = false;
+      changeEngine(*this, [this] { updateEffectShells(); });
+    });
+  });
   if (!vital::kEffectsOnly) createInstrumentManagers();
 
   mod_connections_.reserve(vital::kMaxModulationConnections);
@@ -260,7 +268,6 @@ void SynthBase::indexCompressionControls(const vital::control_map& controls) {
   }
 }
 
-#ifdef ATLAS_FX_PLUGIN
 // Extend the graph only with playback stopped or the callback lock held.
 void SynthBase::registerEffectControls(vital::control_map& added) {
   if (added.empty()) return;
@@ -271,6 +278,7 @@ void SynthBase::registerEffectControls(vital::control_map& added) {
   controls_.merge(added);
 }
 
+#ifdef ATLAS_FX_PLUGIN
 void SynthBase::ensureEffectSlots(int chain, int count) {
   if (chain < 0 || chain > vital::kNumEffectBuses || count > vital::constants::kEffectSlotCapacity) return;
   auto* rack = engine_->effectChain(chain);
@@ -278,6 +286,7 @@ void SynthBase::ensureEffectSlots(int chain, int count) {
   while (rack->numSlots() < count) rack->appendSplitterSlot(added);
   registerEffectControls(added);
 }
+#endif
 
 void SynthBase::ensureEffectType(int chain, int slot, int effect) {
   if (chain < 0 || chain > vital::kNumEffectBuses) return;
@@ -298,7 +307,21 @@ void SynthBase::ensureEffectControl(const std::string& name, float type) {
   else if (!controls_.count(name))
     ensureEffectType(id.chain, id.slot, rack->effectForControl(id.suffix));
 }
-#endif
+
+void SynthBase::prepareEffectMapping(const std::string& name) {
+  const vital::FxSlotParameter id(name);
+  if (id.slot < 0) return;
+  if (id.suffix != "type") {
+    ensureEffectControl(name);
+    return;
+  }
+  // An automated type can select any effect on the audio thread. Its latency
+  // and dry history must be available even before its wiring is reserved.
+  vital::control_map added;
+  for (int effect = 0; effect < vital::constants::kNumEffects; ++effect)
+    engine_->effectChain(id.chain)->ensureSlotEffect(id.slot, effect, added);
+  registerEffectControls(added);
+}
 
 void SynthBase::createInstrumentManagers() {
   multisample_manager_ = std::make_unique<vital::multisample::Manager>(
@@ -473,18 +496,7 @@ bool SynthBase::isSourceTypeControl(const std::string& name) {
 }
 
 bool SynthBase::isEffectSlotTypeControl(const std::string& name) {
-  size_t position = 0;
-  if (name.rfind("bus_", 0) == 0) {
-    position = name.find('_', 4);
-    if (position == std::string::npos) return false;
-    ++position;
-  }
-  static const std::string slot = "fx_slot_", type = "_type";
-  if (name.compare(position, slot.size(), slot) != 0) return false;
-  position += slot.size();
-  const size_t digits = position;
-  while (position < name.size() && std::isdigit(static_cast<unsigned char>(name[position]))) ++position;
-  return position > digits && name.compare(position, std::string::npos, type) == 0;
+  return vital::FxSlotParameter(name).suffix == "type";
 }
 
 void SynthBase::scheduleEffectControlReservation() {
@@ -492,31 +504,19 @@ void SynthBase::scheduleEffectControlReservation() {
   // selects it. That allocates and must not race the controls' writers, so it
   // runs on the message thread holding the callback lock. Until then the slot
   // passes audio through, as while its effect is being built.
-  auto reserve = [this] {
+  if (!vital::RealtimeEffectScope::active() && MessageManager::existsAndIsCurrentThread()) {
     changeEngine(*this, [this] { updateEffectShells(); });
-  };
-  if (MessageManager::getInstance()->isThisTheMessageThread()) {
-    reserve();
     return;
   }
-  if (effect_reservation_queued_.exchange(true))
-    return;
-  std::shared_ptr<std::atomic<bool>> alive = alive_;
-  MessageManager::callAsync([this, alive, reserve] {
-    if (!alive->load())
-      return;
-    effect_reservation_queued_ = false;
-    reserve();
-  });
+  if (!effect_reservation_queued_.exchange(true))
+    engine_->effectWorker().postReservation();
 }
 
 void SynthBase::updateEffectShells() {
-#ifdef ATLAS_FX_PLUGIN
   vital::control_map added;
   for (int chain = 0; chain <= vital::kNumEffectBuses; ++chain)
     engine_->effectChain(chain)->ensureSelectedSlotEffects(added);
   registerEffectControls(added);
-#endif
   processModulationChanges();
   engine_->parkUnselectedEffects();
   engine_->reserveSelectedEffectControls();
@@ -688,9 +688,13 @@ void SynthBase::valueChanged(const std::string& name, vital::mono_float value) {
   // Atlas, or a host alias, for one) changes nothing. This can run on the
   // audio thread, so it must neither insert into nor dereference a missing
   // entry.
-  const auto found = controls_.find(name);
-  if (found == controls_.end() || found->second == nullptr)
-    return;
+  auto found = controls_.find(name);
+  if (found == controls_.end() && MessageManager::existsAndIsCurrentThread() &&
+      !vital::RealtimeEffectScope::active() && vital::FxSlotParameter(name).slot >= 0) {
+    changeEngine(*this, [&] { ensureEffectControl(name); });
+    found = controls_.find(name);
+  }
+  if (found == controls_.end() || found->second == nullptr) return;
   vital::Value* control = found->second;
   const bool changed = control->value() != value;
 #ifdef ATLAS_FX_PLUGIN
@@ -747,17 +751,17 @@ void SynthBase::valueChanged(const std::string& name, vital::mono_float value) {
   }
 #endif
   if (changed && isEffectSlotTypeControl(name)) {
-#ifdef ATLAS_FX_PLUGIN
     // A bulk edit needs its new controls now. Reconcile all the effects
     // together when playback resumes.
-    if (isProcessingPaused() && MessageManager::existsAndIsCurrentThread())
+    if (!vital::RealtimeEffectScope::active() && isProcessingPaused() && MessageManager::existsAndIsCurrentThread())
       ensureEffectControl(name, value);
     else
-#endif
       scheduleEffectControlReservation();
   }
   // Filter Table allocates its convolution buffers when a filter first selects it.
-  if (static_cast<int>(value + 0.5f) == vital::constants::kFilterTable) {
+  // A slot's worker reads the model directly, including automated changes.
+  if (static_cast<int>(value + 0.5f) == vital::constants::kFilterTable &&
+      vital::FxSlotParameter(name).slot < 0) {
     const std::string filter_prefix = filterPrefixForModelControl(name);
     if (!filter_prefix.empty())
       prepareFilterTable(filter_prefix);
@@ -1041,9 +1045,7 @@ void SynthBase::prepareModulationDestination(const std::string& destination) {
   // stays while a route reaches it). This changes the graph, so the audio
   // thread must be out of it.
   changeEngine(*this, [&] {
-#ifdef ATLAS_FX_PLUGIN
     ensureEffectControl(destination);
-#endif
     engine_->wireModulationDestination(destination);
   });
 }
@@ -1218,6 +1220,9 @@ WavetableCreator* SynthBase::getFilterTableCreator(const std::string& prefix, bo
     return found->second.get();
   if (!create)
     return nullptr;
+  const vital::FxSlotParameter slot(prefix);
+  if (slot.slot >= 0 && slot.suffix == "filter_fx")
+    changeEngine(*this, [&] { ensureEffectType(slot.chain, slot.slot, vital::constants::kFilterFx); });
   // Tables live for the plugin's lifetime: the audio thread may still hold a
   // pointer after a reset, so a detached table is kept rather than freed.
   std::shared_ptr<vital::Wavetable>& table = filter_tables_[prefix];
@@ -1428,8 +1433,7 @@ void SynthBase::initEngine() {
   for (int i = 0; i < vital::kNumLfos; ++i)
     getLfoSource(i)->initTriangle();
 
-  const vital::control_map controls = engine_->getControls();
-  for (const auto& control : controls)
+  for (const auto& control : controls_)
     control.second->set(vital::Parameters::getDetails(control.first).default_value);
   prepareSelectedSources();
   for (auto& arp_group : arpeggiators_) {
@@ -2289,6 +2293,7 @@ void SynthBase::updateMemoryOutput(int samples, const vital::poly_float* audio) 
 // MidiManager changes it on the message thread under the callback lock, and
 // writes the config file only after letting go of it.
 void SynthBase::armMidiLearn(const std::string& name) {
+  changeEngine(*this, [&] { prepareEffectMapping(name); });
   midi_manager_->armMidiLearn(name);
 }
 

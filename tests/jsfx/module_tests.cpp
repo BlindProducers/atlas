@@ -255,10 +255,11 @@ namespace {
     vital::Value tempo(2.0f), keytrack(60.0f);
     vital::ReorderableEffectChain chain(tempo.output(), keytrack.output(), "bus_2_");
     chain.init();
-    const auto c = chain.getControls();
+    auto c = chain.getControls();
     const std::string prefix = "bus_2_fx_slot_20_";
     std::array<vital::poly_float, 128> input; input.fill(0.4f);
     for (int type : { vital::constants::kDimensionExpander, vital::constants::kErosion, vital::constants::kFloatyDelay }) {
+      chain.ensureSlotEffect(19, type, c);
       c.at(prefix + "type")->set(type + 1); c.at(prefix + "enabled")->set(1);
       c.at(prefix + "dimension_expander_mode")->set(1);
       for (int i = 0; i < 20; ++i) chain.processWithInput(input.data(), 128);
@@ -348,7 +349,8 @@ namespace {
     vital::Value tempo(2.0f), keytrack(60.0f);
     vital::ReorderableEffectChain chain(tempo.output(), keytrack.output(), "bus_2_");
     chain.init();
-    const auto c = chain.getControls();
+    auto c = chain.getControls();
+    chain.ensureSlotEffect(19, vital::constants::kFrequencyShifter, c);
     const std::string prefix = "bus_2_fx_slot_20_";
     std::array<vital::poly_float, 128> input; input.fill(0.4f);
     c.at(prefix + "type")->set(vital::constants::kFrequencyShifter + 1); c.at(prefix + "enabled")->set(1);

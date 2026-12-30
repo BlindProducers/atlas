@@ -241,7 +241,11 @@ namespace envelope_regressions {
       }
       const std::string chain = bus ? "bus_" + std::to_string(bus) + "_" : "";
       const auto prefix = fx ? chain + "fx_slot_1_filter_fx" : "filter_1";
-      if (fx) { set(chain+"fx_slot_1_type", vital::constants::kFilterFx + 1); set(chain+"fx_slot_1_enabled", 1); }
+      if (fx) {
+        plugin.ensureEffectType(bus, 0, vital::constants::kFilterFx);
+        set(chain + "fx_slot_1_type", vital::constants::kFilterFx + 1);
+        set(chain + "fx_slot_1_enabled", 1);
+      }
       else set("filter_1_on", 1);
       set(prefix+"_model", model); set(prefix+"_style", 0); set(prefix+"_cutoff", 36);
       set(prefix+"_resonance", .5f); set(prefix+"_mix", 1); set(prefix+"_keytrack", 0);

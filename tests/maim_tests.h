@@ -463,6 +463,7 @@ namespace maim_tests {
     plugin.setNonRealtime(true);
     plugin.setPlayConfigDetails(0, 2, 48000, 128);
     plugin.prepareToPlay(48000, 128);
+    plugin.ensureEffectType(0, 0, vital::constants::kMaim);
     const auto controls = plugin.getControls();
     controls.at("osc_1_on")->set(1.0f);
     controls.at("fx_slot_1_type")->set(float(vital::constants::kMaim + 1));

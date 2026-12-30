@@ -243,8 +243,9 @@ namespace {
     vital::Value tempo(2.0f), keytrack(60.0f);
     vital::ReorderableEffectChain chain(tempo.output(), keytrack.output(), "bus_3_");
     chain.init();
-    const auto controls = chain.getControls();
+    auto controls = chain.getControls();
     for (int slot : { 1, 2 }) {
+      chain.ensureSlotEffect(slot - 1, vital::constants::kSpectralGate, controls);
       const std::string prefix = "bus_3_fx_slot_" + std::to_string(slot) + "_";
       controls.at(prefix + "type")->set(vital::constants::kSpectralGate + 1);
       controls.at(prefix + "enabled")->set(1.0f);

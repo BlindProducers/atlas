@@ -368,6 +368,7 @@ namespace {
       chain.init();
       chain.setSampleRate(kRate);
       auto controls = chain.getControls();
+      chain.ensureSlotEffect(0, vital::constants::kGlitchDelay, controls);
       controls.at(prefix + "fx_slot_1_type")->set(vital::constants::kGlitchDelay + 1);
       controls.at(prefix + "fx_slot_1_enabled")->set(1);
       controls.at(prefix + "fx_slot_1_glitch_delay_tap_1_time")->set(std::cbrt(100.0f));
@@ -401,6 +402,7 @@ namespace {
                !parameter->getName(128).contains("Glitch Delay"),
                "Glitch Delay is automated through FX slots, not host parameters");
       }
+      plugin.ensureEffectType(1, 1, vital::constants::kGlitchDelay);
       auto& controls = plugin.getControls();
       controls.at("bus_1_fx_slot_2_type")->set(vital::constants::kGlitchDelay + 1);
       controls.at("bus_1_fx_slot_2_glitch_delay_tap_3_enabled")->set(1.0f);

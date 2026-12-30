@@ -78,6 +78,10 @@ void EffectPreparationWorker::request() {
   pending_.store(true, std::memory_order_release);
   signal_.notify_one();
 }
+void EffectPreparationWorker::setReservationCallback(std::function<void()> callback) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  reservation_callback_ = std::move(callback);
+}
 void EffectPreparationWorker::prepareSynchronously(PreparedEffectModule& module) {
   std::lock_guard<std::mutex> lock(mutex_);
   module.prepareOnWorker();
@@ -91,8 +95,11 @@ void EffectPreparationWorker::run() {
       return stopping_ || pending_.load(std::memory_order_acquire);
     });
     if (stopping_) break;
-    if (pending_.exchange(false, std::memory_order_acq_rel))
+    if (pending_.exchange(false, std::memory_order_acq_rel)) {
+      if (post_reservation_.exchange(false, std::memory_order_acq_rel) && reservation_callback_)
+        reservation_callback_();
       for (auto* module : modules_) module->prepareOnWorker();
+    }
   }
 }
 
@@ -197,16 +204,14 @@ void PreparedEffectModule::updateBufferNeeds() {
 }
 void PreparedEffectModule::requestPreparation() {
   const auto next = configuration();
-  if (!kEffectsOnly) {
-    if (requested_.exchange(next, std::memory_order_acq_rel) != next) worker_->request();
-  }
-  else if (requested_.load(std::memory_order_relaxed) != next) {
+  if (requested_.load(std::memory_order_relaxed) != next) {
     requested_.store(next, std::memory_order_release);
     worker_->request();
   }
 }
 void PreparedEffectModule::prepareOnWorker() {
-  if (auto* retired = retired_.exchange(nullptr, std::memory_order_acq_rel)) {
+  if (retired_.load(std::memory_order_acquire)) {
+    auto* retired = retired_.exchange(nullptr, std::memory_order_acq_rel);
     // The last configuration built may be the one just retired: a request
     // for it again must build it again.
     if (retired->configuration == completed_)
@@ -217,7 +222,8 @@ void PreparedEffectModule::prepareOnWorker() {
   if (!requested) {
     // Selection can change after preparation finishes but before the audio
     // thread consumes it. Release that unused publication here as well.
-    delete ready_.exchange(nullptr, std::memory_order_acq_rel);
+    if (ready_.load(std::memory_order_acquire))
+      delete ready_.exchange(nullptr, std::memory_order_acq_rel);
     completed_ = 0;
     return;
   }
@@ -245,13 +251,16 @@ void PreparedEffectModule::prepareOnWorker() {
     static_cast<ConvolutionReverbModule*>(prepared->module.get())->shareIrSourceFrom(*convolution_state_);
   {
     std::lock_guard<std::mutex> lock(wiring_mutex_);
+    prepared->bindings.reserve(inputs.size());
     for (const auto& entry : inputs) {
       const auto raw = raw_controls_.find(entry.first);
-      const auto readout = data_->mono_modulation_readout.find(entry.first);
       prepared->bindings.push_back({ entry.second.value, &parameters_.at(size_t(controlIndex(entry.first))),
-          entry.second.modulated && raw != raw_controls_.end() ? raw->second : nullptr,
-          entry.second.internal_total,
-          readout == data_->mono_modulation_readout.end() ? nullptr : readout->second });
+          entry.second.modulated && raw != raw_controls_.end() ? raw->second : nullptr });
+      if (entry.second.internal_total) {
+        const auto readout = data_->mono_modulation_readout.find(entry.first);
+        if (readout != data_->mono_modulation_readout.end())
+          prepared->readouts.emplace_back(entry.second.internal_total, readout->second);
+      }
     }
   }
   if (requested_.load(std::memory_order_acquire) == requested) {
@@ -269,7 +278,7 @@ void PreparedEffectModule::retireActive() {
 void PreparedEffectModule::acceptPrepared() {
   if (active_ && active_->configuration != configuration()) retireActive();
   if (retired_.load(std::memory_order_acquire)) return;
-  if (kEffectsOnly && !ready_.load(std::memory_order_acquire)) return;
+  if (!ready_.load(std::memory_order_acquire)) return;
   if (auto* prepared = ready_.exchange(nullptr, std::memory_order_acq_rel)) {
     if (prepared->configuration == configuration()) {
       VITAL_ASSERT(active_ == nullptr);
@@ -484,13 +493,18 @@ void PreparedEffectModule::processWithInput(const poly_float* input, int samples
     prepareForPlayback(); // Offline: live, and prepared, within this block.
   }
   updateBufferNeeds();
-  requestPreparation();
-  if (!RealtimeEffectScope::active()) prepareForPlayback();
-  acceptPrepared();
   if (!active_ || active_->configuration != configuration()) {
-    // Keep audio moving, with the announced latency, until the effect is ready.
-    renderPending(input, samples);
-    return;
+    if (RealtimeEffectScope::active()) {
+      requestPreparation();
+      acceptPrepared();
+    }
+    else
+      prepareForPlayback();
+    if (!active_ || active_->configuration != configuration()) {
+      // Keep audio moving, with the announced latency, until the effect is ready.
+      renderPending(input, samples);
+      return;
+    }
   }
   // The graph reads each parameter as it stands at this block.
   for (size_t i = 0; i < bases_.size(); ++i)
@@ -513,10 +527,9 @@ void PreparedEffectModule::processWithInput(const poly_float* input, int samples
     static_cast<FilterFxModule*>(active_->module.get())->setTableWavetable(filter_table_.load(std::memory_order_acquire));
   active_->module->correctToTime(time_);
   active_->module->processWithInput(input, samples);
-  for (const auto& binding : active_->bindings) {
-    if (binding.total == nullptr || binding.readout == nullptr) continue;
-    utils::copyBuffer(binding.readout->buffer, binding.total->buffer, binding.total->isControlRate() ? 1 : samples);
-    binding.readout->trigger_value = binding.total->buffer[0];
+  for (const auto& [total, readout] : active_->readouts) {
+    utils::copyBuffer(readout->buffer, total->buffer, total->isControlRate() ? 1 : samples);
+    readout->trigger_value = total->buffer[0];
   }
   const auto* wet = active_->module->output()->buffer;
   if (fade_remaining_ > 0 || warmup_remaining_ > 0) {

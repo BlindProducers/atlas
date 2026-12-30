@@ -167,6 +167,7 @@ namespace vital {
       // reserved, a voice delay filter without its memory, or a latency
       // compensation line without the history its delay needs.
       bool takeEffectControlReservationRequest();
+      EffectPreparationWorker& effectWorker() { return *preparation_worker_; }
       // Voice filter 0 or 1's delay memory; message thread, callback lock held.
       void setVoiceFilterMemory(int filter, int model, bool reserve);
       // The Sample type's stretchers (see SynthVoiceHandler::updateSampleStretchMemory).

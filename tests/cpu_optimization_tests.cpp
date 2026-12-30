@@ -127,15 +127,16 @@ void effects(const juce::File& folder) {
   vital::cr::Value bps(2), key(60);
   vital::ReorderableEffectChain chain(bps.output(), key.output());
   chain.init(); chain.setSampleRate(48000);
-  const auto controls = chain.getControls();
+  auto controls = chain.getControls();
+  const int types[] = { vital::constants::kFlanger, vital::constants::kChorus,
+                        vital::constants::kTremoloPan, vital::constants::kPhaser };
+  for (int type : types) chain.ensureSlotEffect(0, type, controls);
   auto input = signal(48000);
   Signal result(input.size());
   measured("effect_switching", [&] {
     for (int offset = 0, block = 0; offset < int(input.size()); ++block) {
       const int count = std::min(127, int(input.size()) - offset);
       if (block % 40 == 0) {
-        const int types[] = { vital::constants::kFlanger, vital::constants::kChorus,
-                              vital::constants::kTremoloPan, vital::constants::kPhaser };
         controls.at("fx_slot_1_type")->set(types[(block / 40) % 4] + 1);
         controls.at("fx_slot_1_enabled")->set((block / 40) % 3 != 1);
       }

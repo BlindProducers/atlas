@@ -91,10 +91,11 @@ int main(int argc, char** argv) {
     const std::string cp = bus == 0 ? "" : "bus_" + std::to_string(bus) + "_";
     vital::ReorderableEffectChain chain(bpm.output(), note.output(), cp);
     chain.init(); chain.setSampleRate(48000);
-    const auto controls = chain.getControls();
+    auto controls = chain.getControls();
     std::array<vital::poly_float, 128> input {};
     input[0] = vital::poly_float(1);
     for (int slot : { 1, 20 }) {
+      chain.ensureSlotEffect(slot - 1, vital::constants::kDefuse, controls);
       const std::string sp = cp + "fx_slot_" + std::to_string(slot) + "_";
       controls.at(sp + "type")->set(vital::constants::kDefuse + 1);
       set(chain, { float(slot), float(slot * 700), .5f, .4f, 0, 1 }, sp + "defuse_");

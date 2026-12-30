@@ -75,9 +75,12 @@ namespace vital {
 #ifdef ATLAS_FX_PLUGIN
       // Append a child slot with processing stopped. Existing control addresses stay valid.
       void appendSplitterSlot(control_map& added);
+#endif
       void ensureSlotEffect(int slot, int effect, control_map& added);
       void ensureSelectedSlotEffects(control_map& added);
       int effectForControl(std::string_view suffix);
+      void ensureMatchingSlots(int first, int second, control_map& added);
+#ifdef ATLAS_FX_PLUGIN
       void setCrossovers(int slot, Output* two, Output* low, Output* high) {
         auto& controls = splitter_controls_[slot];
         controls.two = two;
@@ -119,7 +122,6 @@ namespace vital {
     protected:
       int allocated_slots_ = constants::kMaxEffectSlots;
       void createSlot(int slot, control_map* added);
-      void createSlotEffect(int slot, int effect, const std::string& prefix, control_map* added);
       int slotType(int slot) const;
       int selectedEffect(int slot) const;
       const poly_float* processSlot(int slot, const poly_float* input, int samples, float dc_coefficient);

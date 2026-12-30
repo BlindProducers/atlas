@@ -10,6 +10,7 @@ int testSpectralLockUi(SynthPlugin& synth, SynthPlugin& restored) {
     const std::string cp = chain == 0 ? "" : "bus_" + std::to_string(chain) + "_";
     synth.clearFxAutomationForPrefix(cp + "fx_slot_");
     for (int slot = 1; slot <= vital::constants::kMaxEffectSlots; ++slot) {
+      synth.ensureEffectType(chain, slot - 1, vital::constants::kSpectralLock);
       const auto prefix = cp + "fx_slot_" + std::to_string(slot) + "_spectral_lock_";
       for (const char* name : names)
         if (!synth.getControls().count(prefix + name)) return fail("Spectral Lock missing from a bus/slot: " + prefix + name);

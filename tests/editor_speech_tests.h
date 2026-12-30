@@ -43,7 +43,7 @@ namespace {
     SpokenMessages spoken;
     SynthPlugin synth;
     SynthEditor editor(synth);
-    synth.getControls().at("fx_slot_1_type")->set(vital::constants::kTranceGate + 1);
+    synth.valueChanged("fx_slot_1_type", vital::constants::kTranceGate + 1);
     editor.updateFullGui();
     editor.addToDesktop(0);
     editor.setVisible(true);

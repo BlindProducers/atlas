@@ -264,6 +264,7 @@ void testPreset() {
   }
 }
 int run() {
+  juce::ScopedJuceInitialiser_GUI gui;
   testWaveshaper(); testReferenceTone(); testRatesAndState(); testVoiceReset(); testEnvelopeRelease(); testPreset();
   if (!failures) std::cout << "Atlas Scream filter tests passed\n";
   return failures ? 1 : 0;

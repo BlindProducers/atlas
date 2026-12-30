@@ -313,6 +313,7 @@ namespace {
       vital::ReorderableEffectChain chain(bpm.output(), keytrack.output(), prefix, nullptr, nullptr, nullptr, nullptr);
       chain.init(); chain.setSampleRate(int(kRate));
       auto chain_controls = chain.getControls();
+      chain.ensureSlotEffect(0, vital::constants::kSpectralBalance, chain_controls);
       chain_controls.at(prefix + "fx_slot_1_type")->set(vital::constants::kSpectralBalance + 1);
       chain_controls.at(prefix + "fx_slot_1_enabled")->set(1);
       double energy = 0;

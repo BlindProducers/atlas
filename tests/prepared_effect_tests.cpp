@@ -392,7 +392,8 @@ void distortionModes() {
   cr::Value bpm(2), keytrack(0);
   ReorderableEffectChain chain(bpm.output(), keytrack.output(), "bus_2_");
   chain.init(); chain.setSampleRate(48000); chain.setOversampleAmount(1);
-  const auto chain_controls = chain.getControls();
+  auto chain_controls = chain.getControls();
+  chain.ensureSlotEffect(2, vital::constants::kDistortion, chain_controls);
   const std::string prefix = "bus_2_fx_slot_3_";
   chain_controls.at(prefix + "type")->set(constants::kDistortion + 1);
   chain_controls.at(prefix + "enabled")->set(1);
@@ -702,7 +703,8 @@ void slotFilterTable() {
   cr::Value bpm(2), keytrack(0);
   ReorderableEffectChain chain(bpm.output(), keytrack.output(), "bus_2_");
   chain.init(); chain.setSampleRate(48000); chain.setOversampleAmount(1);
-  const auto controls = chain.getControls();
+  auto controls = chain.getControls();
+  chain.ensureSlotEffect(2, vital::constants::kFilterFx, controls);
   const std::string prefix = "bus_2_fx_slot_3_";
   controls.at(prefix + "type")->set(constants::kFilterFx + 1);
   controls.at(prefix + "enabled")->set(1);
@@ -764,6 +766,7 @@ void convolutionStateRoundTrip() {
   ir.name = "Prepared effect regression IR"; ir.sample_rate = 48000;
   ir.left.resize(256); ir.left[0] = 1; ir.left[127] = .25f;
   const auto expected = vital::ConvolutionReverbModule::irToJson(ir);
+  original.ensureEffectType(2, 19, vital::constants::kConvolutionReverb);
   for (const auto& entry : original.getEngine()->getConvolutionReverbModules()) {
     if (entry.first == "bus_2_fx_slot_20_") {
       expect(entry.second->irStateFromJson(expected), "load IR into an inactive slot");
@@ -864,7 +867,7 @@ void realtimeTransitions() {
   auto* quality = controls.at("oversampling");
   type1->set(constants::kSuppressor + 1);
   controls.at("fx_slot_1_enabled")->set(1);
-  plugin.getEngine()->prepareSelectedEffects();
+  plugin.prepareSelectedEffects();
   juce::AudioBuffer<float> audio(2, 128);
   juce::MidiBuffer midi;
   midi.addEvent(juce::MidiMessage::noteOn(1, 60, .5f), 0);
@@ -902,6 +905,24 @@ void realtimeTransitions() {
     backtrace_symbols_fd(allocation_stacks[i], allocation_depths[i], 2);
 #endif
   expect(audio_allocations == 0, "effect selection, bypass and quality changes allocate no C++ memory on audio thread");
+  // An automated type can select a previously unused effect in the callback.
+  const std::string target = "bus_3_fx_slot_20_type";
+  expect(plugin.assignFxParameterToAutomationSlot(target) >= 0, "assign a cold bus slot's type");
+  controls.at("bus_3_fx_slot_20_enabled")->set(1);
+  audio_allocations = 0;
+  for (auto* parameter : plugin.getParameters()) {
+    auto* proxy = dynamic_cast<FxAutomationParameter*>(parameter);
+    if (!proxy || !proxy->isAssignedTo(target)) continue;
+    RealtimeEffectScope realtime(true);
+    track_allocations = true;
+    proxy->setValue(float(constants::kSpectralCompressor + 1) / constants::kNumEffects);
+    plugin.processBlock(audio, midi);
+    track_allocations = false;
+    break;
+  }
+  expect(audio_allocations == 0, "first automated selection allocates nothing in the callback");
+  expect(plugin.getEngine()->effectChain(3)->getLatencySamples() == SpectralCompressorModule::kLatencySamples,
+         "a mapped slot reports latency on its first block");
   // Destruction must join outstanding preparations before destroying graph inputs.
   type2->set(constants::kSuppressor + 1); enabled->set(1);
   plugin.processBlock(audio, midi);
@@ -1056,7 +1077,7 @@ void constructionCost(bool chain_only, int shell_type = -1) {
       controls.at(prefix + "type")->set(light[slot] + 1);
       controls.at(prefix + "enabled")->set(1);
     }
-    plugin->getEngine()->prepareSelectedEffects();
+    plugin->prepareSelectedEffects();
     for (int block = 0; block < 100; ++block) plugin->processBlock(audio, midi);
     const auto effects = measureConstruction([&] {
       for (int block = 0; block < 1000; ++block) plugin->processBlock(audio, midi);
@@ -1103,7 +1124,10 @@ void parkedEffectWiring() {
   cr::Value bpm(2), keytrack(0);
   ReorderableEffectChain chain(bpm.output(), keytrack.output(), "bus_1_");
   chain.init(); chain.setSampleRate(48000); chain.setOversampleAmount(2);
-  const auto controls = chain.getControls();
+  auto controls = chain.getControls();
+  chain.ensureSlotEffect(3, vital::constants::kDelay, controls);
+  chain.ensureSlotEffect(3, vital::constants::kReverb, controls);
+  chain.ensureSlotEffect(3, vital::constants::kChorus, controls);
   const std::string slot = "bus_1_fx_slot_4_";
   const std::string feedback = slot + "delay_feedback", dry_wet = slot + "delay_dry_wet";
   expect(controls.count(feedback) == 1, "a parked effect keeps its parameter values");
@@ -1166,7 +1190,8 @@ void controlsReservedOnSelection() {
   cr::Value bpm(2), keytrack(0);
   ReorderableEffectChain chain(bpm.output(), keytrack.output(), "bus_2_");
   chain.init(); chain.setSampleRate(48000); chain.setOversampleAmount(2);
-  const auto controls = chain.getControls();
+  auto controls = chain.getControls();
+  chain.ensureSlotEffect(2, vital::constants::kFilterFx, controls);
   const std::string prefix = "bus_2_fx_slot_3_";
   auto* shell = chain.filterFx(2);
   expect(!shell->controlsReserved(), "an effect's controls are not reserved before a slot selects it");
@@ -2121,6 +2146,7 @@ void destroyDefaultsMigration() {
            controls.at(std::string(slot) + "destroy_level")->value() == .5f,
            std::string("an older state's Destroy in ") + slot + " loads at 25 % and Level 0.5");
   }
+  plugin.ensureEffectType(0, 1, constants::kDestroy);
   expect(controls.at("fx_slot_2_destroy_drive")->value() == new_drive,
          "a slot holding another effect keeps Destroy's new defaults");
   load(LoadSave::kEngineBehaviorVersion);
@@ -2135,11 +2161,13 @@ void destroyDefaultsMigration() {
 void stateRoundTrip() {
   using namespace vital;
   {
-    // Every effect of every slot and bus has its controls; their defaults
-    // are left out (loading restores a missing control to its default).
+    // A fresh instance needs only the slot selectors.
     SynthPlugin fresh;
     fresh.setPlayConfigDetails(0, 2, 48000, 512);
     fresh.prepareToPlay(48000, 512);
+    const auto& controls = fresh.getControls();
+    expect(!controls.count("fx_slot_1_delay_feedback") && !controls.count("bus_3_fx_slot_20_utility_width"),
+           "empty chains have no effect parameters");
     juce::MemoryBlock state;
     fresh.getStateInformation(state);
     // The default patch saves its wavetables whole (about 600 KiB of Basic

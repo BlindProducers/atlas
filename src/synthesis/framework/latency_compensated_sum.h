@@ -47,7 +47,6 @@ namespace vital {
         int maximum = 0;
         for (size_t i = 0; i < lines_.size(); ++i)
           maximum = std::max(maximum, latencies[i]);
-        can_use_plain_sum_ = true;
         for (size_t i = 0; i < lines_.size(); ++i) {
           auto& line = lines_[i];
           const bool connected = latencies[i] >= 0;
@@ -63,7 +62,6 @@ namespace vital {
             line.delay = delay;
             line.connected = connected;
           }
-          can_use_plain_sum_ &= delay == 0 && connected;
         }
         return maximum;
       }
@@ -74,35 +72,25 @@ namespace vital {
       }
 
       void process(int samples) override {
-        if (can_use_plain_sum_) {
-          VariableAdd::process(samples);
-          return;
-        }
         auto* destination = output()->buffer;
-        utils::zeroBuffer(destination, samples);
+        bool empty = true;
         for (size_t i = 0; i < lines_.size(); ++i) {
           auto& line = lines_[i];
-          if (!line.connected)
-            continue;
+          if (!line.connected) continue;
           const auto* source = input(static_cast<int>(i))->source->buffer;
           if (line.delay == 0) {
-            for (int s = 0; s < samples; ++s)
-              destination[s] += source[s];
-            continue;
-          }
-          for (int s = 0; s < samples; ++s) {
-            float* history = line.history.get() + static_cast<size_t>(line.position) * poly_float::kSize;
-            poly_float delayed = 0.0f;
-            if (line.valid == line.delay)
-              std::memcpy(&delayed.value, history, sizeof(delayed.value));
+            if (empty)
+              utils::copyBuffer(destination, source, samples);
             else
-              ++line.valid;
-            std::memcpy(history, &source[s].value, sizeof(source[s].value));
-            destination[s] += delayed;
-            if (++line.position == line.delay)
-              line.position = 0;
+              utils::addBuffers(destination, destination, source, samples);
           }
+          else {
+            if (empty) utils::zeroBuffer(destination, samples);
+            line.addDelayed(destination, source, samples);
+          }
+          empty = false;
         }
+        if (empty) utils::zeroBuffer(destination, samples);
       }
 
     private:
@@ -114,8 +102,38 @@ namespace vital {
         int position = 0;
         int valid = 0;
         bool connected = true;
+
+        void addDelayed(poly_float* dest, const poly_float* source, int samples) {
+          static_assert(sizeof(poly_float) == sizeof(float) * poly_float::kSize);
+          // Read the previous block(s) in at most two spans. Until the first
+          // wrap, the unwritten end of the ring contributes silence.
+          const int past = std::min(delay, samples);
+          for (int offset = 0; offset < past;) {
+            const int count = std::min(past - offset, delay - position);
+            auto* span = history.get() + size_t(position) * poly_float::kSize;
+            if (valid == delay) {
+              for (int i = 0; i < count; ++i) {
+                poly_float delayed;
+                std::memcpy(&delayed.value, span + i * poly_float::kSize, sizeof(delayed.value));
+                dest[offset + i] += delayed;
+              }
+            }
+            else
+              valid += count;
+            if (samples <= delay)
+              std::memcpy(span, source + offset, count * sizeof(poly_float));
+            offset += count;
+            position += count;
+            if (position == delay) position = 0;
+          }
+          if (samples > delay) {
+            // The rest of the delayed signal is in this block already.
+            utils::addBuffers(dest + delay, dest + delay, source, samples - delay);
+            std::memcpy(history.get(), source + samples - delay, delay * sizeof(poly_float));
+            position = 0;
+          }
+        }
       };
       std::vector<DelayLine> lines_;
-      bool can_use_plain_sum_ = true;
   };
 }

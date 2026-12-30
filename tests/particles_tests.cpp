@@ -342,6 +342,7 @@ namespace {
     for (int chain = 0; chain <= vital::kNumBuses; ++chain) {
       const std::string chain_prefix = chain == 0 ? "" : "bus_" + std::to_string(chain) + "_";
       for (int slot = 1; slot <= vital::constants::kMaxEffectSlots; ++slot) {
+        synth.ensureEffectType(chain, slot - 1, vital::constants::kParticles);
         const std::string prefix = chain_prefix + "fx_slot_" + std::to_string(slot) + "_particles_";
         for (const char* name : modulated) {
           const std::string id = prefix + name;

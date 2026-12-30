@@ -2432,9 +2432,9 @@ namespace vital {
           splitterControl(id + "limit_high", "Limit high band output", 1);
         }
         splitterControl("split_three_limit_mid", "Limit mid band output", 1);
+#endif
         // All slot effects share the first slot's parameter definitions.
         if (slot != 0 || !chain_prefix.empty()) continue;
-#endif
 
         for (int i = 0; i < num_parameters; ++i) {
           if (!is_bus_effect_parameter(parameter_list[i].name) ||
@@ -2622,10 +2622,10 @@ namespace vital {
     }
   }
 
-#ifdef ATLAS_FX_PLUGIN
   FxSlotParameter::FxSlotParameter(std::string_view name) {
-    if (name.substr(0, 6) == "bus_1_") {
-      chain = 1;
+    if (name.size() >= 6 && name.substr(0, 4) == "bus_" && name[5] == '_') {
+      chain = name[4] - '0';
+      if (chain < 1 || chain > kNumEffectBuses) return;
       name.remove_prefix(6);
     }
     if (name.substr(0, 8) != "fx_slot_" || name.size() <= 8 || name[8] == '0') return;
@@ -2666,21 +2666,23 @@ namespace vital {
       std::once_flag init;
       std::unique_ptr<Entry[]> entries;
     };
-    static Slot slots[2][constants::kEffectSlotCapacity];
+    static Slot slots[kNumEffectBuses + 1][constants::kEffectSlotCapacity];
     auto& slot = slots[id.chain][id.slot];
     std::call_once(slot.init, [&] { slot.entries = std::make_unique<Entry[]>(templates.size()); });
     auto& entry = slot.entries[found->second.index].value;
     if (auto* existing = entry.load(std::memory_order_acquire)) return existing;
     auto copy = std::make_unique<ValueDetails>(*found->second.details);
     copy->name = name;
-    copy->display_name = (id.chain ? "Parallel FX Slot " : "FX Slot ") + std::to_string(id.slot + 1) + " " +
+    std::string prefix;
+    if (id.chain)
+      prefix = kEffectsOnly ? "Parallel " : "Bus " + std::to_string(id.chain) + " ";
+    copy->display_name = prefix + "FX Slot " + std::to_string(id.slot + 1) + " " +
                          copy->display_name.substr(sizeof("FX Slot 1 ") - 1);
     if (child && id.suffix == "type") copy->max = constants::kNumEffects;
     ValueDetails* existing = nullptr;
     if (entry.compare_exchange_strong(existing, copy.get())) return copy.release();
     return existing;
   }
-#endif
 
   ValueDetailsLookup Parameters::lookup_;
 

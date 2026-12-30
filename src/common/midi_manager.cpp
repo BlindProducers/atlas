@@ -67,6 +67,10 @@ void MidiManager::cancelMidiLearn() {
   armed_value_.store(nullptr);
 }
 
+void MidiManager::prepareMapping(const std::string& name) {
+  synth_->prepareEffectMapping(name);
+}
+
 bool MidiManager::isLearnable(const std::string& name) const {
   return vital::Parameters::isParameter(name) && synth_->getControls().count(name) != 0;
 }

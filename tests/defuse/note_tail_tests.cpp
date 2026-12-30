@@ -65,6 +65,7 @@ int main() {
   }};
   for (int bus = 0; bus <= vital::kNumBuses; ++bus) {
     const auto chain = bus == 0 ? "" : "bus_" + std::to_string(bus) + "_";
+    wet.ensureEffectType(bus, 0, vital::constants::kDefuse);
     const auto prefix = chain + "fx_slot_1_defuse_";
     for (int scenario = 0; scenario < int(settings.size()); ++scenario) {
       for (auto* synth : { &dry, &wet }) {

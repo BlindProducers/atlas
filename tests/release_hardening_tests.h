@@ -131,6 +131,7 @@ namespace {
     data["midi_learn"] = json::array({
       { { "source", 21 }, { "destinations", json::array({ { { "destination", "sample_level" } } }) } },
       { { "source", 22 }, { "destinations", json::array({ { { "destination", "osc_5_sample_level" } } }) } },
+      { { "source", 24 }, { "destinations", json::array({ { { "destination", "bus_3_fx_slot_20_delay_feedback" } } }) } },
       { { "source", "twenty" }, { "destinations", 7 } },
       { { "source", 23 }, { "destinations", json::array({ { { "destination", 5 } },
                                                           { { "destination", "osc_1_tune" } } }) } } });
@@ -141,14 +142,19 @@ namespace {
       const auto mappings = synth.midiLearnMappings();
       expect(hasMapping(mappings, 21, "osc_5_level"), "a fixed-source mapping drives its slot control");
       expect(hasMapping(mappings, 23, "osc_1_tune"), "valid mappings load");
-      expect(mappings.size() == 2, "mappings to nothing are dropped (" + std::to_string(mappings.size()) + " left)");
+      expect(hasMapping(mappings, 24, "bus_3_fx_slot_20_delay_feedback"), "a mapping restores an unused effect");
+      expect(mappings.size() == 3, "mappings to nothing are dropped (" + std::to_string(mappings.size()) + " left)");
 
       MidiBuffer controllers;
       controllers.addEvent(MidiMessage::controllerEvent(1, 21, 127), 0);
       controllers.addEvent(MidiMessage::controllerEvent(1, 22, 64), 1);
+      controllers.addEvent(MidiMessage::controllerEvent(1, 24, 127), 2);
       renderMidi(synth, controllers);
       close(synth.getControls().at("osc_5_level")->value(), vital::Parameters::getDetails("osc_5_level").max,
             "the translated mapping follows its controller");
+      close(synth.getControls().at("bus_3_fx_slot_20_delay_feedback")->value(),
+            vital::Parameters::getDetails("bus_3_fx_slot_20_delay_feedback").max,
+            "a parked effect follows its controller");
       synth.valueChanged("osc_5_sample_level", 1.0f);
       synth.valueChanged("sample_level", 1.0f);
       expect(synth.getControls().count("osc_5_sample_level") == 0 && synth.getControls().count("sample_level") == 0,

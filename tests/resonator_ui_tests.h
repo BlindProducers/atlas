@@ -29,6 +29,7 @@ int testResonatorUi(SynthPlugin& synth, SynthPlugin& restored) {
     const std::string cp = chain == 0 ? "" : "bus_" + std::to_string(chain) + "_";
     synth.clearFxAutomationForPrefix(cp + "fx_slot_");
     for (int slot = 1; slot <= vital::constants::kMaxEffectSlots; ++slot) {
+      synth.ensureEffectType(chain, slot - 1, vital::constants::kResonator);
       const auto prefix = cp + "fx_slot_" + std::to_string(slot) + "_resonator_";
       for (const char* name : names)
         if (!synth.getControls().count(prefix + name)) return fail("Resonator missing from a bus/slot: " + prefix + name);

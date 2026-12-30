@@ -13,6 +13,7 @@ namespace distortion_filter_tests {
     plugin.setNonRealtime(true);
     plugin.setPlayConfigDetails(0, 2, kRate, kBlock);
     plugin.prepareToPlay(kRate, kBlock);
+    for (const auto& value : values) plugin.ensureEffectControl(value.first, value.second);
     const auto controls = plugin.getControls();
     controls.at("oversampling")->set(1);
     controls.at("osc_1_unison_voices")->set(1);

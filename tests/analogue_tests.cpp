@@ -469,6 +469,7 @@ namespace {
       chain.init();
       chain.setSampleRate(48000);
       auto controls = chain.getControls();
+      chain.ensureSlotEffect(0, vital::constants::kAnalogueChorus, controls);
       controls.at(prefix + "fx_slot_1_type")->set(vital::constants::kAnalogueChorus + 1);
       controls.at(prefix + "fx_slot_1_enabled")->set(1);
       controls.at(prefix + "fx_slot_1_analoguechorus_mix")->set(1);
@@ -636,6 +637,7 @@ namespace {
       chain.init();
       chain.setSampleRate(48000);
       auto controls = chain.getControls();
+      chain.ensureSlotEffect(0, effect, controls);
       controls.at(prefix + "fx_slot_1_type")->set(effect + 1);
       controls.at(prefix + "fx_slot_1_enabled")->set(1);
       controls.at(prefix + "fx_slot_1_" + id + "_mix")->set(1);
