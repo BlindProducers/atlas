@@ -558,6 +558,7 @@ class SynthEditor : public AudioProcessorEditor, public SynthGuiInterface,
     // An LFO's Frequency while its Sync is Hertz: read and typed in Hz.
     bool lfoFrequencyInHertz(const String& parameterId) const;
     bool modulatorUsesTrigger(const String& prefix) const;
+    bool triggerUsesAudio(const String& prefix) const;
     int modulatorRowLayout(const String& modulatorPrefix) const;
     void setLfoView(int lfo, int view);
     bool refreshModulatorRowsIfNeeded();

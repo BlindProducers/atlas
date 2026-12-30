@@ -66,7 +66,9 @@ namespace vital {
       void process(int num_samples) override;
       void correctToTime(double seconds) override;
       void effectMidiEvent(int status, int data, int value);
-      int processEffectInput(float* left, float* right, int samples, bool bypassed, bool playing);
+      void applyEffectLookahead(float* left, float* right, int samples);
+      int processEffectInput(float* left, float* right, const float* side_left, const float* side_right,
+                             int samples, bool bypassed, bool playing);
       // Voice and modulation clocks run from this origin: 0 follows host
       // time, otherwise the time of the first note played from silence while
       // the transport is stopped, so synced LFOs start with that note.

@@ -2321,6 +2321,8 @@ namespace {
   // variants above. They are menus; arrows step through the choices and each
   // step rebuilds the rows.
   bool isRowSwitchingChoice(const String& id) {
+    if (vital::kEffectsOnly && id.endsWith("_trigger_source"))
+      return true;
     if (const int slot = sourceSlotForId(id); slot >= 0) {
       const String suffix = id.substring(String("osc_" + String(slot + 1) + "_").length());
       return suffix == "type" || suffix == "analog_waveform" || suffix == "braids_model" ||
@@ -2353,7 +2355,7 @@ namespace {
 
   // Switches that change which rows the editor shows.
   bool isRowSwitchingToggle(const String& id) {
-    return id == "env_1_analog" || id == "portamento_glide_zones" ||
+    return id == "follower_sidechain" || id == "env_1_analog" || id == "portamento_glide_zones" ||
            id == "portamento_independent" || id.endsWith("_granular_keytrack");
   }
 
@@ -2481,11 +2483,13 @@ namespace {
 
   int parameterRank(const String& id) {
     if (vital::kEffectsOnly) {
+      if (id == "follower_sidechain") return -1;
       if (id == "parallel_enabled" || id == "follower_tap" || id == "global_output") return 0;
       if (id == "parallel_blend" || id == "follower_attack") return 1;
       if (id == "follower_release") return 2;
       if (id == "follower_gain") return 3;
       if (id == "follower_threshold") return 4;
+      if (id == "follower_lookahead") return 5;
     }
     String rank_id = id;
     for (int bus = 1; id.startsWith("bus_") && bus <= vital::kNumEffectBuses; ++bus) {
@@ -2510,7 +2514,7 @@ namespace {
     // including the legacy effect pages and modulation destination lists.
     if (rank_id.startsWith("env_")) {
       const String suffix = rank_id.substring(4).fromFirstOccurrenceOf("_", false, false);
-      return ordered(suffix, { "trigger_source", "analog", "analog_age", "tempo_sync", "delay", "attack", "attack_power", "hold", "decay",
+      return ordered(suffix, { "trigger_source", "trigger_sidechain", "analog", "analog_age", "tempo_sync", "delay", "attack", "attack_power", "hold", "decay",
                                "decay_power", "sustain", "release", "release_power" });
     }
     for (const char* prefix : { "filter_1_", "filter_2_" }) {
@@ -2909,7 +2913,7 @@ namespace {
 
       const String suffix = id.fromFirstOccurrenceOf(prefix, false, false);
       // As in an LFO, the rate rows Sync picks follow it directly, before 10x Rate.
-      static const std::array<const char*, 10> random_order = {{
+      static const std::array<const char*, 11> random_order = {{
         "style",
         "sync",
         "frequency",
@@ -2919,6 +2923,7 @@ namespace {
         "rate_x10",
         "sync_type",
         "trigger_source",
+        "trigger_sidechain",
         "stereo",
       }};
       for (int i = 0; i < static_cast<int>(random_order.size()); ++i) {
@@ -2937,12 +2942,13 @@ namespace {
       // The Simple view reads Shape, Morph, Sync, the rate and Trigger Mode
       // in that order; the custom view skips those three and reads the rest.
       // The rate rows Sync picks follow it directly, before 10x Rate.
-      static const std::array<const char*, 20> lfo_order = {{
+      static const std::array<const char*, 21> lfo_order = {{
         "simple_shape",
         "morph",
         "phase",
         "sync_type",
         "trigger_source",
+        "trigger_sidechain",
         "sync",
         "frequency",
         "tempo",
@@ -3964,6 +3970,9 @@ namespace {
   }
 
   String accessibleParameterHelpText(const String& parameter_id, const String& accessible_name, bool toggle) {
+    if (vital::kEffectsOnly && (parameter_id == "follower_sidechain" || parameter_id == "follower_lookahead" ||
+                                parameter_id.endsWith("_trigger_sidechain")))
+      return {};
     if (parameter_id.endsWith("spectral_gate_fft_size"))
       return "Choose 256, 512, 1024, 2048, 4096 or 8192 FFT samples. Larger sizes resolve finer spectral detail but add delay and processing cost.";
 
@@ -5939,7 +5948,8 @@ namespace {
     if (continuous && (parameter_id.startsWith("follower_") || crossover)) {
       const auto& details = bridge->getDetails();
       const double minimum = details.min, span = details.max - minimum;
-      const double step = parameter_id == "follower_release" || crossover ? 10.0 : 1.0;
+      const double step = parameter_id == "follower_lookahead" ? 0.1 :
+                          parameter_id == "follower_release" || crossover ? 10.0 : 1.0;
       slider.toAdjustmentValue = [minimum, span](double v) { return minimum + v * span; };
       slider.fromAdjustmentValue = [minimum, span](double v) { return (v - minimum) / span; };
       slider.adjustmentStep = [step] { return step; };
@@ -6734,7 +6744,7 @@ class AccessibleParameterRow : public Component {
       const bool analogue_compressor_mode = parameter_id.endsWith("analoguecompressor_mode");
       // So do Particles' Mode and Quality, whose names are long.
       const bool particles_menu = parameter_id.endsWith("particles_mode") || parameter_id.endsWith("particles_quality");
-      use_combo_control_ = parameter_id == "follower_tap" || parameter_id.endsWith("_trigger_source") || row_switching_choice || speech_voice_control || analogue_compressor_mode || particles_menu ||
+      use_combo_control_ = parameter_id == "follower_tap" || row_switching_choice || speech_voice_control || analogue_compressor_mode || particles_menu ||
                            (spectral_lock_control && (parameter_id.endsWith("_root") || parameter_id.endsWith("_scale")));
       const bool tape_control = parameter_id.startsWith("tape_") || parameter_id.contains("_tape_");
       const bool suppressor_control = parameter_id.startsWith("suppressor_") || parameter_id.contains("_suppressor_");
@@ -8622,6 +8632,12 @@ std::unique_ptr<AccessibleParameterRow> SynthEditor::buildAccessibleParameterRow
 
   const String parameter_id = bridge->getParameterId();
   const String legacy_id = legacySourceId(parameter_id);
+  if (vital::kEffectsOnly && (parameter_id == "follower_sidechain" ||
+      (parameter_id.startsWith("env_") && parameter_id.endsWith("_trigger_source")))) {
+    const String prefix = parameter_id == "follower_sidechain" ? String("follower_")
+        : parameter_id.upToLastOccurrenceOf("trigger_source", false, false);
+    last_modulator_layouts_[prefix] = modulatorRowLayout(prefix);
+  }
   if (parameter_id == "volume")
     return std::make_unique<AccessibleParameterRow>(parameter, "Global Gain");
   const String suffix = filterSuffixForParameter(parameter_id);
@@ -9233,6 +9249,13 @@ bool SynthEditor::shouldShowParameterInSection(const String& sectionName, AudioP
   if (isMacroBipolarParameterId(bridge->getParameterId()))
     return false;
 
+  if (vital::kEffectsOnly && parameter_id == "follower_tap")
+    return engineValueFor(parameterBridge("follower_sidechain")) < 0.5f;
+  if (vital::kEffectsOnly && parameter_id.endsWith("_trigger_sidechain")) {
+    const auto prefix = parameter_id.upToLastOccurrenceOf("trigger_sidechain", false, false);
+    return modulatorUsesTrigger(prefix) && triggerUsesAudio(prefix);
+  }
+
   // Envelope 1's analog mode uses RC curves instead of the Power settings,
   // and only shows its Age while it is on.
   if (parameter_id.startsWith("env_1_")) {
@@ -9439,6 +9462,7 @@ int SynthEditor::syncOption(const String& modulatorPrefix) const {
 
 bool SynthEditor::modulatorUsesTrigger(const String& prefix) const {
   if (!vital::kEffectsOnly) return false;
+  if (prefix.startsWith("env_")) return true;
   const int lfo = lfoIndexForParameterId(prefix);
   if (lfo >= 0 && isLfoSimpleView(lfo))
     return roundToInt(engineValueFor(parameterBridge(prefix + "simple_trigger"))) == vital::SynthLfo::kSimpleTrigger;
@@ -9447,13 +9471,22 @@ bool SynthEditor::modulatorUsesTrigger(const String& prefix) const {
   return mode != vital::SynthLfo::kSync && mode != vital::SynthLfo::kFreeRunning;
 }
 
+bool SynthEditor::triggerUsesAudio(const String& prefix) const {
+  return roundToInt(engineValueFor(parameterBridge(prefix + "trigger_source"))) != 1;
+}
+
 int SynthEditor::modulatorRowLayout(const String& modulatorPrefix) const {
+  if (modulatorPrefix == "follower_")
+    return engineValueFor(parameterBridge("follower_sidechain")) >= 0.5f;
+  if (modulatorPrefix.startsWith("env_"))
+    return triggerUsesAudio(modulatorPrefix);
   const int sync = syncOption(modulatorPrefix);
   // Hertz shows the row of Seconds with another readout, so it is a layout too.
   const int rate_rows = sync == vital::SynthLfo::kTime ? 0 : sync == vital::SynthLfo::kKeytrack ? 2 :
                         sync == vital::SynthLfo::kHertz ? 3 : 1;
   const int lfo = lfoIndexForParameterId(modulatorPrefix);
-  return rate_rows + (lfo >= 0 && isLfoSimpleView(lfo) ? 4 : 0) + (modulatorUsesTrigger(modulatorPrefix) ? 8 : 0);
+  const int trigger_rows = modulatorUsesTrigger(modulatorPrefix) ? (triggerUsesAudio(modulatorPrefix) ? 16 : 8) : 0;
+  return rate_rows + (lfo >= 0 && isLfoSimpleView(lfo) ? 4 : 0) + trigger_rows;
 }
 
 bool SynthEditor::lfoFrequencyInHertz(const String& parameterId) const {

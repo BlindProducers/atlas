@@ -76,6 +76,11 @@ namespace vital {
     "trigger_source", 0x020100, 0.0, 2.0, 0.0, 0.0, 1.0,
     ValueDetails::kIndexed, false, "", "Trigger source", kTriggerSources
   };
+  // Separate switches keep the normalized values of the original source menus.
+  static const ValueDetails kTriggerSidechain = {
+    "trigger_sidechain", 0x02013f, 0.0, 1.0, 0.0, 0.0, 1.0,
+    ValueDetails::kIndexed, false, "", "Trigger from sidechain", strings::kOffOnNames
+  };
   static const std::string kFollowerTaps[] = { "Pre FX", "Post FX" };
 #endif
 
@@ -89,6 +94,8 @@ namespace vital {
       ValueDetails::kLinear, false, "%", "Global output", nullptr },
     { "follower_tap", 0x020100, 0.0, 1.0, 0.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "Follower input", kFollowerTaps },
+    { "follower_sidechain", 0x02013f, 0.0, 1.0, 0.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "Follow sidechain", strings::kOffOnNames },
     { "follower_attack", 0x020100, 0.1, 500.0, 10.0, 0.0, 1.0,
       ValueDetails::kLinear, false, " ms", "Attack", nullptr },
     { "follower_release", 0x020100, 1.0, 3000.0, 150.0, 0.0, 1.0,
@@ -97,6 +104,8 @@ namespace vital {
       ValueDetails::kLinear, false, " dB", "Sensitivity", nullptr },
     { "follower_threshold", 0x020100, -80.0, 0.0, -24.0, 0.0, 1.0,
       ValueDetails::kLinear, false, " dB", "Input trigger threshold", nullptr },
+    { "follower_lookahead", 0x02013f, 0.0, 10.0, 0.0, 0.0, 1.0,
+      ValueDetails::kLinear, false, " ms", "Sidechain lookahead", nullptr },
 #endif
     { "bypass", 0x000702, 0.0, 1.0, 0.0, 0.0, 60.0,
       ValueDetails::kIndexed, false, "", "Bypass", nullptr },
@@ -1456,6 +1465,7 @@ namespace vital {
   const ValueDetails ValueDetailsLookup::env_parameter_list[] = {
 #ifdef ATLAS_FX_PLUGIN
     kTriggerSource,
+    kTriggerSidechain,
 #endif
     { "tempo_sync", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "Tempo Sync", strings::kOffOnNames },
@@ -1482,6 +1492,7 @@ namespace vital {
   const ValueDetails ValueDetailsLookup::lfo_parameter_list[] = {
 #ifdef ATLAS_FX_PLUGIN
     kTriggerSource,
+    kTriggerSidechain,
 #endif
     { "phase", 0x000000, 0.0, 1.0, 0.0, 0.0, 1.0,
       ValueDetails::kLinear, false, "", "Phase", nullptr },
@@ -1527,6 +1538,7 @@ namespace vital {
   const ValueDetails ValueDetailsLookup::random_lfo_parameter_list[] = {
 #ifdef ATLAS_FX_PLUGIN
     kTriggerSource,
+    kTriggerSidechain,
 #endif
     { "style", 0x000401, 0.0, RandomLfo::kNumStyles - 1, 0.0, 0.0, 1.0,
       ValueDetails::kIndexed, false, "", "Style", strings::kRandomNames },

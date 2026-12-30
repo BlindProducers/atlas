@@ -32,6 +32,10 @@
 
 #include <limits>
 #include <optional>
+#ifdef ATLAS_FX_PLUGIN
+#include "concurrentqueue/blockingconcurrentqueue.h"
+#include <thread>
+#endif
 
 namespace {
   constexpr const char* kFxAutomationStateKey = "fx_automation_slots";
@@ -145,14 +149,64 @@ namespace {
   }
 }
 
+#ifdef ATLAS_FX_PLUGIN
+// JUCE takes a listener lock to notify the host, and posting an AsyncUpdater
+// can allocate. One sleeping thread shared by all FX instances relays changes
+// from automation to the message thread, even with no editor or effects open.
+struct SynthPlugin::LatencyNotifier : AsyncUpdater {
+  struct Relay {
+    moodycamel::details::mpmc_sema::Semaphore wake;
+    std::mutex mutex;
+    std::vector<LatencyNotifier*> clients;
+    std::atomic<bool> stopping { false };
+    std::thread thread { [this] {
+      for (;;) {
+        wake.wait();
+        if (stopping.load()) return;
+        std::lock_guard<std::mutex> lock(mutex);
+        for (auto* client : clients)
+          if (client->pending.exchange(false))
+            client->triggerAsyncUpdate();
+      }
+    } };
+    ~Relay() {
+      stopping = true;
+      wake.signal();
+      thread.join();
+    }
+  };
+
+  explicit LatencyNotifier(SynthPlugin& owner) : plugin(owner) {
+    std::lock_guard<std::mutex> lock(relay->mutex);
+    relay->clients.push_back(this);
+  }
+  ~LatencyNotifier() override {
+    std::lock_guard<std::mutex> lock(relay->mutex);
+    auto& clients = relay->clients;
+    clients.erase(std::find(clients.begin(), clients.end(), this));
+    cancelPendingUpdate();
+  }
+  void handleAsyncUpdate() override { plugin.setLatencySamples(latest.load()); }
+
+  SynthPlugin& plugin;
+  SharedResourcePointer<Relay> relay;
+  std::atomic<int> latest { 0 };
+  std::atomic<bool> pending { false };
+};
+#endif
+
 SynthPlugin::SynthPlugin()
 #ifdef ATLAS_FX_PLUGIN
     : AudioProcessor(BusesProperties().withInput("Input", AudioChannelSet::stereo(), true)
+                                     .withInput("Sidechain", AudioChannelSet::stereo(), false)
                                      .withOutput("Output", AudioChannelSet::stereo(), true))
 #endif
 {
   last_seconds_time_ = 0.0;
   was_playing_ = false;
+#ifdef ATLAS_FX_PLUGIN
+  latency_notifier_ = std::make_unique<LatencyNotifier>(*this);
+#endif
 
   int num_params = vital::Parameters::getNumParameters();
   int legacy_host_index = 0;
@@ -237,6 +291,9 @@ void SynthPlugin::loadDefaultPatch() {
 }
 
 SynthPlugin::~SynthPlugin() {
+#ifdef ATLAS_FX_PLUGIN
+  latency_notifier_.reset();
+#endif
   clearFxAutomationAssignments(false);
   // A MIDI learn completed while the editor was closed is saved now.
   midi_manager_->commitPendingMidiLearn();
@@ -443,12 +500,30 @@ void SynthPlugin::updateFxSampleRate() {
   fx_sample_rate_.store(engine_->getSampleRate() * fx_factor, std::memory_order_relaxed);
 }
 
+void SynthPlugin::publishLatency(int samples) {
+#ifdef ATLAS_FX_PLUGIN
+  auto& notifier = *latency_notifier_;
+  if (vital::RealtimeEffectScope::active()) {
+    if (samples != notifier.latest.load(std::memory_order_relaxed)) {
+      notifier.latest.store(samples);
+      if (!notifier.pending.exchange(true))
+        notifier.relay->wake.signal();
+    }
+    return;
+  }
+  // Preparation, restores and editor changes take precedence over any
+  // previously queued value. A pending callback reads the latest value.
+  notifier.latest.store(samples);
+#endif
+  setLatencySamples(samples);
+}
+
 void SynthPlugin::updateHostLatency() {
   engine_->updateEffectLatency();
   updateFxSampleRate();
   // JUCE notifies AU/VST3 hosts when this changes. Use the effective FX rate,
   // since Atlas automatically reduces oversampling at higher host rates.
-  setLatencySamples(engine_->getLatencySamples());
+  publishLatency(engine_->getLatencySamples());
 }
 
 void SynthPlugin::updateLatencyAfterControlChange(const std::string& name) {
@@ -457,7 +532,8 @@ void SynthPlugin::updateLatencyAfterControlChange(const std::string& name) {
   // Bulk state loads publish once after restoration, while processing is suspended.
   if (isSuspended() || vital::RealtimeEffectScope::active() || !MessageManager::existsAndIsCurrentThread())
     return;
-  bool affects_latency = name == "parallel_enabled" || name == "oversampling" || name == "bus_1_destination" ||
+  bool affects_latency = name == "parallel_enabled" || name == "follower_lookahead" ||
+      name == "oversampling" || name == "bus_1_destination" ||
       name == "bus_2_destination" || name == "bus_3_destination";
   const auto slot = name.find("fx_slot_");
   if (slot != std::string::npos) {
@@ -489,7 +565,7 @@ void SynthPlugin::updateLatencyAfterControlChange(const std::string& name) {
     }
     // A host may restart processing synchronously in response to this call.
     // Release the callback lock before notifying it.
-    setLatencySamples(latency);
+    publishLatency(latency);
   }
 }
 
@@ -499,11 +575,15 @@ void SynthPlugin::releaseResources() {
 }
 
 bool SynthPlugin::isBusesLayoutSupported(const BusesLayout& layouts) const {
-  // Atlas renders a stereo pair; a mono output takes its left channel. Wider
-  // layouts (a surround instrument track) would carry nothing in the rest.
   const AudioChannelSet output = layouts.getMainOutputChannelSet();
-  if (vital::kEffectsOnly && layouts.getMainInputChannelSet() != output)
-    return false;
+  if (vital::kEffectsOnly) {
+    if (layouts.inputBuses.size() != 2 || layouts.outputBuses.size() != 1 ||
+        layouts.getMainInputChannelSet() != output)
+      return false;
+    const auto& sidechain = layouts.inputBuses.getReference(1);
+    if (!sidechain.isDisabled() && sidechain != AudioChannelSet::mono() && sidechain != AudioChannelSet::stereo())
+      return false;
+  }
   return output == AudioChannelSet::stereo() || output == AudioChannelSet::mono();
 }
 
@@ -650,13 +730,23 @@ void SynthPlugin::processEffectBlock(AudioSampleBuffer& buffer, MidiBuffer& midi
   }
   engine_->setTransportPlaying(playing);
   const double seconds_per_sample = 1.0 / engine_->getSampleRate();
-  const int samples = buffer.getNumChannels() ? buffer.getNumSamples() : 0;
+  // JUCE packs enabled input buses consecutively. With a mono main input
+  // channel 2 belongs to the sidechain and must never be written to.
+  const int main_channels = getMainBusNumInputChannels();
+  const int side_channels = jmin(getChannelCountOfBus(true, 1), buffer.getNumChannels() - main_channels);
+  const int samples = main_channels > 0 && buffer.getNumChannels() >= main_channels ? buffer.getNumSamples() : 0;
+  // Delay the track once, before MIDI and trigger edges split the block.
+  if (samples > 0)
+    engine_->applyEffectLookahead(buffer.getWritePointer(0), main_channels == 2 ? buffer.getWritePointer(1) : nullptr, samples);
   int offset = 0;
   auto renderUntil = [&](int end) {
     while (offset < end) {
       engine_->correctToTime(last_seconds_time_);
-      auto* right = buffer.getNumChannels() > 1 ? buffer.getWritePointer(1, offset) : nullptr;
+      auto* right = main_channels == 2 ? buffer.getWritePointer(1, offset) : nullptr;
+      const auto* side_left = side_channels > 0 ? buffer.getReadPointer(main_channels, offset) : nullptr;
+      const auto* side_right = side_channels > 1 ? buffer.getReadPointer(main_channels + 1, offset) : nullptr;
       const int count = engine_->processEffectInput(buffer.getWritePointer(0, offset), right,
+                                                    side_left, side_right,
                                                     jmin(end - offset, vital::kMaxBufferSize), bypassed, playing);
       last_seconds_time_ += count * seconds_per_sample;
       offset += count;
@@ -1392,9 +1482,7 @@ void SynthPlugin::setStateInformation(const void* data, int size_in_bytes) {
   // would make the host's audio thread wait for the effects to build.
   engine_->checkOversampling();
   prepareSelectedEffects();
-  engine_->updateEffectLatency();
-  updateFxSampleRate();
-  setLatencySamples(engine_->getLatencySamples());
+  updateHostLatency();
   suspendProcessing(false);
 
   SynthGuiInterface* editor = getGuiInterface();

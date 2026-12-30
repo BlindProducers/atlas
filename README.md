@@ -80,6 +80,31 @@ Press **L** for the 12 LFOs or **R** for the four random modulators. They start 
 - **Audio or MIDI** accepts both triggers. The envelope releases when the audio
   falls quiet and no notes are held.
 
+### Sidechain
+
+Send another track to the **Sidechain** input of Atlas FX in your host.
+In REAPER, send the source track’s channels 1 and 2 to channels 3 and 4 of
+the track with Atlas FX. Map those channels to the plug-in’s sidechain inputs.
+The sidechain controls modulation and stays out of the mix.
+
+- Press **F** and turn on **Follow sidechain** to follow the other track’s
+  level. Turn it off to return to your **Pre FX** or **Post FX** setting.
+- For each envelope, LFO or random modulator, set **Trigger source** to
+  **Audio input** or **Audio or MIDI** and turn on **Trigger from sidechain**.
+  The MIDI trigger still works with **Audio or MIDI**.
+
+The two inputs share **Input trigger threshold** and re-arm independently.
+With no sidechain connected, controls set to the sidechain receive silence.
+
+**Sidechain lookahead** in **Audio follower** gives the sidechain up to 10 ms
+to act before the track audio reaches the effects. For example, set it to
+5 ms to start ducking a bass just before a kick hits. The setting applies to
+the follower and all sidechain triggers. It starts at 0 ms.
+
+Atlas FX delays the track, including its audio triggers and bypass signal,
+and reports the extra latency to your host. MIDI and the sidechain stay at
+their original timing.
+
 ### MIDI and output level
 
 Press **G** for **Global**. You can automate **Pitch Wheel** and **Mod Wheel**

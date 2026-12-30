@@ -188,6 +188,11 @@ class SynthPlugin : public SynthBase, public AudioProcessor, public ValueBridge:
     void processEffectBlock(AudioSampleBuffer&, MidiBuffer&, bool bypassed);
     void updateFxSampleRate();
     std::atomic<double> fx_sample_rate_ { 44100.0 };
+#ifdef ATLAS_FX_PLUGIN
+    struct LatencyNotifier;
+    std::unique_ptr<LatencyNotifier> latency_notifier_;
+#endif
+    void publishLatency(int samples);
     void updateHostLatency();
     void updateLatencyAfterControlChange(const std::string& name);
     AudioProcessLoadMeasurer cpu_load_;

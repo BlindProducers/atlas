@@ -150,7 +150,9 @@ namespace vital {
   }
 
   void SoundEngine::prepareSelectedEffects() {
-    if (!kEffectsOnly) {
+    if (kEffectsOnly)
+      fx_rack_->lookahead.prepare(getSampleRate());
+    else {
       voice_handler_->updateFilterMemory();
       voice_handler_->updateSampleStretchMemory();
     }
@@ -536,8 +538,12 @@ namespace vital {
       auto& fx = *fx_rack_;
       const int main = effect_chain_->getLatencySamples();
       const int parallel = fx.parallelEnabled() ? bus_effect_chains_[0]->getLatencySamples() : main;
-      effect_latency_samples_ = std::max(main, parallel);
-      fx.dry.set(effect_latency_samples_);
+      const int chain_latency = std::max(main, parallel);
+      fx.dry.set(chain_latency);
+      // The dry path already receives the delayed track input.
+      const float ms = std::clamp(fx.lookahead.milliseconds->value(), 0.0f, 10.0f);
+      fx.lookahead.target = static_cast<int>(ms * getSampleRate() / 1000.0f + 0.5f);
+      effect_latency_samples_ = chain_latency + fx.lookahead.target;
       if (fx.delay_main != (parallel > main)) {
         fx.alignment.set(0);
         fx.delay_main = parallel > main;

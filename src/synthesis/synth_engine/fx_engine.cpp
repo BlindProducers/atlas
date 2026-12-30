@@ -53,10 +53,67 @@ namespace vital {
   static_assert(FxRack::Delay::kCapacity >= constants::kEffectSlotCapacity * SpectralLockModule::kMaxSpectralLatencySamples);
   static_assert(FxRack::Delay::kCapacity >= constants::kEffectSlotCapacity * MaimModule::kMaxLatencySamples);
 
+  void FxRack::Lookahead::prepare(int rate) {
+    const int capacity = (rate + 99) / 100; // 10 ms, rounded up
+    if (capacity != static_cast<int>(history.size())) {
+      history.resize(capacity);
+      reset();
+    }
+  }
+
+  void FxRack::Lookahead::reset() {
+    position = valid = fade = 0;
+    current = previous = 0;
+  }
+
+  void FxRack::Lookahead::process(float* left, float* right, int samples, bool first) {
+    if (first) current = target;
+    if (target == 0 && current == 0 && fade == 0) {
+      valid = 0;
+      return;
+    }
+    const int size = static_cast<int>(history.size());
+    if (!size) return;
+    constexpr int kFadeSamples = 64;
+    for (int i = 0; i < samples; ++i) {
+      // Keep playing the old tap until the new one has enough history.
+      if (target != current && !fade && valid >= target) {
+        previous = current;
+        current = target;
+        fade = kFadeSamples;
+      }
+      const Frame input { left[i], right ? right[i] : left[i] };
+      auto read = [&](int delay) {
+        if (!delay) return input;
+        if (delay > valid) return Frame{};
+        const int index = position - delay;
+        return history[index < 0 ? index + size : index];
+      };
+      Frame output = read(current);
+      if (fade) {
+        const Frame old = read(previous);
+        const float mix = static_cast<float>(--fade) / kFadeSamples;
+        output.left += mix * (old.left - output.left);
+        output.right += mix * (old.right - output.right);
+      }
+      history[position] = input;
+      if (++position == size) position = 0;
+      if (valid < size) ++valid;
+      left[i] = output.left;
+      if (right) right[i] = output.right;
+    }
+  }
+
+  void SoundEngine::applyEffectLookahead(float* left, float* right, int samples) {
+    auto& fx = *fx_rack_;
+    fx.lookahead.process(left, right, samples, !fx.started);
+  }
+
   void FxRack::reset() {
     started = playing = blending = bypassing = false;
-    note_on = audio_gate = false;
-    quiet_samples = 0;
+    note_on = false;
+    main_gate = side_gate = {};
+    lookahead.reset();
     mod_wheel.reset();
     pitch_wheel.reset();
     for (auto& trigger : triggers) trigger.reset();
@@ -122,54 +179,61 @@ namespace vital {
     audio = midi = false;
     if (usesTrigger()) {
       audio = source->value() != 1.0f;
+      use_sidechain = audio && sidechain->value() >= 0.5f;
       midi = source->value() != 0.0f;
     }
   }
 
-  int FxRack::prepareTriggers(const float* left, const float* right, int samples, int rate, bool transport, bool held) {
-    bool listen = false;
+  FxRack::Gate FxRack::Gate::next(float peak, float threshold, int hold) const {
+    if (!open) return { peak >= threshold, 0 };
+    // Re-arm only after 30 ms below the threshold by 6 dB on both channels.
+    if (peak >= threshold * 0.5f) return { true, 0 };
+    if (quiet_samples + 1 >= hold) return {};
+    return { true, quiet_samples + 1 };
+  }
+
+  int FxRack::prepareTriggers(InputPair main, InputPair side, int samples, int rate, bool transport, bool held) {
+    bool listen_main = false, listen_side = false;
     for (auto& trigger : triggers) {
       trigger.configure();
-      listen |= trigger.audio;
+      if (trigger.audio) {
+        if (trigger.use_sidechain) listen_side = true;
+        else listen_main = true;
+      }
     }
 
-    bool audio_on = false;
-    if (listen) {
+    if (!listen_main) main_gate = {};
+    if (!listen_side) side_gate = {};
+    const bool main_was_open = main_gate.open, side_was_open = side_gate.open;
+    if (listen_main || listen_side) {
       if (threshold_db != threshold->value()) {
         threshold_db = threshold->value();
         threshold_level = std::pow(10.0f, threshold_db * 0.05f);
       }
-      // A sustained waveform crosses zero repeatedly. Re-arm only after
-      // 30 ms below the threshold by 6 dB, on both input channels.
       const int hold = std::max(1, rate * 30 / 1000);
       for (int i = 0; i < samples; ++i) {
-        const float peak = right ? std::max(std::abs(left[i]), std::abs(right[i])) : std::abs(left[i]);
-        const bool open = audio_gate ? peak >= threshold_level * 0.5f || quiet_samples + 1 < hold
-                                     : peak >= threshold_level;
-        if (open != audio_gate) {
-          // Start a new graph block at the event, even for control-rate routes.
-          if (i > 0) {
-            samples = i;
-            break;
-          }
-          audio_gate = open;
-          audio_on = open;
+        const Gate next_main = listen_main ? main_gate.next(main.peak(i), threshold_level, hold) : Gate{};
+        const Gate next_side = listen_side ? side_gate.next(side.peak(i), threshold_level, hold) : Gate{};
+        // Begin a graph block at the earliest edge. Neither gate may consume
+        // the event sample twice, even if both change at the same time.
+        if (i > 0 && (next_main.open != main_gate.open || next_side.open != side_gate.open)) {
+          samples = i;
+          break;
         }
-        quiet_samples = open && peak < threshold_level * 0.5f ? quiet_samples + 1 : 0;
+        main_gate = next_main;
+        side_gate = next_side;
       }
-    }
-    else {
-      audio_gate = false;
-      quiet_samples = 0;
     }
 
     for (auto& trigger : triggers) {
       if (!trigger.modulator->enabled()) continue;
       const bool clocked = !trigger.audio && !trigger.midi;
-      const bool down = (trigger.audio && audio_gate) || (trigger.midi && held);
+      const bool audio_gate = trigger.audio && (trigger.use_sidechain ? side_gate.open : main_gate.open);
+      const bool audio_on = audio_gate && !(trigger.use_sidechain ? side_was_open : main_was_open);
+      const bool down = audio_gate || (trigger.midi && held);
       // An envelope assigned while a note is held or the input is already
       // above threshold opens immediately. Overlapping notes retrigger it.
-      const bool start = (trigger.audio && audio_on) || (trigger.midi && note_on) ||
+      const bool start = audio_on || (trigger.midi && note_on) ||
                          (trigger.isEnvelope() && down && !trigger.held);
       if (clocked) {
         if (!started || transport != playing)
@@ -204,7 +268,8 @@ namespace vital {
     }
   }
 
-  void FxRack::follow(const poly_float* audio, int samples, int rate) {
+  template <typename Peak>
+  void FxRack::follow(int samples, int rate, Peak peakAt) {
     if (rate != sample_rate || attack_ms != attack->value() || release_ms != release->value()) {
       sample_rate = rate;
       attack_ms = attack->value();
@@ -218,7 +283,7 @@ namespace vital {
     }
     // Link the channels so a transient on either side moves both together.
     for (int i = 0; i < samples; ++i) {
-      const float peak = std::max(std::abs(audio[i][0]), std::abs(audio[i][1]));
+      const float peak = peakAt(i);
       level += (peak - level) * (peak > level ? rise : fall);
     }
     follower.set(std::min(level * sensitivity, 1.0f));
@@ -234,10 +299,12 @@ namespace vital {
     fx.blend = createMonoModControl("parallel_blend");
     note_monitor_.setPitchControls(createBaseControl("pitch_bend_range"), nullptr, nullptr);
     fx.tap = createBaseControl("follower_tap");
+    fx.follower_sidechain = createBaseControl("follower_sidechain");
     fx.attack = createBaseControl("follower_attack");
     fx.release = createBaseControl("follower_release");
     fx.gain = createBaseControl("follower_gain");
     fx.threshold = createBaseControl("follower_threshold");
+    fx.lookahead.milliseconds = createBaseControl("follower_lookahead");
 
     auto source = [this](const std::string& id, Output* output) {
       data_->mod_sources[id] = output;
@@ -257,6 +324,7 @@ namespace vital {
       module->shareDependencyScratch(*this);
       trigger.modulator = module;
       trigger.source = createBaseControl(name + "_trigger_source");
+      trigger.sidechain = createBaseControl(name + "_trigger_sidechain");
       module->plug(&trigger.event, input);
       addSubmodule(module);
       addProcessor(module);
@@ -343,12 +411,14 @@ namespace vital {
     fx.disableSources();
   }
 
-  int SoundEngine::processEffectInput(float* left, float* right, int samples, bool bypassed, bool playing) {
+  int SoundEngine::processEffectInput(float* left, float* right, const float* side_left, const float* side_right,
+                                      int samples, bool bypassed, bool playing) {
     auto& fx = *fx_rack_;
     auto* parallel = bus_effect_chains_[0];
     const bool enabled = fx.parallelEnabled();
     const bool first = !fx.started;
-    samples = fx.prepareTriggers(left, right, samples, getSampleRate(), playing, note_monitor_.held());
+    const FxRack::InputPair main_input { left, right }, side_input { side_left, side_right };
+    samples = fx.prepareTriggers(main_input, side_input, samples, getSampleRate(), playing, note_monitor_.held());
     const float mod = fx.mod_wheel.position();
     if (mod != fx.mod_wheel.source.value())
       fx.mod_wheel.source.set(mod);
@@ -374,9 +444,12 @@ namespace vital {
 
     for (int i = 0; i < samples; ++i)
       fx.input.buffer[i] = poly_float(left[i], right ? right[i] : left[i]);
-    const bool follow_post = fx.follower.enabled() && fx.tap->value() >= 0.5f;
-    if (fx.follower.enabled() && !follow_post)
-      fx.follow(fx.input.buffer, samples, getSampleRate());
+    const bool follow_side = fx.follower.enabled() && fx.follower_sidechain->value() >= 0.5f;
+    const bool follow_post = fx.follower.enabled() && !follow_side && fx.tap->value() >= 0.5f;
+    if (fx.follower.enabled() && !follow_post) {
+      const auto input = follow_side ? side_input : main_input;
+      fx.follow(samples, getSampleRate(), [input](int i) { return input.peak(i); });
+    }
 
     // Gate the whole chain without recursively enabling every parked effect.
     const bool render = !bypassed || (!first && fx.bypass_mix < 1.0f);
@@ -461,7 +534,9 @@ namespace vital {
     fx.bypassing = bypassed;
     // Read the finished mix only after all routes have run, breaking feedback.
     if (follow_post)
-      fx.follow(fx.input.buffer, samples, getSampleRate());
+      fx.follow(samples, getSampleRate(), [&fx](int i) {
+        return std::max(std::abs(fx.input.buffer[i][0]), std::abs(fx.input.buffer[i][1]));
+      });
     for (auto* meter : fx.meters) meter->update();
     return samples;
   }

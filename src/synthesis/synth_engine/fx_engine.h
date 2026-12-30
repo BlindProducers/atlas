@@ -2,6 +2,8 @@
 #pragma once
 
 #include <atomic>
+#include <cmath>
+#include <vector>
 
 #include "fx_splitter.h"
 #include "lfo_module.h"
@@ -31,11 +33,38 @@ namespace vital {
 
     using Delay = FxAlignmentDelay<constants::kEffectSlotCapacity>;
 
+    struct Lookahead {
+      struct Frame { float left, right; };
+      Value* milliseconds = nullptr;
+      std::vector<Frame> history;
+      int target = 0, current = 0, previous = 0;
+      int position = 0, valid = 0, fade = 0;
+
+      void prepare(int rate);
+      void reset();
+      void process(float* left, float* right, int samples, bool first);
+    };
+
+    struct InputPair {
+      const float* left;
+      const float* right;
+      float peak(int i) const {
+        if (!left) return 0.0f;
+        return right ? std::max(std::abs(left[i]), std::abs(right[i])) : std::abs(left[i]);
+      }
+    };
+
+    struct Gate {
+      bool open = false;
+      int quiet_samples = 0;
+      Gate next(float peak, float threshold, int hold) const;
+    };
+
     struct Trigger {
       cr::Output event;
-      Value *source = nullptr, *mode = nullptr, *view = nullptr, *simple = nullptr;
+      Value *source = nullptr, *sidechain = nullptr, *mode = nullptr, *view = nullptr, *simple = nullptr;
       Processor* modulator = nullptr;
-      bool audio = false, midi = false, held = false;
+      bool audio = false, use_sidechain = false, midi = false, held = false;
       // Only LFOs and random modulators have a sync mode.
       bool isEnvelope() const { return mode == nullptr; }
       void reset();
@@ -44,8 +73,9 @@ namespace vital {
       void configure();
     };
     void reset();
-    int prepareTriggers(const float* left, const float* right, int samples, int rate, bool playing, bool held);
-    void follow(const poly_float* audio, int samples, int rate);
+    int prepareTriggers(InputPair main, InputPair side, int samples, int rate, bool playing, bool held);
+    template <typename Peak>
+    void follow(int samples, int rate, Peak peakAt);
     void disableSources();
     void disableSource(const Output* source);
     bool parallelEnabled() const { return parallel->value() >= 0.5f; }
@@ -59,20 +89,21 @@ namespace vital {
     Output input;
     cr::Output reset_event;
     Trigger triggers[kNumLfos + kNumRandomLfos + kNumEnvelopes];
-    int quiet_samples = 0;
-    bool note_on = false, audio_gate = false;
+    Gate main_gate, side_gate;
+    bool note_on = false;
     Value* threshold = nullptr;
     float threshold_db = 0.0f, threshold_level = 1.0f;
     Wheel mod_wheel, pitch_wheel;
     cr::Value midi_note { kMidiTrackCenter };
     cr::Value key_offset;
     cr::Value follower;
-    Value *tap = nullptr, *attack = nullptr, *release = nullptr, *gain = nullptr;
+    Value *tap = nullptr, *follower_sidechain = nullptr, *attack = nullptr, *release = nullptr, *gain = nullptr;
     Value* parallel = nullptr;
     Output* blend = nullptr;
     SmoothValue* output_base = nullptr;
     Output* output_level = nullptr;
 
+    Lookahead lookahead;
     Delay alignment, dry;
     bool delay_main = false, started = false, playing = false;
     bool blending = false, bypassing = false;

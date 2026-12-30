@@ -15,6 +15,96 @@ namespace {
     if (!result) throw std::runtime_error(message);
   }
 
+  void testSidechain() {
+    auto fx = std::make_unique<SynthPlugin>();
+    auto layout = fx->getBusesLayout();
+    check(layout.inputBuses.size() == 2 && layout.inputBuses[1].isDisabled(), "optional sidechain");
+    layout.inputBuses.getReference(1) = AudioChannelSet::stereo();
+    check(fx->setBusesLayout(layout), "stereo sidechain");
+    fx->setNonRealtime(true);
+    fx->setRateAndBufferSizeDetails(48000, 513);
+    fx->valueChanged("follower_tap", 1);
+    fx->valueChanged("follower_sidechain", 1);
+    fx->valueChanged("follower_attack", 0.1f);
+    fx->valueChanged("env_2_trigger_source", 2);
+    fx->valueChanged("env_2_trigger_sidechain", 1);
+    fx->valueChanged("global_output", 0);
+    check(fx->connectModulation("env_2", "global_output") &&
+          fx->connectModulation("env_1", "macro_control_1") &&
+          fx->connectModulation("audio_follower", "macro_control_2"), "sidechain routes");
+    fx->valueChanged("modulation_1_amount", 1);
+    fx->valueChanged("modulation_3_amount", 1);
+    MemoryBlock state;
+    fx->getStateInformation(state);
+    fx->loadInitPreset();
+    fx->setStateInformation(state.getData(), static_cast<int>(state.getSize()));
+    fx->prepareToPlay(48000, 513);
+
+    MidiBuffer midi;
+    AudioBuffer<float> audio(4, 513);
+    audio.clear();
+    FloatVectorOperations::fill(audio.getWritePointer(0), 0.25f, 513);
+    FloatVectorOperations::fill(audio.getWritePointer(3, 203), -0.75f, 310);
+    midi.addEvent(MidiMessage::pitchWheel(1, 8192), 175);
+    fx->processBlock(audio, midi);
+    auto source = [&](const char* id) { return fx->getEngine()->getModulationSource(id)->buffer[0][0]; };
+    check(audio.getMagnitude(0, 0, 203) == 0 && audio.getSample(0, 300) == 0.25f &&
+          audio.getMagnitude(1, 0, 513) == 0, "channel four opens the main signal at the sidechain onset");
+    check(source("env_1") > 0.95f && std::abs(source("macro_control_2") - 0.75f) < 0.001f,
+          "main envelope and sidechain follower run independently after restore");
+
+    fx->reset();
+    audio.clear();
+    FloatVectorOperations::fill(audio.getWritePointer(2), 0.5f, 513);
+    fx->processBlock(audio, midi);
+    check(source("env_1") == 0 && source("env_2") > 0.95f && audio.getMagnitude(0, 0, 513) == 0 &&
+          audio.getMagnitude(1, 0, 513) == 0, "sidechain alone triggers only its envelope and stays inaudible");
+
+    // Both transients arrive together, but only the sidechain opens its
+    // envelope in this block. It must already be open for the delayed hit.
+    fx->valueChanged("follower_lookahead", 5);
+    fx->prepareToPlay(48000, 513);
+    audio.clear();
+    audio.setSample(0, 333, 0.5f);
+    audio.setSample(2, 333, 1.0f);
+    fx->processBlock(audio, midi);
+    check(fx->getLatencySamples() == 240 && audio.getMagnitude(0, 0, 513) == 0 &&
+          source("env_1") == 0 && source("env_2") > 0.95f && source("audio_follower") > 0,
+          "sidechain envelope and follower lead the main trigger");
+    audio.clear();
+    fx->processBlock(audio, midi);
+    check(audio.getSample(0, 60) == 0.5f && source("env_1") > 0.95f, "lookahead across block boundaries");
+    fx->valueChanged("follower_lookahead", 0);
+    fx->reset();
+    check(fx->disableNonMainBuses(), "disconnect sidechain");
+    AudioBuffer<float> stereo(2, 513);
+    stereo.clear();
+    FloatVectorOperations::fill(stereo.getWritePointer(0), 0.5f, 513);
+    fx->processBlock(stereo, midi);
+    check(source("audio_follower") == 0 && source("env_2") == 0 && source("env_1") > 0.95f,
+          "disconnected sidechain stays silent with a loud main input");
+    midi.addEvent(MidiMessage::noteOn(1, 60, 1.0f), 111);
+    fx->processBlock(stereo, midi);
+    check(source("env_2") > 0.95f, "MIDI can still trigger a combined envelope");
+
+    layout.inputBuses.getReference(0) = layout.outputBuses.getReference(0) = AudioChannelSet::mono();
+    layout.inputBuses.getReference(1) = AudioChannelSet::mono();
+    check(fx->setBusesLayout(layout), "mono main and mono sidechain");
+    fx->prepareToPlay(48000, 513);
+    stereo.clear();
+    FloatVectorOperations::fill(stereo.getWritePointer(1), 0.625f, 513);
+    fx->processBlock(stereo, midi);
+    check(stereo.getMagnitude(0, 0, 513) == 0 && stereo.getSample(1, 0) == 0.625f &&
+          std::abs(source("audio_follower") - 0.625f) < 0.001f, "mono sidechain is a read-only input");
+
+    fx->valueChanged("follower_lookahead", 10);
+    fx->prepareToPlay(44100, 513);
+    stereo.clear();
+    stereo.setSample(0, 7, 0.5f);
+    fx->processBlockBypassed(stereo, midi);
+    check(fx->getLatencySamples() == 441 && stereo.getSample(0, 448) == 0.5f, "host bypass keeps lookahead");
+  }
+
   void run() {
     auto fx = std::make_unique<SynthPlugin>();
     auto& controls = fx->getControls();
@@ -145,6 +235,20 @@ namespace {
     check(source("lfo_2") > 0.1f, "ignore quiet input");
     render(0.5f, 0);
     check(source("lfo_2") < 0.025f, "re-arm after silence");
+
+    fx->valueChanged("lfo_1_trigger_source", 0);
+    fx->valueChanged("lfo_1_trigger_sidechain", 1);
+    fx->valueChanged("random_1_trigger_sidechain", 1);
+    check(fx->getBus(true, 1)->enable(true), "enable sidechain for modulators");
+    fx->prepareToPlay(48000, 513);
+    AudioBuffer<float> four_channels(4, 513);
+    four_channels.clear();
+    for (int i = 0; i < 6; ++i) fx->processBlock(four_channels, midi);
+    four_channels.setSample(2, 489, 0.5f);
+    fx->processBlock(four_channels, midi);
+    check(source("lfo_1") < 0.002f && source("lfo_2") > 0.1f && source("random_1") == midi_random,
+          "sidechain restarts its LFO and random modulator independently of track audio");
+    check(fx->disableNonMainBuses(), "disable modulator sidechain");
 
     // Three envelopes share a stereo input and a chord. Only the MIDI
     // envelope narrows the anti-phase signal to mono, which cancels it.
@@ -308,12 +412,16 @@ namespace {
       fx->valueChanged(prefix + "fx_slot_1_spectral_gate_mix", 0);
       fx->prepareToPlay(48000, 513);
       check(fx->getLatencySamples() == 256, "report the longer chain");
+      fx->valueChanged("follower_lookahead", 2);
+      fx->prepareToPlay(48000, 513);
+      check(fx->getLatencySamples() == 352, "add lookahead once to the longer chain");
       render(0, 0);
       audio.clear();
       audio.setSample(0, 7, 0.5f);
       fx->processBlock(audio, midi);
       for (int i = 0; i < 513; ++i)
-        check(std::abs(audio.getSample(0, i) - (i == 263 ? 0.5f : 0.0f)) < 0.0001f, "time-aligned blend");
+        check(std::abs(audio.getSample(0, i) - (i == 359 ? 0.5f : 0.0f)) < 0.0001f, "time-aligned blend");
+      fx->valueChanged("follower_lookahead", 0);
       fx->valueChanged("parallel_enabled", 0);
       render(0, 0);
       check(fx->getLatencySamples() == (prefix.empty() ? 256 : 0), "ignore disabled parallel latency");
@@ -450,6 +558,7 @@ int main() {
   ScopedJuceInitialiser_GUI gui;
   try {
     run();
+    testSidechain();
     std::cout << "Atlas FX passed\n";
     return 0;
   }
