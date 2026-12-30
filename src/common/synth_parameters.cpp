@@ -1955,6 +1955,8 @@ namespace vital {
       ValueDetails::kIndexed, false, "", "Multi-sample Transpose", nullptr },
     { "multisample_tune", 0x000000, -1.0, 1.0, 0.0, 0.0, 100.0,
       ValueDetails::kLinear, false, "", "Multi-sample Tune", nullptr },
+    { "multisample_receive_cc", 0x02013c, 0.0, 1.0, 1.0, 0.0, 1.0,
+      ValueDetails::kIndexed, false, "", "Multi-sample Receive MIDI CC", strings::kOffOnNames },
   };
 
   // Braids oscillator type (Mutable Instruments macro-oscillator): registered
