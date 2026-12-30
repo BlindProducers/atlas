@@ -1,0 +1,2 @@
+#!/bin/sh
+rm -rf "${3:?}/Library/Audio/Plug-Ins/Components/Atlas FX.component"

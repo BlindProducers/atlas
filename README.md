@@ -264,24 +264,26 @@ Atlas pins dependencies (including JUCE 8) as Git submodules inside `third_party
 git clone --recurse-submodules https://github.com/BlindProducers/atlas.git
 cd atlas
 
-# Configure and compile
+# Configure and build both plug-ins on macOS
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release --parallel 4
+cmake --build build --config Release --parallel 4 --target Atlas_VST3 Atlas_AU AtlasFX_VST3 AtlasFX_AU
 ```
 
-To build only Atlas FX, use `cmake --build build --config Release --parallel 4 --target AtlasFX_VST3 AtlasFX_AU` on macOS. Omit `AtlasFX_AU` on Windows. The bundles are in `build/AtlasFX_artefacts/Release`. Copy `VST3/Atlas FX.vst3` and, on macOS, `AU/Atlas FX.component` to the corresponding plug-in folders below. The synth installers do not include Atlas FX.
+On Windows, omit `Atlas_AU` and `AtlasFX_AU`. To build only Atlas FX, keep just the targets that start with `AtlasFX_`.
 
-The synth binaries are located in `build/Atlas_artefacts/Release`, one folder per format (`VST3/Atlas.vst3`, and on macOS `AU/Atlas.component`):
+You'll find Atlas in `build/Atlas_artefacts/Release` and Atlas FX in `build/AtlasFX_artefacts/Release`. Copy the whole bundle from each format's folder.
 
-- **macOS**: Copy `VST3/Atlas.vst3` to `~/Library/Audio/Plug-Ins/VST3` and `AU/Atlas.component` to `~/Library/Audio/Plug-Ins/Components` (or run `installer/macos/build_pkg.sh` to generate an installer package).
-- **Windows**: Copy the entire `VST3/Atlas.vst3` folder (including its internal asset bundle for the Tape effect) to `C:\Program Files\Common Files\VST3` (or compile `installer/windows/Atlas.iss` using Inno Setup).
+- On macOS, copy `Atlas.vst3` and `Atlas FX.vst3` to `/Library/Audio/Plug-Ins/VST3` and `Atlas.component` and `Atlas FX.component` to `/Library/Audio/Plug-Ins/Components`. Run `installer/macos/build_pkg.sh` to build the installer.
+- On Windows, copy `Atlas.vst3` and `Atlas FX.vst3` to `C:\Program Files\Common Files\VST3`. To build the installer, follow the staging and Inno Setup commands in `installer/windows/Atlas.iss`.
 
 Atlas stores presets, wavetables, samples, and effect chains in
 `Documents/Blind Producers Plugins/Atlas`. Copying the plug-ins by hand leaves out the Factory presets: copy `Factory/Banks/Factory` to `Factory/Banks/Factory` in that folder, or use an installer, which also creates the library folders.
 
 ### Pre-built Releases
 
-Every push to `main` builds and publishes the release, and every push to `dev` the current pre-release. The GitHub Releases page has the installers (`.pkg` for macOS, `.exe` for Windows), which install the plug-ins and the Factory presets, and zips of the bare plug-ins.
+Pushes to `main` publish releases and pushes to `dev` publish pre-releases. The [GitHub Releases page](https://github.com/BlindProducers/atlas/releases) has installers for macOS (`.pkg`) and Windows (`.exe`). Both include Atlas, Atlas FX and the Factory presets. On macOS, choose **Customize** to select individual plug-ins and the Factory library.
+
+Each ZIP contains one plug-in in one format. Atlas FX ZIPs have `-FX-` in the filename.
 
 *(Note: Some oscillators, filters and effects reach well above 0 dBFS. A limiter after Atlas in your DAW is recommended.)*
 

@@ -1,4 +1,4 @@
-# Builds Atlas for macOS (VST3, AU and a .pkg installer) and for Windows (VST3
+# Builds Atlas and Atlas FX for macOS (VST3, AU and a .pkg installer) and for Windows (VST3
 # and an .exe installer) on every push to dev or main. A push to dev publishes
 # all of it as the current pre-release on the Releases page (v2.0.0-beta.1,
 # v2.0.0-rc.1 and so on, see ATLAS_PRERELEASE below); a push to main publishes
@@ -16,9 +16,8 @@
 # when its pre-release becomes the release (.github/scripts/announce-release.sh).
 # A run by hand with a tag in "announce" builds nothing and announces that
 # release, for one Discord has not heard of or to post again. A run by hand
-# with "build_only" builds the two installers and publishes and announces
-# nothing, for a test build of a branch: each installer is its own download
-# on the run's page, unzipped, for 30 days.
+# with "build_only" keeps each installer and the plug-in ZIPs for its
+# platform on the run's page for 30 days. It publishes and announces nothing.
 name: Build and publish
 
 env:
@@ -31,7 +30,7 @@ env:
   # update with no beta or RC: the tag is then v<version>, the title
   # "Atlas <version>" and the notes docs/releases/v<version>.md, the ones the
   # release on main uses too.
-  ATLAS_PRERELEASE: "beta.4"
+  ATLAS_PRERELEASE: "beta.5"
   # true on main (and a run by hand on main): the build is the release itself.
   ATLAS_OFFICIAL: ${{ github.ref == 'refs/heads/main' }}
 
@@ -54,7 +53,7 @@ on:
         required: false
         type: string
       build_only:
-        description: Build the installers for testing, without publishing or announcing a release
+        description: Build installers and plug-in ZIPs without publishing or announcing a release
         required: false
         type: boolean
         default: false
@@ -86,7 +85,7 @@ jobs:
       # The runner has 3 cores and 7 GB of RAM, and one compile job can use
       # several GB (see CLAUDE.md), so build with 2 jobs.
       - name: Build
-        run: cmake --build build --config Release --parallel 2 --target Atlas_VST3 Atlas_AU
+        run: cmake --build build --config Release --parallel 2 --target Atlas_VST3 Atlas_AU AtlasFX_VST3 AtlasFX_AU
 
       # ditto keeps the bundles' symlinks, permissions and signatures.
       - name: Package
@@ -101,6 +100,8 @@ jobs:
           [ "dist/Atlas-${version}-macOS.pkg" = "dist/${name}.pkg" ] || mv "dist/Atlas-${version}-macOS.pkg" "dist/${name}.pkg"
           ditto -c -k --sequesterRsrc --keepParent build/Atlas_artefacts/Release/VST3/Atlas.vst3 "dist/${name}-VST3.zip"
           ditto -c -k --sequesterRsrc --keepParent build/Atlas_artefacts/Release/AU/Atlas.component "dist/${name}-AU.zip"
+          ditto -c -k --sequesterRsrc --keepParent "build/AtlasFX_artefacts/Release/VST3/Atlas FX.vst3" "dist/${name}-FX-VST3.zip"
+          ditto -c -k --sequesterRsrc --keepParent "build/AtlasFX_artefacts/Release/AU/Atlas FX.component" "dist/${name}-FX-AU.zip"
           # File attributes in a payload become stray ._ entries, so flag them.
           pkgutil --expand "dist/${name}.pkg" "$RUNNER_TEMP/expanded"
           for component in "$RUNNER_TEMP"/expanded/*.pkg; do
@@ -110,14 +111,13 @@ jobs:
           done
 
       - uses: actions/upload-artifact@v7
-        if: ${{ !inputs.build_only }}
         with:
           name: macos
-          path: dist/*
+          path: ${{ inputs.build_only && 'dist/*.zip' || 'dist/*' }}
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ inputs.build_only && 30 || 7 }}
 
-      # A test build: the installer alone, named after its file.
+      # Keep the test installer available as a direct download.
       - uses: actions/upload-artifact@v7
         if: ${{ inputs.build_only }}
         with:
@@ -146,14 +146,10 @@ jobs:
       # file can use several GB (see CLAUDE.md): one project at a time, with
       # three compilers inside it.
       - name: Build
-        run: cmake --build build --config Release --parallel 1 --target Atlas_VST3
+        run: cmake --build build --config Release --parallel 1 --target Atlas_VST3 AtlasFX_VST3
 
-      # The zip holds the whole bundle folder (the DLL under
-      # Contents/x86_64-win, the Tape effect's clips under
-      # Contents/Resources/Tape and espeak-ng's data under
-      # Contents/Resources/espeak-ng-data); the installer puts that folder
-      # into the system VST3 folder and the staged library into the user's
-      # Atlas folder (installer/windows/Atlas.iss).
+      # Each zip holds a whole VST3 bundle, including its resources.
+      # The installer includes both bundles and the staged Factory library.
       - name: Package
         shell: pwsh
         run: |
@@ -163,17 +159,17 @@ jobs:
           cmake -DDESTINATION=build/library -P installer/stage_library.cmake
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path build/Atlas_artefacts/Release/VST3/Atlas.vst3 -DestinationPath "dist/$name-VST3.zip"
+          Compress-Archive -Path "build/AtlasFX_artefacts/Release/VST3/Atlas FX.vst3" -DestinationPath "dist/$name-FX-VST3.zip"
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Q "/DAppVersion=$version" "/DOutputName=$name" installer\windows\Atlas.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem dist | Select-Object Name, Length
 
       - uses: actions/upload-artifact@v7
-        if: ${{ !inputs.build_only }}
         with:
           name: windows
-          path: dist/*
+          path: ${{ inputs.build_only && 'dist/*.zip' || 'dist/*' }}
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ inputs.build_only && 30 || 7 }}
 
       - uses: actions/upload-artifact@v7
         if: ${{ inputs.build_only }}
@@ -255,9 +251,11 @@ jobs:
 
           Contributions are welcome: bug reports, feature requests, pull requests, presets, wavetables and documentation, at ${REPOSITORY_URL}.
 
-          macOS: the .pkg installs the VST3 and the Audio Unit in /Library/Audio/Plug-Ins, and the Factory presets in Documents/Blind Producers Plugins/Atlas. It is not signed, so the first time macOS blocks it: open System Settings > Privacy & Security and click Open Anyway. The macOS zips hold the bare plug-ins for copying by hand. They are not notarized either, so after unzipping, clear the quarantine flag (xattr -dr com.apple.quarantine Atlas.vst3, and the same for Atlas.component) or hosts refuse to load them.
+          On macOS, the .pkg installs Atlas and Atlas FX as VST3 and Audio Unit plug-ins in /Library/Audio/Plug-Ins. Choose Customize to select individual plug-ins or the Factory presets. The installer is unsigned. If macOS blocks it, open System Settings > Privacy & Security and click Open Anyway.
 
-          Windows: the .exe installs Atlas.vst3 into C:\\Program Files\\Common Files\\VST3 (or a folder you choose), and the Factory presets in Documents\\Blind Producers Plugins\\Atlas, and can be removed from Apps & features. It is not signed, so SmartScreen may ask once: choose More info, then Run anyway. The Windows zip holds the bare Atlas.vst3 folder for copying by hand into your VST3 folder. Rescan plug-ins in your host afterwards."
+          On Windows, the .exe installs Atlas.vst3 and Atlas FX.vst3 in C:\\Program Files\\Common Files\\VST3 or the folder you choose. You can uninstall both from Apps & features. The installer is unsigned, so SmartScreen may ask you to choose More info, then Run anyway.
+
+          Both installers include the Factory presets in Documents/Blind Producers Plugins/Atlas. For manual installation, each ZIP contains one plug-in. Copy the whole bundle to your plug-in folder and rescan in your host."
           ls -l dist
           git tag -f "$tag" "$GITHUB_SHA"
           git push -f origin "refs/tags/$tag"

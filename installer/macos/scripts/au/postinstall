@@ -1,5 +1,4 @@
 #!/bin/sh
-# Restarts the Audio Unit registry so hosts see the new Atlas.component
-# without logging out.
+# Refresh the registry even when the user installs only one Audio Unit.
 killall -9 AudioComponentRegistrar 2> /dev/null
 exit 0

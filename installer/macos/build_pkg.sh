@@ -1,10 +1,7 @@
 #!/bin/sh
-# Builds the macOS installer, Atlas-<version>-macOS.pkg, from a finished
-# Release build of Atlas_VST3 and Atlas_AU. It installs Atlas.vst3 and
-# Atlas.component for all users in /Library/Audio/Plug-Ins, and the Factory
-# banks and every library's folders (installer/stage_library.cmake) in the
-# Atlas folder of the user logged in (scripts/library/postinstall). The
-# installer's Customize button can leave any of the three out.
+# Builds Atlas-<version>-macOS.pkg from the Release VST3 and Audio Unit
+# builds of Atlas and Atlas FX. Customize lets users select each plug-in
+# and the Factory library independently.
 #
 #   installer/macos/build_pkg.sh [build directory] [output directory]
 #
@@ -16,6 +13,7 @@ root=$(cd "$here/../.." && pwd)
 build=${1:-$root/build}
 out=${2:-$root/dist}
 artefacts=$build/Atlas_artefacts/Release
+fx_artefacts=$build/AtlasFX_artefacts/Release
 version=$(sed -n 's/^project(Atlas VERSION \([^ ]*\).*/\1/p' "$root/CMakeLists.txt")
 [ -n "$version" ] || { echo "No project version found in CMakeLists.txt" >&2; exit 1; }
 
@@ -25,7 +23,13 @@ mkdir "$work/packages"
 
 # component <id> <folder> <install location>: a package of what <folder> holds.
 component() {
+  # Installer makes root the owner. Other users must still be able to
+  # load the plug-ins and copy the library after a build with umask 077.
+  chmod -R a+rX "$2"
   ditto --noextattr --noqtn "$here/scripts/$1" "$work/scripts-$1"
+  if [ "$1" = fx-au ]; then
+    ditto --noextattr --noqtn "$here/scripts/au/postinstall" "$work/scripts-$1/postinstall"
+  fi
   # pkgbuild marks bundles relocatable by default: Installer would then update
   # any bundle with the same ID it finds elsewhere on the disk (a build folder,
   # or the other plug-in format, which shares the ID) instead of installing to
@@ -54,6 +58,8 @@ plugin() {
 
 plugin vst3 "$artefacts/VST3/Atlas.vst3" /Library/Audio/Plug-Ins/VST3
 plugin au "$artefacts/AU/Atlas.component" /Library/Audio/Plug-Ins/Components
+plugin fx-vst3 "$fx_artefacts/VST3/Atlas FX.vst3" /Library/Audio/Plug-Ins/VST3
+plugin fx-au "$fx_artefacts/AU/Atlas FX.component" /Library/Audio/Plug-Ins/Components
 # The library goes to a folder of its own first: a package installs only to
 # fixed places, and the postinstall script copies it into the user's
 # Documents and removes it.

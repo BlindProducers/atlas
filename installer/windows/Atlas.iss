@@ -1,7 +1,6 @@
-; Atlas Windows installer (Inno Setup 6.3 or newer). It installs the whole
-; Atlas.vst3 folder of a finished Release build into the system VST3 folder,
-; C:\Program Files\Common Files\VST3 by default; the user can pick another
-; folder, since some hosts scan one of their own. It also puts the Factory
+; Atlas Windows installer (Inno Setup 6.3 or newer). It installs Atlas.vst3
+; and Atlas FX.vst3 in the chosen VST3 folder, which defaults to
+; C:\Program Files\Common Files\VST3. It also puts the Factory
 ; banks and every library's folders, as installer/stage_library.cmake lays
 ; them out, into the Atlas folder in the Documents of the user running it.
 ; .github/workflows/release.yml builds it on every push to dev and main; by
@@ -11,16 +10,18 @@
 ;   ISCC.exe /DAppVersion=2.0.0 /DOutputName=Atlas-2.0.0-Windows installer\windows\Atlas.iss
 ;
 ; AppVersion is the version in CMakeLists.txt (project(Atlas VERSION ...)).
-; SourceDir (the folder that holds Atlas.vst3), LibraryDir (the staged
-; library), OutputDir and OutputName have defaults for a build in build/. The
-; uninstaller removes the bundle and the Factory presets it installed; folders
-; holding the user's own files stay.
+; SourceDir, FxSourceDir, LibraryDir, OutputDir and OutputName default to a
+; build in build/. The uninstaller removes both bundles and the Factory
+; presets it installed. It keeps folders holding the user's own files.
 
 #ifndef AppVersion
   #error Pass /DAppVersion=<version>, the version in CMakeLists.txt
 #endif
 #ifndef SourceDir
   #define SourceDir "..\..\build\Atlas_artefacts\Release\VST3"
+#endif
+#ifndef FxSourceDir
+  #define FxSourceDir "..\..\build\AtlasFX_artefacts\Release\VST3"
 #endif
 #ifndef LibraryDir
   #define LibraryDir "..\..\build\library"
@@ -49,7 +50,7 @@ ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 ; Common Files needs administrator rights.
 PrivilegesRequired=admin
-; The chosen folder is the VST3 folder itself; Atlas.vst3 goes inside it.
+; Both bundles go directly in the chosen VST3 folder.
 DefaultDirName={commoncf64}\VST3
 AppendDefaultDirName=no
 DirExistsWarning=no
@@ -76,18 +77,21 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [InstallDelete]
 ; A previous bundle may hold files this version no longer ships.
 Type: filesandordirs; Name: "{app}\Atlas.vst3"
+Type: filesandordirs; Name: "{app}\Atlas FX.vst3"
 
 [Files]
 Source: "{#SourceDir}\Atlas.vst3\*"; DestDir: "{app}\Atlas.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#FxSourceDir}\Atlas FX.vst3\*"; DestDir: "{app}\Atlas FX.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "{#LibraryDir}\*"; DestDir: "{code:AtlasFolder}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\Atlas.vst3"
+Type: filesandordirs; Name: "{app}\Atlas FX.vst3"
 
 [Messages]
 ; The folder page asks for the VST3 folder, not an application folder.
-SelectDirDesc=Where should Atlas.vst3 be installed?
-SelectDirLabel3=Setup will put the Atlas.vst3 folder into the VST3 folder below. Keep the default unless your host scans a different folder.
+SelectDirDesc=Where should Atlas and Atlas FX be installed?
+SelectDirLabel3=VST3 folder
 
 [Code]
 // The Atlas folder, as LoadSave::getDataDirectory finds it. Atlas moves a
