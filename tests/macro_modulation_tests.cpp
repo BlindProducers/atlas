@@ -1320,7 +1320,9 @@ int main(int argc, char** argv) {
     testKeyboardEditorsAnnounceNavigation();
     testWavetableFrameEdits();
     testListsSayTheSelectedRow();
-    testTogglesSayTheirState();
+    testBusToggleSpeech();
+    testNavigationSpeechSetting();
+    testSampleModeAndSliceMenu();
     testUiaNotificationOnJuceElement();
     testAnnouncementsReachNvda();
     if (failures == 0)

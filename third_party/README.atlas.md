@@ -90,6 +90,9 @@ Fetched by default, needed to build Atlas:
     expands to the selection instead, and NVDA says the highlighted letter, or
     the whole value, that Backspace deletes. `AtlasMacroTests
     --text-field-reading` replays NVDA's reading against a JUCE text field.
+  - `juce8-windows-shift-tab.patch`: read modifiers from the Windows keyboard
+    message during key presses. After a quick release, polling the keyboard
+    could turn Shift+Tab into forward Tab or Ctrl+1 into 1.
   - `juce8-uia-focus-loss.patch`: UI Automation's focus event tells a
     screen reader the focus is now on the element that sends it. JUCE also
     sent one from the element losing the focus, at the moment no element

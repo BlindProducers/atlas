@@ -555,8 +555,8 @@ namespace {
       postAnnouncement(message, priority);
   }
 
-  // Where a step landed, for a name that holds none of the navigation words
-  // above ("Bus 2"), so that the Navigation setting still decides.
+  // A navigation key always follows Navigation, even for names such as
+  // "Bus 2" and "LFOs" that the keyword filter would file elsewhere.
   void postNavigationAnnouncement(const String& message) {
     const auto& settings = accessibilitySpeechSettings();
     if (settings.speech_feedback && settings.navigation)
@@ -5009,7 +5009,9 @@ namespace {
 
   // The undo or redo chord is held down now (a key-down being handled).
   bool isUndoRedoChordDown() {
-    if (!isCommandChord(ModifierKeys::getCurrentModifiersRealtime()))
+    // A realtime poll here overwrites JUCE's modifiers between keyStateChanged
+    // and keyPressed on Windows, losing Shift+Tab or Ctrl+1 on quick releases.
+    if (!isCommandChord(ModifierKeys::getCurrentModifiers()))
       return false;
     return KeyPress::isKeyCurrentlyDown('Z') || KeyPress::isKeyCurrentlyDown('Y');
   }
@@ -5585,7 +5587,7 @@ namespace {
         if (button.isToggleable()) {
           actions = actions.addAction(AccessibilityActionType::toggle, [&button] {
             if (button.isEnabled())
-              button.setToggleState(!button.getToggleState(), sendNotification);
+              button.setToggleState(button.getRadioGroupId() != 0 || !button.getToggleState(), sendNotification);
           });
         }
         if (dynamic_cast<AccessibleContextMenuTarget*>(&button)) {
@@ -5598,8 +5600,14 @@ namespace {
       }
 
       static AccessibilityHandler::Interfaces buttonInterfaces(Button& button) {
+#if JUCE_WINDOWS
+        // UI Automation already exposes Toggle. Adding a read-only text
+        // value makes NVDA call an operable checkbox "read only".
+        ignoreUnused(button);
+#else
         if (button.isToggleable())
           return AccessibilityHandler::Interfaces{std::make_unique<ValueInterface>(button)};
+#endif
         return {};
       }
 
@@ -8520,12 +8528,9 @@ void SynthEditor::selectSectionByName(const String& section, bool announce) {
     ensureComponentVisible(target);
     target->grabKeyboardFocus();
   }
-  if (announce) {
-    if (stepsToBusHeading(section))
-      postNavigationAnnouncement(fxBusNameForSection(section));
-    else
-      postPluginAnnouncement(accessibleSectionTitle(section), AccessibilityHandler::AnnouncementPriority::high);
-  }
+  if (announce)
+    postNavigationAnnouncement(stepsToBusHeading(section) ? fxBusNameForSection(section)
+                                                         : accessibleSectionTitle(section));
 }
 
 std::unique_ptr<AccessibleParameterRow> SynthEditor::createAccessibleParameterRow(AudioProcessorParameter& parameter,
@@ -19231,12 +19236,8 @@ void SynthEditor::pasteEffectSlotClipboard(const String& targetSection, const St
 }
 
 bool SynthEditor::isFxBusEnabled(const String& sectionName) const {
-  const auto slots = activeEffectSlots(sectionName);
-  if (slots.empty())
-    return true;
-
   const auto& controls = synth_.getControls();
-  for (int slot : slots) {
+  for (int slot : activeEffectSlots(sectionName)) {
     const auto found = controls.find((effectSlotPrefix(sectionName, slot) + "enabled").toStdString());
     if (found != controls.end() && found->second != nullptr && found->second->value() >= 0.5f)
       return true;
@@ -19354,14 +19355,16 @@ void SynthEditor::addFxBusControlsGroup(const String& sectionName, Component& pa
     section_headers_.push_back(std::move(button));
     group_y += 44;
   };
-  {
+  // Bypass acts on the occupied slots. An empty chain has no state to
+  // toggle and must not announce a change that cannot take effect.
+  if (!activeEffectSlots(sectionName).empty()) {
     const String title = "Bus enabled";
     auto toggle = std::make_unique<OffscreenToggleButton>();
     auto* toggle_ptr = toggle.get();
     toggle_ptr->setButtonText(title);
     toggle_ptr->setTitle(title);
     toggle_ptr->setDescription("Turn all effects in " + fxBusNameForSection(sectionName) + " on or off");
-    toggle_ptr->setHelpText("Press Space or Enter to bypass or enable every effect in " +
+    toggle_ptr->setHelpText("Press Enter to bypass or enable every effect in " +
                             fxBusNameForSection(sectionName));
     toggle_ptr->getProperties().set("SectionName", sectionName);
     toggle_ptr->getProperties().set("accessibleOnText", "Enabled");
@@ -19370,16 +19373,16 @@ void SynthEditor::addFxBusControlsGroup(const String& sectionName, Component& pa
     toggle_ptr->setToggleState(isFxBusEnabled(sectionName), dontSendNotification);
     toggle_ptr->setWantsKeyboardFocus(true);
     toggle_ptr->setExplicitFocusOrder(focusOrder++);
-    toggle_ptr->onClick = [this, sectionName, toggle_ptr, title] {
+    toggle_ptr->onClick = [this, sectionName, toggle_ptr] {
+      // Only values change. The slot rows refresh on the timer. Rebuilding
+      // here would destroy the focused control and drop a second press.
       const bool enabled = toggle_ptr->getToggleState();
-      if (effect_chain_rebuild_queued_) {
-        toggle_ptr->setToggleState(!enabled, dontSendNotification);
-        return;
-      }
       synth_.setFxBusEnabled(fxBusForSection(sectionName), enabled);
-      scheduleEffectChainRebuild(sectionName, title);
+#if ! JUCE_WINDOWS
+      // On Windows SpokenToggleButton already reads the new state.
       postPluginAnnouncement(fxBusNameForSection(sectionName) + (enabled ? " enabled" : " bypassed"),
                              AccessibilityHandler::AnnouncementPriority::high);
+#endif
     };
     toggle_ptr->setBounds(10, group_y, jmax(200, width - 20), 38);
     group_ptr->addAndMakeVisible(toggle_ptr);
@@ -24152,6 +24155,8 @@ void SynthEditor::addSampleSliceEditor(int oscillator, AccessibleSectionHeader& 
   keyboard->audition = [this, oscillator](int slice, int start, int end) { auditionSlice(oscillator, slice, start, end); };
   keyboard->onShowMenu = [this, keyboard] { showSliceEditorMenu(*keyboard); };
   keyboard->onKeyPressed = [this, keyboard](const KeyPress& key) {
+    if (isArrowKeyFromAnOpenMenu(*keyboard, key))
+      return true;
     if (isContextMenuKey(key)) {
       showSliceEditorMenu(*keyboard);
       return true;
@@ -26603,7 +26608,7 @@ bool SynthEditor::focusGroupShortcut(const String& group, const String& fallback
       ensureComponentVisible(component);
       component->grabKeyboardFocus();
       current_group_ = group;
-      postPluginAnnouncement(group, AccessibilityHandler::AnnouncementPriority::high);
+      postNavigationAnnouncement(group);
       return true;
     }
   }
