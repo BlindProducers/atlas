@@ -795,9 +795,7 @@ namespace strings {
     "overdrive",
     "multiband_dynamics",
     "destroy",
-#ifdef ATLAS_FX_PLUGIN
     "split_two", "split_three", "split_ms"
-#endif
   };
 
   const std::string kEffectSlotTypeNames[] = {
@@ -849,9 +847,7 @@ namespace strings {
     "Overdrive",
     "Multiband Dynamics",
     "Destroy",
-#ifdef ATLAS_FX_PLUGIN
     "2 Band Splitter", "3 Band Splitter", "Mid/Side Splitter"
-#endif
   };
 
   // Both tables are indexed by effect; a missing entry would read out of bounds.

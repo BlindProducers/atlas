@@ -40,8 +40,11 @@ namespace vital {
   };
 
   struct FxSplitter {
-    struct Controls {
-      Value *parent = nullptr, *branch = nullptr;
+    // The synth runs its effects at up to 8x the host rate.
+    static constexpr int kMaxSamples = kMaxBufferSize * (kEffectsOnly ? 1 : kMaxOversample);
+
+    struct Controls : SynthModule {
+      explicit Controls(const std::string& prefix);
       Output *two = nullptr, *low = nullptr, *high = nullptr;
       Value* limit_two[2] {};
       Value* limit_three[3] {};
@@ -72,13 +75,13 @@ namespace vital {
     };
     struct Edge {
       float frequency = 0, g = 0;
-      Coefficients values[kMaxBufferSize];
+      Coefficients values[kMaxSamples];
       Crossover input, output[3];
       float mix[3] {};
       bool ramped = false, aligned = false;
       void prepare(float hz, int samples, int rate);
       template<int Count>
-      void restrictOutputs(poly_float (&bands)[3][kMaxBufferSize], int samples, int edge,
+      void restrictOutputs(poly_float (&bands)[3][kMaxSamples], int samples, int edge,
                            bool lower, bool upper, bool first);
     };
     void reset();
@@ -89,7 +92,7 @@ namespace vital {
     Edge edges[2];
     Section low_phase;
     FxAlignmentDelay<constants::kMaxSplitterEffects> delay[3];
-    poly_float bands[3][kMaxBufferSize];
+    poly_float bands[3][kMaxSamples];
     const poly_float* processed[3] {};
   };
 }

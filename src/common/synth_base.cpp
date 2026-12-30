@@ -278,7 +278,6 @@ void SynthBase::registerEffectControls(vital::control_map& added) {
   controls_.merge(added);
 }
 
-#ifdef ATLAS_FX_PLUGIN
 void SynthBase::ensureEffectSlots(int chain, int count) {
   if (chain < 0 || chain > vital::kNumEffectBuses || count > vital::constants::kEffectSlotCapacity) return;
   auto* rack = engine_->effectChain(chain);
@@ -286,7 +285,6 @@ void SynthBase::ensureEffectSlots(int chain, int count) {
   while (rack->numSlots() < count) rack->appendSplitterSlot(added);
   registerEffectControls(added);
 }
-#endif
 
 void SynthBase::ensureEffectType(int chain, int slot, int effect) {
   if (chain < 0 || chain > vital::kNumEffectBuses) return;
@@ -301,7 +299,7 @@ void SynthBase::ensureEffectControl(const std::string& name, float type) {
   auto* rack = engine_->effectChain(id.chain);
   if (id.slot >= rack->numSlots()) return;
   if (id.suffix == "type") {
-    if (type >= 0.5f && type < vital::constants::kNumEffects + 0.5f)
+    if (type >= 0.5f && type < vital::constants::kNumSlotEffects + 0.5f)
       ensureEffectType(id.chain, id.slot, int(type + 0.5f) - 1);
   }
   else if (!controls_.count(name))

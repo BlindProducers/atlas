@@ -2425,7 +2425,6 @@ namespace vital {
                                          strings::kOffOnNames };
         details_lookup_[enabled_details.name] = enabled_details;
 
-#ifdef ATLAS_FX_PLUGIN
         auto splitterControl = [&](const std::string& id, const std::string& label, int maximum, int initialHz = 0) {
           const bool hz = initialHz != 0;
           ValueDetails details = { slot_id + id, 0, hz ? 20.0f : 0.0f, float(maximum), float(initialHz), 0.0, 1.0,
@@ -2444,7 +2443,6 @@ namespace vital {
           splitterControl(id + "limit_high", "Limit high band output", 1);
         }
         splitterControl("split_three_limit_mid", "Limit mid band output", 1);
-#endif
         // All slot effects share the first slot's parameter definitions.
         if (slot != 0 || !chain_prefix.empty()) continue;
 
@@ -2632,6 +2630,14 @@ namespace vital {
       details_lookup_[details.name] = details;
       details_list_.push_back(&details_lookup_[details.name]);
     }
+  }
+
+  mono_float ValueDetails::mappedMaximum() const {
+    // The synth's existing MIDI and host mappings divide the range among
+    // the original effects. Splitters are selected in menus and saved by ID.
+    if (!kEffectsOnly && string_lookup == strings::kEffectSlotTypeNames)
+      return constants::kNumEffects;
+    return max;
   }
 
   FxSlotParameter::FxSlotParameter(std::string_view name) {

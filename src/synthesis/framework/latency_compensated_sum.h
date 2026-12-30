@@ -8,8 +8,9 @@
 #include <vector>
 
 namespace vital {
-  // Align parallel paths before summing them. Each line's history is sized for
-  // the longest delay it can need. With `reserve_now` false, a line gets it
+  // Align parallel paths before summing them. Start with room for a rack of
+  // serial effects. Splitters can make a path longer, so grow just the lines
+  // that need it. With `reserve_now` false, a line gets its initial history
   // the first time it needs a delay (reserveNeededHistory, off the audio
   // thread): most patches never do, and Windows charges even untouched memory
   // to the system. Only the currently required delay is read/written. Invalid
@@ -31,14 +32,18 @@ namespace vital {
       // it passes its input through undelayed.
       bool needsHistory() const {
         for (const auto& line : lines_)
-          if (line.wanted > 0 && line.history == nullptr) return true;
+          if (line.needsHistory()) return true;
         return false;
       }
       // Allocates; call with processing stopped or the callback lock held, or offline.
       void reserveNeededHistory() {
-        for (auto& line : lines_)
-          if (line.wanted > 0 && line.history == nullptr)
-            line.history.reset(new float[static_cast<size_t>(line.capacity) * poly_float::kSize]);
+        for (auto& line : lines_) {
+          if (!line.needsHistory()) continue;
+          const int capacity = std::max(line.capacity, line.wanted);
+          line.history.reset(new float[static_cast<size_t>(capacity) * poly_float::kSize]);
+          line.capacity = capacity;
+          line.position = line.valid = 0;
+        }
       }
 
       // Negative latency denotes a disconnected input. Returns the latency at
@@ -51,12 +56,9 @@ namespace vital {
           auto& line = lines_[i];
           const bool connected = latencies[i] >= 0;
           int delay = connected ? maximum - latencies[i] : 0;
-          VITAL_ASSERT(delay <= line.capacity);
-          // Release builds: never index past the reserved history.
-          delay = std::min(delay, line.capacity);
           line.wanted = delay;
-          if (line.history == nullptr)
-            delay = 0;
+          // A realtime edit can arrive before the reservation.
+          delay = line.history ? std::min(delay, line.capacity) : 0;
           if (line.delay != delay || line.connected != connected) {
             line.position = line.valid = 0;
             line.delay = delay;
@@ -102,6 +104,8 @@ namespace vital {
         int position = 0;
         int valid = 0;
         bool connected = true;
+
+        bool needsHistory() const { return wanted > capacity || (wanted > 0 && !history); }
 
         void addDelayed(poly_float* dest, const poly_float* source, int samples) {
           static_assert(sizeof(poly_float) == sizeof(float) * poly_float::kSize);

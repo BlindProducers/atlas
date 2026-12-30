@@ -165,7 +165,7 @@ void MidiManager::clearAllMidiLearn() {
 void MidiManager::applyMidiValue(const std::string& name, const vital::ValueDetails& details,
                                  vital::mono_float value) {
   vital::mono_float percent = value / kControlMax;
-  vital::mono_float range = details.max - details.min;
+  vital::mono_float range = details.mappedMaximum() - details.min;
   vital::mono_float translated = percent * range + details.min;
 
   if (details.value_scale == vital::ValueDetails::kIndexed)

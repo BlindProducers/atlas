@@ -111,7 +111,7 @@ class FxAutomationParameter : public AudioProcessorParameterWithID {
         return convertToPluginValue(details, engine_value);
       if (details.string_lookup != nullptr) {
         const int first = static_cast<int>(std::round(details.min));
-        const int last = static_cast<int>(std::round(details.max));
+        const int last = static_cast<int>(std::round(details.mappedMaximum()));
         for (int i = first; i <= last; ++i) {
           if (trimmed.equalsIgnoreCase(String(details.string_lookup[i])))
             return convertToPluginValue(details, static_cast<float>(i));
@@ -180,7 +180,7 @@ class FxAutomationParameter : public AudioProcessorParameterWithID {
 
   private:
     static float parameterSpan(const vital::ValueDetails& details) {
-      float span = details.max - details.min;
+      float span = details.mappedMaximum() - details.min;
       if (details.value_scale == vital::ValueDetails::kIndexed)
         span = std::round(span);
       return std::max(span, std::numeric_limits<float>::epsilon());

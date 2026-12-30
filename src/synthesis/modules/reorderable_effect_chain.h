@@ -19,9 +19,7 @@
 #include "synth_module.h"
 
 #include "synth_constants.h"
-#ifdef ATLAS_FX_PLUGIN
 #include "fx_splitter.h"
-#endif
 
 #include <memory>
 #include <array>
@@ -72,22 +70,12 @@ namespace vital {
 
       int numSlots() const { return allocated_slots_; }
       int getLatencySamples() const override;
-#ifdef ATLAS_FX_PLUGIN
       // Append a child slot with processing stopped. Existing control addresses stay valid.
       void appendSplitterSlot(control_map& added);
-#endif
       void ensureSlotEffect(int slot, int effect, control_map& added);
       void ensureSelectedSlotEffects(control_map& added);
       int effectForControl(std::string_view suffix);
       void ensureMatchingSlots(int first, int second, control_map& added);
-#ifdef ATLAS_FX_PLUGIN
-      void setCrossovers(int slot, Output* two, Output* low, Output* high) {
-        auto& controls = splitter_controls_[slot];
-        controls.two = two;
-        controls.low = low;
-        controls.high = high;
-      }
-#endif
       // Largest supported spectral FFT, in each of the twenty serial slots.
       static constexpr int kMaxLatencySamples = constants::kMaxEffectSlots * 8192;
 
@@ -125,12 +113,12 @@ namespace vital {
       int slotType(int slot) const;
       int selectedEffect(int slot) const;
       const poly_float* processSlot(int slot, const poly_float* input, int samples, float dc_coefficient);
-#ifdef ATLAS_FX_PLUGIN
       FxSplitter::Layout splitterLayout(const FxSplitter& splitter) const;
       const poly_float* processSplitter(int slot, int type, const poly_float* input, int samples, float dc_coefficient);
-      FxSplitter::Controls splitter_controls_[constants::kEffectSlotCapacity];
+      struct ChildRoute { Value* parent; Value* branch; };
+      ChildRoute child_routes_[constants::kEffectSlotCapacity - constants::kMaxEffectSlots] {};
+      FxSplitter::Controls* splitter_controls_[constants::kMaxEffectSlots] {};
       std::shared_ptr<FxSplitter> splitters_[constants::kMaxEffectSlots];
-#endif
       void configureEffect(int slot, int index);
       SynthModule* createEffectDsp(int index, const std::string& module_prefix);
       SynthModule* createEffectModule(int index, const std::string& module_prefix);

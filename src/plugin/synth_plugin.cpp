@@ -1173,7 +1173,7 @@ bool SynthPlugin::loadFxBusPreset(int bus, const json& preset, String& error) {
       auto& slot = slots[index];
       slot.enabled = entry["enabled"].get<bool>();
       if (entry.count("parent") || entry.count("branch")) {
-        if (!vital::kEffectsOnly || !entry.at("parent").is_number_integer() || !entry.at("branch").is_number_integer() ||
+        if (!entry.at("parent").is_number_integer() || !entry.at("branch").is_number_integer() ||
             entry["parent"] < 1 || entry["parent"] > vital::constants::kMaxEffectSlots || entry["branch"] < 0 || entry["branch"] > 2)
           return false;
         slot.parent = entry["parent"].get<int>();
@@ -1267,9 +1267,7 @@ bool SynthPlugin::loadFxBusPreset(int bus, const json& preset, String& error) {
   const std::string slots_prefix = prefix + "fx_slot_";
   const bool was_suspended = isSuspended();
   pauseProcessing(true);
-#ifdef ATLAS_FX_PLUGIN
   ensureEffectSlots(bus, int(slots.size()));
-#endif
   for (int i = 0; i < int(slots.size()); ++i)
     ensureEffectType(bus, i, slots[i].type - 1);
   // Assignments belong to the replaced modules, never to a portable bus preset.
@@ -1323,7 +1321,7 @@ bool SynthPlugin::loadFxBusPreset(int bus, const json& preset, String& error) {
     for (size_t index = 0; index < slots.size(); ++index) {
       const auto& slot = slots[index];
       const std::string slot_prefix = prefix + "fx_slot_" + std::to_string(index + 1) + "_";
-      if (vital::kEffectsOnly && slot.parent) {
+      if (slot.parent) {
         valueChanged(slot_prefix + "split_parent", float(slot.parent));
         valueChanged(slot_prefix + "split_branch", float(slot.branch));
       }

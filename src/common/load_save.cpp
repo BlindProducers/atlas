@@ -485,31 +485,32 @@ json LoadSave::stateToJson(SynthBase* synth, const CriticalSection& critical_sec
 }
 
 void LoadSave::loadControls(SynthBase* synth, const json& data) {
-  // The controls, their details and the saved settings are all maps sorted by
-  // name: walk them together rather than look tens of thousands of names up.
-#ifdef ATLAS_FX_PLUGIN
-  for (int chain = 0; chain <= vital::kNumEffectBuses; ++chain) {
-    const std::string prefix = chain == 0 ? "fx_slot_" : "bus_1_fx_slot_";
-    for (int slot = vital::constants::kEffectSlotCapacity; slot > vital::constants::kMaxEffectSlots; --slot) {
-      const auto id = prefix + std::to_string(slot) + "_";
-      float parent = 0, type = 0;
-      if (getJsonFloat(data, id + "split_parent", parent) && parent >= 1 && parent <= vital::constants::kMaxEffectSlots &&
-          getJsonFloat(data, id + "type", type) && type >= 1 && type <= vital::constants::kNumEffects) {
-        synth->ensureEffectSlots(chain, slot);
-        break;
-      }
-    }
-  }
-#endif
   // The saved parameters can precede their slot type in key order. Create
   // all referenced effects before applying values or restoring routes.
   if (data.is_object()) {
+    const auto& settings = data.get_ref<const json::object_t&>();
+    for (int chain = 0; chain <= vital::kNumEffectBuses; ++chain) {
+      const std::string prefix = chain == 0 ? "fx_slot_" : "bus_" + std::to_string(chain) + "_fx_slot_";
+      int count = 0;
+      for (auto it = settings.lower_bound(prefix); it != settings.end() && it->first.rfind(prefix, 0) == 0; ++it) {
+        const vital::FxSlotParameter id(it->first);
+        if (id.slot < vital::constants::kMaxEffectSlots || id.slot < count || id.suffix != "split_parent") continue;
+        float parent = 0, type = 0;
+        if (jsonNumber(it->second, parent) && parent >= 1 && parent <= vital::constants::kMaxEffectSlots &&
+            getJsonFloat(data, prefix + std::to_string(id.slot + 1) + "_type", type) &&
+            type >= 1 && type <= vital::constants::kNumEffects)
+          count = id.slot + 1;
+      }
+      if (count) synth->ensureEffectSlots(chain, count);
+    }
     for (auto it = data.begin(); it != data.end(); ++it) {
       if (!isEffectSlotControl(it.key())) continue;
       float value = 0;
       if (jsonNumber(*it, value)) synth->ensureEffectControl(it.key(), value);
     }
   }
+  // The controls, their details and the saved settings are all maps sorted by
+  // name: walk them together rather than look tens of thousands of names up.
   const vital::control_map& controls = synth->getControls();
   const auto& all_details = vital::Parameters::detailsByName();
   auto detail = all_details.begin();

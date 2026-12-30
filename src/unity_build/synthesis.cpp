@@ -75,9 +75,7 @@
 #include "envelope_module.cpp"
 #include "lfo_module.cpp"
 #include "random_lfo_module.cpp"
-#ifdef ATLAS_FX_PLUGIN
 #include "fx_splitter.cpp"
-#endif
 #include "reorderable_effect_chain.cpp"
 #include "prepared_effect_module.cpp"
 #include "chorus_module.cpp"

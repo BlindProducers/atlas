@@ -136,9 +136,7 @@ class SynthBase : public MidiManager::Listener {
     // prepares the enabled effects' DSP. Processing stopped or the callback
     // lock held.
     void prepareSelectedEffects();
-#ifdef ATLAS_FX_PLUGIN
     void ensureEffectSlots(int chain, int count);
-#endif
     // Materialise a mapping's target before MIDI or automation can reach it.
     void prepareEffectMapping(const std::string& name);
     void ensureEffectControl(const std::string& name, float type = 0);

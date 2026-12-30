@@ -1,6 +1,7 @@
 #pragma once
 
 #include "JuceHeader.h"
+#include "synth_constants.h"
 
 // An open popup menu passes Left, and Right on an item without a submenu, to
 // the control it was opened from (JUCE's MenuWindow::keyPressed), and a combo
@@ -24,6 +25,7 @@ class ParameterSlider : public Slider {
     std::function<double(double)> toAdjustmentValue;
     std::function<double(double)> fromAdjustmentValue;
     std::function<double()> adjustmentStep;
+    bool useFxKeys = vital::kEffectsOnly;
 
     double adjustmentValue(double value) const { return toAdjustmentValue ? toAdjustmentValue(value) : value; }
     double sliderValue(double value) const { return fromAdjustmentValue ? fromAdjustmentValue(value) : value; }
@@ -34,11 +36,9 @@ class ParameterSlider : public Slider {
     }
 
     bool keyPressed(const KeyPress& key) override {
-#ifdef ATLAS_FX_PLUGIN
       const auto modifiers = key.getModifiers();
-      if (modifiers.isCommandDown() || modifiers.isCtrlDown() || modifiers.isAltDown())
+      if (useFxKeys && (modifiers.isCommandDown() || modifiers.isCtrlDown() || modifiers.isAltDown()))
         return false;
-#endif
       if (isArrowKeyFromAnOpenMenu(*this, key))
         return true;
       const int code = key.getKeyCode();
@@ -51,12 +51,9 @@ class ParameterSlider : public Slider {
         return true;
       }
       if (code == KeyPress::homeKey || code == KeyPress::endKey) {
-#ifdef ATLAS_FX_PLUGIN
-        setKeyboardValue(code == KeyPress::homeKey ? getMinimum() : getMaximum());
-#else
-        // Preserve the instrument's existing delay-slider convention.
-        setKeyboardValue(code == KeyPress::homeKey ? getMaximum() : getMinimum());
-#endif
+        // Existing synth sliders use Home for the maximum.
+        const bool minimum = useFxKeys ? code == KeyPress::homeKey : code == KeyPress::endKey;
+        setKeyboardValue(minimum ? getMinimum() : getMaximum());
         return true;
       }
       const bool increase = code == KeyPress::upKey || code == KeyPress::rightKey || code == KeyPress::pageUpKey;

@@ -2166,7 +2166,8 @@ void stateRoundTrip() {
     fresh.setPlayConfigDetails(0, 2, 48000, 512);
     fresh.prepareToPlay(48000, 512);
     const auto& controls = fresh.getControls();
-    expect(!controls.count("fx_slot_1_delay_feedback") && !controls.count("bus_3_fx_slot_20_utility_width"),
+    expect(!controls.count("fx_slot_1_delay_feedback") && !controls.count("bus_3_fx_slot_20_utility_width") &&
+           !controls.count("fx_slot_1_split_two_crossover") && !controls.count("bus_3_fx_slot_21_type"),
            "empty chains have no effect parameters");
     juce::MemoryBlock state;
     fresh.getStateInformation(state);
@@ -2196,6 +2197,16 @@ void stateRoundTrip() {
     routeIntoEffect(plugin, "bus_2_fx_slot_5_", constants::kGlitchDelay, "lfo_3", -.2f);
     selectEffect(plugin, "bus_2_fx_slot_5_", constants::kTranceGate);
     setEffectParameters(plugin, "bus_2_fx_slot_5_", constants::kTranceGate, 7);
+    plugin.ensureEffectSlots(3, 21);
+    selectEffect(plugin, "bus_3_fx_slot_20_", constants::kThreeBandSplitter);
+    plugin.valueChanged("bus_3_fx_slot_20_split_three_low_crossover", 420);
+    plugin.valueChanged("bus_3_fx_slot_21_split_parent", 20);
+    plugin.valueChanged("bus_3_fx_slot_21_split_branch", 1);
+    selectEffect(plugin, "bus_3_fx_slot_21_", constants::kUtility);
+    expect(plugin.connectModulation("macro_control_1", "bus_3_fx_slot_20_split_three_low_crossover"),
+           "a macro can move a splitter crossover");
+    expect(plugin.assignFxParameterToAutomationSlot("bus_3_fx_slot_21_utility_output_gain") >= 0,
+           "an FX proxy reaches an effect inside a splitter");
     juce::MemoryBlock state;
     plugin.getStateInformation(state);
     first = json::parse(state.toString().toStdString());
@@ -2211,6 +2222,11 @@ void stateRoundTrip() {
     const std::string text = first.dump();
     plugin.setStateInformation(text.data(), int(text.size()));
     plugin.getStateInformation(state);
+    const auto bus = plugin.fxBusPreset(3);
+    String error;
+    expect(bus["slots"].size() == 21 && bus["slots"][20]["branch"] == 1 &&
+           plugin.loadFxBusPreset(0, bus, error) && plugin.fxBusPreset(0) == bus,
+           "a restored splitter and its child transfer from Bus 3 to the main chain");
   }
   const json second = json::parse(state.toString().toStdString());
   auto effect_routes = [](const json& data) {
@@ -2219,8 +2235,8 @@ void stateRoundTrip() {
       routes += modulation["destination"].get<std::string>().find("fx_slot_") != std::string::npos;
     return routes;
   };
-  expect(effect_routes(first) == 3, "three routes reach effects, two of them no longer selected");
-  expect(effect_routes(second) == 3, "routes into effects survive a reload");
+  expect(effect_routes(first) == 4, "four routes reach effects, two of them no longer selected");
+  expect(effect_routes(second) == 4, "routes into effects survive a reload");
   expect(first.count("fx_automation_slots") && first["fx_automation_slots"].dump().find("fx_slot_1_delay_feedback") != std::string::npos,
          "the FX proxy assignment to the unselected Delay is saved");
   int differences = 0;

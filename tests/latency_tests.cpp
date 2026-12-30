@@ -73,7 +73,8 @@ namespace {
   // The engine's sums give a line history only once it needs a delay: until
   // then it passes its input through undelayed, and asks for it.
   void testHistoryOnDemand() {
-    vital::LatencyCompensatedSum sum(2, 8192, false);
+    // The branch delay exceeds the initial serial rack reservation.
+    vital::LatencyCompensatedSum sum(2, 256, false);
     vital::Output first, second;
     sum.plug(&first, 0); sum.plug(&second, 1);
     const int aligned[] = { 0, 0 }, delayed[] = { 0, 300 };
@@ -283,14 +284,14 @@ namespace {
     }
     using namespace vital::constants;
     for (int quality : { 0, 1, 2, 3 }) {
-      for (int scenario = 0; scenario < 6; ++scenario) {
+      for (int scenario = 0; scenario < (effect == kSpectralCompressor ? 7 : 6); ++scenario) {
         for (auto* plugin : { &reference, &delayed }) {
           clearSlots(*plugin);
           set(*plugin, "osc_1_destination", kEffects);
           set(*plugin, slot_ids::id("sample_destination"), kEffects);
           for (int bus = 1; bus <= 3; ++bus)
             set(*plugin, "bus_" + std::to_string(bus) + "_destination", kBusDestinationMain);
-          if (scenario == 1 || scenario == 2 || scenario == 5) {
+          if (scenario == 1 || scenario == 2 || scenario == 5 || scenario == 6) {
             set(*plugin, "osc_1_destination", kBus1);
             set(*plugin, slot_ids::id("sample_destination"), kBus2);
           }
@@ -317,6 +318,14 @@ namespace {
           slot(delayed, "", 20, effect);
         if (scenario == 5)
           slot(delayed, "bus_3_", 1, effect);
+        if (scenario == 6) {
+          // A delay on Side must also delay Mid and the parallel bus.
+          delayed.ensureEffectSlots(1, 21);
+          slot(delayed, "bus_1_", 1, kMidSideSplitter);
+          set(delayed, "bus_1_fx_slot_21_split_parent", 1);
+          set(delayed, "bus_1_fx_slot_21_split_branch", 1);
+          slot(delayed, "bus_1_", 21, effect);
+        }
         for (auto* plugin : { &reference, &delayed }) {
           prepare(*plugin, 48000, quality);
           plugin->getEngine()->allSoundsOff();

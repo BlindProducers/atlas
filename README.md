@@ -16,7 +16,10 @@ chain. Atlas FX aligns the two outputs before mixing them. **Parallel blend** ru
 from 0% (main only) to 100% (parallel only) and starts at 50%. Leaving one chain
 empty gives you a dry signal to blend with the effects.
 
-### Splitters
+### Splitters in Atlas and Atlas FX
+
+In the synth, you can use splitters in the main effects chain and on each of
+the three buses. In Atlas FX, you can use them in both chains.
 
 Open **Add effect** → **Utilities** for **Utility**, **2 Band Splitter**,
 **3 Band Splitter** and **Mid/Side Splitter**. A splitter takes one of the
@@ -27,7 +30,9 @@ Choose **Add low band effect**, **Add mid band effect** or **Add high band effec
 on a band splitter. Effects in each band run in order. **[** and **]** reorder
 them within the band. To change bands, press **Shift M** on the effect heading
 and choose **Move to**. Moving, bypassing or deleting the splitter affects all
-its branches. **Save chain preset** keeps the splitter and its effects together.
+its branches. **Save bus FX preset** in the synth and **Save chain preset**
+in Atlas FX keep the splitter and its effects together. You can load the
+same preset in either plug-in.
 
 **Crossover** starts at 500 Hz for two bands. For three bands, **Low crossover**
 and **High crossover** start at 300 and 1200 Hz. You can automate or modulate
@@ -43,8 +48,8 @@ have their own output switches.
 
 **Mid/Side Splitter** separates the centre from the stereo difference. Choose
 **Add mid effect** or **Add side effect**. Each branch feeds both channels of
-its effects and returns their average. Atlas FX aligns the branches of each
-splitter before recombining them.
+its effects and returns their average. Both plug-ins align the branches
+before recombining them.
 
 ### Modulation and triggers
 
@@ -255,7 +260,7 @@ Press P for the main chain or Ctrl+1 through Ctrl+3 for a bus. Then press 1 thro
 - **Distortion & Character**: Distortion, Waveshaper, Erosion, and Resonator.
 - **Filter & EQ**: Parametric EQ, Mid/Side EQ, FX Filter, and Defuse.
 - **Spectral**: Spectral Gate, Spectral Compressor, Spectral Balance, and Spectral Lock (scale snapping via filterbank or retuning).
-- **Utility**: Gain, Stereo Width, and High/Low Cut filters.
+- **Utilities** includes **Utility** for gain, stereo width and high and low cuts, plus [2 Band, 3 Band and Mid/Side splitters](#splitters-in-atlas-and-atlas-fx).
 
 ---
 

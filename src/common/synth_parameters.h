@@ -54,6 +54,8 @@ namespace vital {
     std::string display_name;
     const std::string* string_lookup = nullptr;
     std::string local_description;
+
+    mono_float mappedMaximum() const;
   } typedef ValueDetails;
 
   struct FxSlotParameter {

@@ -3083,9 +3083,8 @@ namespace {
                                         kDynamicTube, kOverdrive, kDestroy } },
         { "Filter and EQ", { kFilterFx, kEq, kMidSideEq, kDefuse } },
         { "Spectral", { kSpectralGate, kSpectralCompressor, kSpectralLock, kSpectralBalance } },
+        { "Utilities", { kUtility, kTwoBandSplitter, kThreeBandSplitter, kMidSideSplitter } },
       };
-      if (vital::kEffectsOnly)
-        result.push_back({ "Utilities", { kUtility, kTwoBandSplitter, kThreeBandSplitter, kMidSideSplitter } });
       for (auto& category : result) {
         std::sort(category.effects.begin(), category.effects.end(), [](int a, int b) {
           return effectName(a).compareIgnoreCase(effectName(b)) < 0;
@@ -5464,7 +5463,7 @@ namespace {
           return withVisibleComponent(*std::next(found));
         if (direction < 0 && found != components.begin())
           return withVisibleComponent(*std::prev(found));
-        if (vital::kEffectsOnly && keyboard_traversal_)
+        if (keyboard_traversal_)
           return withVisibleComponent(direction > 0 ? components.front() : components.back());
         return nullptr;
       }
@@ -5944,7 +5943,8 @@ namespace {
     const bool particles_control = continuous && (parameter_id.startsWith("particles_") ||
                                                   parameter_id.contains("_particles_"));
     const bool frequency_shifter_mode_2_control = continuous && parameter_id.contains("frequency_shifter_bode_");
-    const bool crossover = vital::kEffectsOnly && parameter_id.contains("_split_") && parameter_id.endsWith("_crossover");
+    const bool crossover = parameter_id.contains("_split_") && parameter_id.endsWith("_crossover");
+    slider.useFxKeys = vital::kEffectsOnly || crossover;
     if (continuous && (parameter_id.startsWith("follower_") || crossover)) {
       const auto& details = bridge->getDetails();
       const double minimum = details.min, span = details.max - minimum;
@@ -12910,8 +12910,7 @@ void SynthEditor::rebuildFocusOrder() {
 #if JUCE_MAC
 std::unique_ptr<AccessibilityHandler> SynthEditor::createAccessibilityHandler() {
   const auto wrapper = synth_.wrapperType;
-  const bool wrapped = wrapper == AudioProcessor::wrapperType_VST3 ||
-                       (vital::kEffectsOnly && wrapper == AudioProcessor::wrapperType_AudioUnit);
+  const bool wrapped = wrapper == AudioProcessor::wrapperType_VST3 || wrapper == AudioProcessor::wrapperType_AudioUnit;
   if (wrapped && getParentComponent() != nullptr && !isFocusContainer())
     return createIgnoredAccessibilityHandler(*this);
   return AudioProcessorEditor::createAccessibilityHandler();
@@ -13055,13 +13054,14 @@ String SynthEditor::modulationUndoDescription(const String& sourceId, const Stri
 }
 
 String SynthEditor::modulationDestinationTitle(const String& id) const {
-  if (vital::kEffectsOnly && (id.startsWith("fx_slot_") || id.startsWith("bus_1_fx_slot_"))) {
-    const int slot = id.fromFirstOccurrenceOf("fx_slot_", false, false).getIntValue() - 1;
-    const int chain = id.startsWith("bus_1_") ? 1 : 0;
-    if (slot >= vital::constants::kMaxEffectSlots && slot < synth_.effectSlotCount(chain) &&
-        vital::Parameters::isParameter(id.toStdString())) {
-      const auto section = effectChainSectionNames()[chain];
-      const auto& details = vital::Parameters::getDetails(id.toStdString());
+  if (id.contains("fx_slot_")) {
+    const auto name = id.toStdString();
+    const vital::FxSlotParameter parameter(name);
+    const int slot = parameter.slot;
+    if (slot >= vital::constants::kMaxEffectSlots && slot < synth_.effectSlotCount(parameter.chain) &&
+        vital::Parameters::isParameter(name)) {
+      const auto section = effectChainSectionNames()[parameter.chain];
+      const auto& details = vital::Parameters::getDetails(name);
       String label(details.local_description);
       const String prefix = effectName(effectSlotType(section, slot) - 1) + " ";
       if (label.startsWith(prefix)) label = label.substring(prefix.length());
@@ -18899,7 +18899,6 @@ String SynthEditor::effectSlotPrefix(const String& sectionName, int slot) const 
 String SynthEditor::effectSlotTitle(const String& sectionName, int slot) const {
   const int type = effectSlotType(sectionName, slot);
   const String name = type > 0 ? effectName(type - 1) : String("Empty");
-  if (!vital::kEffectsOnly) return "Slot " + String(slot + 1) + " (" + name + ")";
   auto position = [&](int index, int parent, int branch) {
     int number = 1;
     const int chain = fxBusForSection(sectionName);
@@ -19537,13 +19536,11 @@ void SynthEditor::addEffectToChain(const String& sectionName, int effect, int pa
   const String slot_prefix = effectSlotPrefix(sectionName, slot);
   synth_.undoHistory().describeNextStep("add " + effectName(effect));
   synth_.pauseProcessing(true);
-#ifdef ATLAS_FX_PLUGIN
   if (parent >= 0) {
     synth_.ensureEffectSlots(fxBusForSection(sectionName), slot + 1);
     setInternalParameterEngineValue(slot_prefix + "split_parent", float(parent + 1));
     setInternalParameterEngineValue(slot_prefix + "split_branch", float(branch));
   }
-#endif
   setInternalParameterEngineValue(slot_prefix + "enabled", 0.0f);
   setInternalParameterEngineValue(slot_prefix + "type", static_cast<float>(effect + 1));
   setInternalParameterEngineValue(slot_prefix + "enabled", 1.0f);
@@ -19559,7 +19556,7 @@ void SynthEditor::addEffectButton(const String& section, AccessibleSectionHeader
   auto button = std::make_unique<AccessibleTextButton>(title);
   auto* control = button.get();
   control->setTitle(title);
-  if (!vital::kEffectsOnly) {
+  if (!vital::kEffectsOnly && parent < 0) {
     control->setDescription("Open the list of effect modules to add to this chain");
     control->setHelpText("Press Enter to choose an effect module to add");
   }
@@ -26768,7 +26765,7 @@ bool SynthEditor::moveThroughEffectSlots(int direction) {
   const auto slots = activeEffectSlots(section);
   const auto found = std::find(slots.begin(), slots.end(), slot);
   // Elsewhere on the chain, period goes into its first slot.
-  if (found == slots.end() && (!vital::kEffectsOnly || !slot_header))
+  if (found == slots.end() && !slot_header)
     return direction > 0 && focusEffectSlotHeader(section, 0);
 
   // The stop the focus is at: the last of its slot's stops that Tab reaches

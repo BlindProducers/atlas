@@ -375,14 +375,6 @@ namespace vital {
     auto chain = [&](const std::string& prefix) {
       auto* result = new ReorderableEffectChain(tempo, fx.key_offset.output(), prefix, convolution_worker_,
                                                 &trance_gate_clock_, preparation_worker_, &note_monitor_);
-#ifdef ATLAS_FX_PLUGIN
-      for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot) {
-        const auto id = prefix + "fx_slot_" + std::to_string(slot + 1) + "_";
-        result->setCrossovers(slot, createMonoModControl(id + "split_two_crossover"),
-                              createMonoModControl(id + "split_three_low_crossover"),
-                              createMonoModControl(id + "split_three_high_crossover"));
-      }
-#endif
       result->plug(&fx.input, ReorderableEffectChain::kAudio);
       result->plug(createBaseControl(prefix + "effect_chain_order"), ReorderableEffectChain::kOrder);
       addSubmodule(result);

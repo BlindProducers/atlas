@@ -12,9 +12,15 @@ Fetched by default, needed to build Atlas:
   CMake applies the patches in `patches/juce8-*.patch` to the submodule's
   working tree when it configures (`.gitmodules` ignores the changes they
   leave there):
-  - `juce8-atlas-fx-au-focus.patch` gives the Atlas FX Audio Unit wrapper
+  - `juce8-atlas-fx-au-focus.patch` gives each Audio Unit wrapper
     the editor's title and focus order so VoiceOver enters one group.
     Opening the editor leaves keyboard focus with the host.
+    If CMake finds the earlier Atlas FX-only patch already applied, remove
+    that version from the repository root and configure again.
+
+    ```sh
+    git show 5ab4d4a:third_party/patches/juce8-atlas-fx-au-focus.patch | git -C third_party/JUCE8 apply -R -
+    ```
   - `juce8-colour-id-cache.patch`: a component's colours are properties
     named `jcclr_<id>`, and every `setColour`, `findColour` and
     `isColourSpecified` made that name into an `Identifier`, which searches

@@ -122,44 +122,43 @@ namespace vital {
     last_order_ = utils::encodeOrderToFloat(effect_order_, constants::kNumReorderableEffects);
   }
 
-#ifdef ATLAS_FX_PLUGIN
   void ReorderableEffectChain::appendSplitterSlot(control_map& added) {
     if (allocated_slots_ >= constants::kEffectSlotCapacity) return;
     createSlot(allocated_slots_, &added);
     ++allocated_slots_;
   }
-#endif
 
   void ReorderableEffectChain::createSlot(int slot, control_map* added) {
     const std::string slot_prefix = prefix_ + "fx_slot_" + std::to_string(slot + 1) + "_";
     slot_types_[slot] = createBaseControl(slot_prefix + "type");
     slot_enabled_[slot] = createBaseControl(slot_prefix + "enabled");
-#ifdef ATLAS_FX_PLUGIN
-    auto& controls = splitter_controls_[slot];
-    controls.parent = createBaseControl(slot_prefix + "split_parent");
-    controls.branch = createBaseControl(slot_prefix + "split_branch");
-    if (!added) {
-      controls.limit_two[0] = createBaseControl(slot_prefix + "split_two_limit_low");
-      controls.limit_two[1] = createBaseControl(slot_prefix + "split_two_limit_high");
-      controls.limit_three[0] = createBaseControl(slot_prefix + "split_three_limit_low");
-      controls.limit_three[1] = createBaseControl(slot_prefix + "split_three_limit_mid");
-      controls.limit_three[2] = createBaseControl(slot_prefix + "split_three_limit_high");
-    }
-    else {
+    if (added) {
+      auto& route = child_routes_[slot - constants::kMaxEffectSlots];
+      route.parent = createBaseControl(slot_prefix + "split_parent");
+      route.branch = createBaseControl(slot_prefix + "split_branch");
       for (const char* suffix : { "type", "enabled", "split_parent", "split_branch" })
         added->emplace(slot_prefix + suffix, data_->controls.at(slot_prefix + suffix));
     }
-#endif
     slot_outputs_[slot] = std::make_shared<Output>();
     slot_outputs_[slot]->owner = this;
-    if (added) slot_outputs_[slot]->ensureBufferSize(kMaxBufferSize);
+    if (added) slot_outputs_[slot]->ensureBufferSize(FxSplitter::kMaxSamples);
   }
 
   // Only instantiate a slot's effect when selected, restored or routed.
   // Its controls then keep their addresses for undo and host automation.
   void ReorderableEffectChain::ensureSlotEffect(int slot, int effect, control_map& added) {
-    if (slot < 0 || slot >= allocated_slots_ || effect < 0 || effect >= constants::kNumEffects ||
-        slot_effects_[slot][effect]) return;
+    if (slot < 0 || slot >= allocated_slots_ || effect < 0) return;
+    if (constants::splitterBranches(effect)) {
+      if (slot >= constants::kMaxEffectSlots || splitter_controls_[slot]) return;
+      auto* controls = new FxSplitter::Controls(prefix_ + "fx_slot_" + std::to_string(slot + 1) + "_");
+      addSubmodule(controls);
+      addProcessor(controls);
+      controls->init();
+      splitter_controls_[slot] = controls;
+      added.merge(controls->getControls());
+      return;
+    }
+    if (effect >= constants::kNumEffects || slot_effects_[slot][effect]) return;
     auto* module = createEffectModule(effect, prefix_ + "fx_slot_" + std::to_string(slot + 1) + "_");
     // Only the selected effect writes the slot's audio buffer.
     module->useOutput(slot_outputs_[slot].get(), 0);
@@ -181,10 +180,12 @@ namespace vital {
 
   void ReorderableEffectChain::ensureSelectedSlotEffects(control_map& added) {
     for (int slot = 0; slot < allocated_slots_; ++slot)
-      ensureSlotEffect(slot, selectedEffect(slot), added);
+      ensureSlotEffect(slot, slotType(slot), added);
   }
 
   int ReorderableEffectChain::effectForControl(std::string_view suffix) {
+    if (suffix.substr(0, 10) == "split_two_") return constants::kTwoBandSplitter;
+    if (suffix.substr(0, 12) == "split_three_") return constants::kThreeBandSplitter;
     for (int i = 0; i < constants::kNumEffects; ++i) {
       const auto& id = strings::kEffectOrder[i];
       if (suffix.size() <= id.size() || suffix[id.size()] != '_' || suffix.substr(0, id.size()) != id) continue;
@@ -198,6 +199,10 @@ namespace vital {
 
   void ReorderableEffectChain::ensureMatchingSlots(int first, int second, control_map& added) {
     if (first < 0 || second < 0 || first >= allocated_slots_ || second >= allocated_slots_) return;
+    if (first < constants::kMaxEffectSlots && second < constants::kMaxEffectSlots) {
+      if (splitter_controls_[first]) ensureSlotEffect(second, constants::kTwoBandSplitter, added);
+      else if (splitter_controls_[second]) ensureSlotEffect(first, constants::kTwoBandSplitter, added);
+    }
     // A swap moves the parked settings, routes and IRs along with the active effect.
     for (int effect = 0; effect < constants::kNumEffects; ++effect) {
       if (slot_effects_[first][effect]) ensureSlotEffect(second, effect, added);
@@ -515,22 +520,20 @@ namespace vital {
     static_assert(kMaxLatencySamples >= constants::kMaxEffectSlots * SpectralGateModule::kMaxFftSize);
     static_assert(kMaxLatencySamples >= constants::kMaxEffectSlots * SpectralCompressorModule::kLatencySamples);
     static_assert(kMaxLatencySamples >= constants::kMaxEffectSlots * SuppressorModule::kLatencySamples);
-    // Spectral Lock's Spectral mode grows with the processing rate (up to
-    // 32768 samples at 176.4 kHz and above), so the budget holds two of them
-    // there; LatencyCompensatedSum clamps rather than overruns beyond it.
-    static_assert(kMaxLatencySamples >= 2 * SpectralLockModule::kMaxSpectralLatencySamples);
-    static_assert(kMaxLatencySamples >= 2 * MaimModule::kMaxLatencySamples);
-    static_assert(kMaxLatencySamples >= 2 * ParticlesModule::kMaxLatencySamples);
+    // Longer paths through splitters grow the initial compensation storage
+    // off the audio thread. Each branch has its own fixed delay limit.
+    using BranchDelay = FxAlignmentDelay<constants::kMaxSplitterEffects>;
+    static_assert(BranchDelay::kCapacity >= constants::kMaxSplitterEffects * SpectralLockModule::kMaxSpectralLatencySamples);
+    static_assert(BranchDelay::kCapacity >= constants::kMaxSplitterEffects * MaimModule::kMaxLatencySamples);
+    static_assert(BranchDelay::kCapacity >= constants::kMaxSplitterEffects * ParticlesModule::kMaxLatencySamples);
     int latency = 0;
     for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot) {
       if (!slot_enabled_[slot]->value()) continue;
       const int type = slotType(slot);
       if (type >= 0 && type < constants::kNumEffects && slot_effects_[slot][type])
         latency += slot_effects_[slot][type]->getLatencySamples();
-#ifdef ATLAS_FX_PLUGIN
       else if (constants::splitterBranches(type) && splitters_[slot])
         latency += splitterLayout(*splitters_[slot]).latency;
-#endif
     }
     return latency;
   }
@@ -540,10 +543,8 @@ namespace vital {
     for (int slot = 0; slot < constants::kMaxEffectSlots; ++slot) {
       if (selected_effects_[slot] == -1 && slot_types_[slot]->value() == 0.0f) continue;
       audio_in = processSlot(slot, audio_in, num_samples, dc_coefficient);
-#ifdef ATLAS_FX_PLUGIN
       if (splitters_[slot])
         audio_in = processSplitter(slot, slotType(slot), audio_in, num_samples, dc_coefficient);
-#endif
     }
 
     VITAL_ASSERT(utils::isFinite(audio_in, num_samples));
@@ -619,7 +620,6 @@ namespace vital {
     return audio_in;
   }
 
-#ifdef ATLAS_FX_PLUGIN
   FxSplitter::Layout ReorderableEffectChain::splitterLayout(const FxSplitter& splitter) const {
     FxSplitter::Layout layout;
     for (int i = 0; i < splitter.count; ++i) {
@@ -637,8 +637,8 @@ namespace vital {
                                                              int samples, float dc_coefficient) {
     auto& splitter = *splitters_[slot];
     if (!constants::splitterBranches(type)) return input;
-    const auto layout = splitterLayout(splitter);
-    if (!slot_enabled_[slot]->value() || !(layout.active[0] || layout.active[1] || layout.active[2])) {
+    const auto layout = slot_enabled_[slot]->value() ? splitterLayout(splitter) : FxSplitter::Layout{};
+    if (!(layout.active[0] || layout.active[1] || layout.active[2])) {
       if (splitter.last_type >= 0) {
         for (int i = 0; i < splitter.count; ++i) {
           const int child = splitter.children[i].slot;
@@ -651,7 +651,9 @@ namespace vital {
       return input;
     }
 
-    const auto& controls = splitter_controls_[slot];
+    auto& controls = *splitter_controls_[slot];
+    // Run the control-rate modulation sums before reading the crossovers.
+    if (type != constants::kMidSideSplitter) controls.process(1);
     splitter.split(input, samples, type, controls, getSampleRate());
     for (int b = 0; b < constants::splitterBranches(type); ++b)
       splitter.processed[b] = splitter.bands[b];
@@ -664,7 +666,6 @@ namespace vital {
     splitter.merge(out, samples, type, controls, layout);
     return out;
   }
-#endif
 
   void ReorderableEffectChain::collectConvolutionModules(
       std::vector<std::pair<std::string, ConvolutionReverbModule*>>& modules) {
@@ -691,16 +692,15 @@ namespace vital {
   ReorderableEffectChain::~ReorderableEffectChain() { stopPreparation(); }
 
   void ReorderableEffectChain::reserveSelectedControls() {
-#ifdef ATLAS_FX_PLUGIN
     // Membership changes only while processing is stopped. Keep the audio
     // callback proportional to the effects in each splitter.
     for (auto& splitter : splitters_) if (splitter) splitter->count = 0;
     for (int child = constants::kMaxEffectSlots; child < allocated_slots_; ++child) {
       if (selectedEffect(child) < 0) continue;
-      const auto& controls = splitter_controls_[child];
+      const auto& controls = child_routes_[child - constants::kMaxEffectSlots];
       const int parent = int(controls.parent->value()) - 1;
       const int branch = int(controls.branch->value());
-      if (parent < 0 || parent >= constants::kMaxEffectSlots || branch < 0 ||
+      if (parent < 0 || parent >= constants::kMaxEffectSlots || !splitter_controls_[parent] || branch < 0 ||
           branch >= constants::splitterBranches(slotType(parent))) continue;
       auto& splitter = splitters_[parent];
       if (!splitter) splitter = std::make_shared<FxSplitter>();
@@ -708,7 +708,6 @@ namespace vital {
         splitter->children[splitter->count++] = { child, branch };
     }
     for (auto& splitter : splitters_) if (splitter && !splitter->count) splitter.reset();
-#endif
     for (int slot = 0; slot < allocated_slots_; ++slot) {
       const int index = selectedEffect(slot);
       if (index < 0) continue;
@@ -772,9 +771,7 @@ namespace vital {
     for (int slot = 0; slot < allocated_slots_; ++slot)
       wakeSlot(slot);
     added_dc_.fill(0.0f);
-#ifdef ATLAS_FX_PLUGIN
     for (auto& splitter : splitters_) if (splitter) splitter->reset();
-#endif
     if (kEffectsOnly && RealtimeEffectScope::active()) {
       // Bypassing Atlas FX only needs to clear the slots that just ran.
       for (int slot = 0; slot < allocated_slots_; ++slot) {

@@ -204,17 +204,16 @@ namespace vital {
     constexpr int kTwoBandSplitter = kNumEffects;
     constexpr int kThreeBandSplitter = kNumEffects + 1;
     constexpr int kMidSideSplitter = kNumEffects + 2;
-    constexpr int kNumSlotEffects = kNumEffects + (kEffectsOnly ? 3 : 0);
+    constexpr int kNumSlotEffects = kMidSideSplitter + 1;
     constexpr int kMaxSplitterEffects = 5;
     constexpr int splitterBranches(int effect) {
-      if (!kEffectsOnly) return 0;
       if (effect == kThreeBandSplitter) return 3;
       return effect == kTwoBandSplitter || effect == kMidSideSplitter ? 2 : 0;
     }
 
     constexpr int kNumReorderableEffects = kUtility;
     constexpr int kMaxEffectSlots = 20;
-    constexpr int kEffectSlotCapacity = kMaxEffectSlots * (kEffectsOnly ? 1 + kMaxSplitterEffects : 1);
+    constexpr int kEffectSlotCapacity = kMaxEffectSlots * (1 + kMaxSplitterEffects);
     constexpr int kNumDestinations = kNumSourceDestinations + kNumEffects;
 
     enum BusDestination {

@@ -4,6 +4,17 @@
 #include <cmath>
 
 namespace vital {
+  FxSplitter::Controls::Controls(const std::string& prefix) : SynthModule(0, 0) {
+    two = createMonoModControl(prefix + "split_two_crossover");
+    low = createMonoModControl(prefix + "split_three_low_crossover");
+    high = createMonoModControl(prefix + "split_three_high_crossover");
+    limit_two[0] = createBaseControl(prefix + "split_two_limit_low");
+    limit_two[1] = createBaseControl(prefix + "split_two_limit_high");
+    limit_three[0] = createBaseControl(prefix + "split_three_limit_low");
+    limit_three[1] = createBaseControl(prefix + "split_three_limit_mid");
+    limit_three[2] = createBaseControl(prefix + "split_three_limit_high");
+  }
+
   poly_float FxSplitter::Section::process(poly_float input, Coefficients c, poly_float& phase) {
     const poly_float v = input - s2;
     const poly_float band = s1 * c.a1 + v * c.a2;
@@ -35,14 +46,14 @@ namespace vital {
         values[i] = coefficients(g += step);
     }
     else
-      std::fill_n(values, kMaxBufferSize, coefficients(target));
+      std::fill_n(values, kMaxSamples, coefficients(target));
     g = target;
   }
 
   // Keep the other branches in phase with each output filter. When the
   // switch changes, fade both the filter and its phase compensation together.
   template<int Count>
-  void FxSplitter::Edge::restrictOutputs(poly_float (&bands)[3][kMaxBufferSize], int samples, int edge,
+  void FxSplitter::Edge::restrictOutputs(poly_float (&bands)[3][kMaxSamples], int samples, int edge,
                                          bool lower, bool upper, bool first) {
     const bool align = lower || upper;
     if (!align && !aligned) return;
@@ -82,6 +93,7 @@ namespace vital {
   }
 
   void FxSplitter::split(const poly_float* input, int samples, int type, const Controls& controls, int rate) {
+    VITAL_ASSERT(samples <= kMaxSamples);
     if (last_type != type) reset();
     if (type == constants::kMidSideSplitter) {
       for (int i = 0; i < samples; ++i) {

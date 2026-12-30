@@ -1,28 +1,23 @@
 diff --git a/modules/juce_audio_plugin_client/juce_audio_plugin_client_AU_1.mm b/modules/juce_audio_plugin_client/juce_audio_plugin_client_AU_1.mm
 --- a/modules/juce_audio_plugin_client/juce_audio_plugin_client_AU_1.mm
 +++ b/modules/juce_audio_plugin_client/juce_audio_plugin_client_AU_1.mm
-@@ -1698,7 +1698,16 @@
+@@ -1698,7 +1698,12 @@
      public:
          EditorCompHolder (AudioProcessorEditor* const editor)
          {
-+           #if defined (ATLAS_FX_PLUGIN)
 +            setTitle (editor->getTitle());
 +            setFocusContainerType (FocusContainerType::keyboardFocusContainer);
 +            editor->setFocusContainerType (FocusContainerType::none);
 +            editor->setWantsKeyboardFocus (false);
-+           #endif
              addAndMakeVisible (editor);
-+           #if defined (ATLAS_FX_PLUGIN)
 +            editor->invalidateAccessibilityHandler();
-+           #endif
  
             #if ! JucePlugin_EditorRequiresKeyboardFocus
              setWantsKeyboardFocus (false);
-@@ -1711,6 +1720,24 @@
+@@ -1711,6 +1716,22 @@
              lastBounds = getBounds();
          }
  
-+       #if defined (ATLAS_FX_PLUGIN)
 +        std::unique_ptr<ComponentTraverser> createFocusTraverser() override
 +        {
 +            if (auto* editor = getChildComponent (0))
@@ -38,19 +33,17 @@ diff --git a/modules/juce_audio_plugin_client/juce_audio_plugin_client_AU_1.mm b
 +
 +            return Component::createKeyboardFocusTraverser();
 +        }
-+       #endif
 +
          ~EditorCompHolder() override
          {
              deleteAllChildren(); // note that we can't use a std::unique_ptr because the editor may
-@@ -1874,8 +1901,10 @@
+@@ -1873,9 +1894,6 @@
+                 if (NSWindow* w = [(NSView*) self window])
                  {
                      [w setAcceptsMouseMovedEvents: YES];
- 
-+                   #if ! defined (ATLAS_FX_PLUGIN)
-                     if (EditorCompHolder* const editorComp = getEditor (self))
-                         [w makeFirstResponder: (NSView*) editorComp->getWindowHandle()];
-+                   #endif
+-
+-                    if (EditorCompHolder* const editorComp = getEditor (self))
+-                        [w makeFirstResponder: (NSView*) editorComp->getWindowHandle()];
                  }
              });
  

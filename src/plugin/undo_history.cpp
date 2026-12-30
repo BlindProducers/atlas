@@ -65,8 +65,7 @@ namespace {
   // An effect slot's effect or a chain's order: the editor rebuilds that chain's rows.
   bool isEffectStructureControl(const std::string& name) {
     return SynthBase::isEffectSlotTypeControl(name) || name.find("effect_chain_") != std::string::npos ||
-           endsWith(name, "post_effect_order") ||
-           (vital::kEffectsOnly && (endsWith(name, "_split_parent") || endsWith(name, "_split_branch")));
+           endsWith(name, "post_effect_order") || endsWith(name, "_split_parent") || endsWith(name, "_split_branch");
   }
 
   // Controls that rebuild part of the engine when they change. The editor
